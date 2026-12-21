@@ -1,0 +1,111 @@
+// Argument labels (docs/language/functions.md#argument-labels): a labeled
+// argument binds to the parameter with its label, so parameters with default
+// values can be left out anywhere. Bound by the compiler when it knows the
+// function, else on entry (docs/internals/instructions.md#calls-with-labels).
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func text(_ s: String, style: String? = nil, color: String? = nil, width: Double? = nil) -> String {
+    return "\(s)|\(style ?? "-")|\(color ?? "-")|\(width ?? 0)"
+}
+
+// The compiler knows text: it places the arguments itself.
+check(text("a", width: 2), "a|-|-|2", "known: a later parameter")
+check(text("a", style: "s", width: 3), "a|s|-|3", "known: one left out between")
+check(text("a"), "a|-|-|0", "known: nothing but the first")
+check(text("a", width: 5, color: "c"), "a|-|c|5", "known: out of order")
+
+// Through a value, the callee binds them when it is entered.
+let lib = [text: text]
+let draw = lib.text
+check(draw("a", width: 2), "a|-|-|2", "a later parameter")
+check(draw("a", color: "c", width: 3), "a|-|c|3", "two later parameters")
+check(draw("a", style: "s", color: "c", width: 4), "a|s|c|4", "every parameter")
+check(draw("a", style: "s"), "a|s|-|0", "in order")
+
+// A labeled argument is one value, as the compiler binds it or not.
+func pair() -> (String, String) { return ("p", "q") }
+check(text("a", style: pair()), "a|p|-|0", "known: the first result")
+check(draw("a", style: pair()), "a|p|-|0", "through a value: the first result")
+
+// One call site, two callees with the label in different places: each
+// call binds by its own callee's labels, not the last one's.
+func first(_ x: Double, p: Double = 0, q: Double = 0) -> Double { x + 10 * p + 100 * q }
+func second(_ x: Double, q: Double = 0, p: Double = 0) -> Double { x + 10 * p + 100 * q }
+var sum = 0.0
+for f in [first, second, first, second] {
+    sum = sum + f(1, q: 2)
+}
+check(sum, 804, "one call site, callees with other labels")
+
+// Methods: the receiver comes first, unlabeled.
+class Node {
+    var name = "n"
+    func animate(_ prop: String, _ to: Double, duration: Double = 1, delay: Double = 0) -> String {
+        return "\(name).\(prop)=\(to) d\(duration) w\(delay)"
+    }
+}
+let node = Node()
+check(node.animate("x", 5, delay: 2), "n.x=5 d1 w2", "a method")
+
+// Unlabeled arguments go to the parameters without a label, after labeled
+// ones too: a trailing closure.
+func button(_ title: String, _ action: (() -> String)? = nil, style: String? = nil) -> String {
+    return title .. (style ?? "") .. (action == nil ? "" : action!())
+}
+let btn = button
+check(btn("S", style: "!") { "go" }, "S!go", "a trailing closure after a label")
+check(btn("S") { "go" }, "Sgo", "a trailing closure alone")
+check(button("S", style: "!") { "go" }, "S!go", "known: a trailing closure after a label")
+
+// Initializers reached through a value bind as the type's do.
+class Point {
+    var x = 0.0
+    var y = 0.0
+    var z = 0.0
+}
+let make = Point
+let pt = make(z: 3)
+check(pt.x + 10 * pt.y + 100 * pt.z, 300, "a memberwise initializer through a value")
+class Label {
+    var t = ""
+    init(_ s: String, size: Double = 1, bold: Bool = false) {
+        t = "\(s)\(size)\(bold)"
+    }
+}
+let makeLabel = Label
+check(makeLabel("a", bold: true).t, "a1true", "an init through a value")
+check(Label("a", bold: true).t, "a1true", "known: an init")
+
+// Arguments are evaluated in the order written, wherever they go. A label
+// that matches no parameter counts as none; with no parameter without a
+// label left, the argument is extra.
+var order = ""
+func mark(_ s: String) -> String {
+    order = order .. s
+    return s
+}
+func three(a: String? = nil, b: String? = nil, c: String? = nil) -> String { (a ?? "") .. (b ?? "") .. (c ?? "") }
+let any3: Any = three
+check(any3(c: mark("1"), a: mark("2")), "21", "out of order")
+check(order, "12", "evaluated in the order written")
+check(any3(b: "x", d: "y"), "x", "a label that matches no parameter")
+
+// More arguments than the cache holds.
+func many(_ a: Double, b: Double = 0, c: Double = 0, d: Double = 0, e: Double = 0, f: Double = 0, g: Double = 0,
+    h: Double = 0) -> Double {
+        return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h
+    }
+let m = many
+for _ in 1...2 {
+    check(m(1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1), 34, "seven arguments")
+}
+
+// A call from C passes its arguments in order.
+let (ok, r) = pcall(draw, "a", "s")
+check(ok, true, "pcall")
+check(r, "a|s|-|0", "a call from C")

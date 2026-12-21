@@ -1,0 +1,3 @@
+{
+    "lint": {"UndocumentedPublic": "error", "NamingConvention": "error"}
+}

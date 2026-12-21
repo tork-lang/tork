@@ -1,0 +1,219 @@
+// Testing's environment for the type checker (docs/toolchain/check.md): the
+// functions testing.tork puts in the module from its `names` table.
+
+/// Declares a test, run by `Testing.run` or `tork test`.
+///
+/// - Parameters:
+///   - name: The test's name, prefixed by its suites' names.
+///   - body: The test; it fails when an expectation fails or it throws.
+///
+///     import Testing
+///     Testing.test("adds") { Testing.expect(1 + 1 == 2) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed, r.failed)   // 1 0
+let test: (String, () async throws -> ()) -> ()
+
+/// Declares a group of tests; its body runs at once and declares them.
+///
+/// - Parameters:
+///   - name: The suite's name, put before its tests' names.
+///   - body: Declares the suite's tests and fixtures.
+///
+///     import Testing
+///     Testing.suite("math") { Testing.test("one") { } }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+let suite: (String, () throws -> ()) -> ()
+
+/// Runs a function before every test of the current suite and its inner suites, outer suites first.
+///
+/// - Parameter body: The fixture.
+///
+///     import Testing
+///     var n = 0
+///     Testing.suite("s") {
+///         Testing.beforeEach { n += 1 }
+///         Testing.test("a") { }
+///         Testing.test("b") { }
+///     }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(n)   // 2
+let beforeEach: (() throws -> ()) -> ()
+
+/// Runs a function after every test of the current suite, even when the test fails.
+///
+/// - Parameter body: The fixture.
+///
+///     import Testing
+///     var n = 0
+///     Testing.suite("s") {
+///         Testing.afterEach { n += 1 }
+///         Testing.test("a") { Testing.fail("no") }
+///     }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(n, r.failed)   // 1 1
+let afterEach: (() throws -> ()) -> ()
+
+/// Declares a benchmark, run after the tests.
+///
+/// The report gives the median time of 5 samples per iteration and, when the
+/// host counts allocations, the bytes allocated per iteration.
+///
+/// - Parameters:
+///   - name: The benchmark's name.
+///   - body: The code to measure.
+///   - iterations: Runs per sample; as many as fit in 0.2 s when omitted.
+///
+///     import Testing
+///     Testing.benchmark("sum", { var s = 0; for i in 1...10 { s += i } }, 1)
+///     let r = Testing.run(nil, [quiet: true])
+///     print(#r.benchmarks)   // 1
+let benchmark: (String, () throws -> (), Double?) -> ()
+
+/// Records a failure when a condition is false or nil.
+///
+/// - Parameters:
+///   - condition: The value to test.
+///   - message: Added to the failure.
+/// - Returns: The condition as a Boolean.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expect(1 > 2, "not greater") }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.failed)   // 1
+@discardableResult
+let expect: (Any, String?) -> Bool
+
+/// Records a failure unless two values are equal.
+///
+/// Values are equal by `==`, or as two tables with the same metatable whose
+/// keys and values are equal by the same rule; cycles compare by identity.
+///
+/// - Parameters:
+///   - actual: The value computed.
+///   - expected: The value it should be.
+///   - message: Added to the failure.
+/// - Returns: Whether they are equal.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectEqual([1, [x: 2]], [1, [x: 2]]) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectEqual: (Any, Any, String?) -> Bool
+
+/// Records a failure when two values are equal.
+///
+/// - Parameters:
+///   - actual: The value computed.
+///   - unexpected: A value it should not equal.
+///   - message: Added to the failure.
+/// - Returns: Whether they differ.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectNotEqual(1, 2) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectNotEqual: (Any, Any, String?) -> Bool
+
+/// Records a failure unless `value` is `nil`.
+///
+/// - Parameters:
+///   - value: The value to test.
+///   - message: Added to the failure.
+/// - Returns: Whether `value` is `nil`.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectNil(nil) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectNil: (Any?, String?) -> Bool
+
+/// Records a failure when `value` is `nil`.
+///
+/// - Parameters:
+///   - value: The value to test.
+///   - message: Added to the failure.
+/// - Returns: Whether `value` is non-`nil`.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectNotNil(42) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectNotNil: (Any?, String?) -> Bool
+
+/// Records a failure unless `abs(actual - expected) <= tolerance`.
+///
+/// - Parameters:
+///   - actual: The value computed.
+///   - expected: The target value.
+///   - tolerance: Maximum allowed difference; `1e-9` when omitted.
+///   - message: Added to the failure.
+/// - Returns: Whether `actual` is within `tolerance` of `expected`.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectApproximatelyEqual(0.1 + 0.2, 0.3, 1e-12) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectApproximatelyEqual: (Double, Double, Double?, String?) -> Bool
+
+/// Records a failure unless a function throws.
+///
+/// - Parameters:
+///   - body: The function to call.
+///   - matching: A type the error must be (`is`), or text its message must contain.
+/// - Returns: The error, or `nil` when `body` did not throw.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectThrows({ error("bad input") }, "bad") }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectThrows: (Any, Any?) -> Any?
+
+/// Async counterpart to `expectThrows`: awaits `body` and records a failure unless it throws.
+///
+/// - Parameters:
+///   - body: The async function to call.
+///   - matching: A type the error must be (`is`), or text its message must contain.
+/// - Returns: The error, or `nil` when `body` did not throw.
+@discardableResult
+let expectThrowsAsync: (Any, Any?) async -> Any?
+
+/// Calls `body` and records a failure if it throws.
+///
+/// - Parameters:
+///   - body: The function to call.
+///   - message: Added to the failure.
+/// - Returns: The return value of `body`, or `nil` if it threw.
+///
+///     import Testing
+///     Testing.test("t") { Testing.expectNoThrow({ 42 }) }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.passed)   // 1
+@discardableResult
+let expectNoThrow: (Any, String?) -> Any?
+
+/// Records a failure and ends the test.
+///
+/// - Parameter message: The failure's message.
+///
+///     import Testing
+///     Testing.test("t") { Testing.fail("not done") }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.failures[1].message.firstMatch(of: "^not done"))   // not done
+let fail: (String?) -> Never
+
+/// Ends the test and reports it skipped.
+///
+/// - Parameter reason: Why it is skipped.
+///
+///     import Testing
+///     Testing.test("t") { Testing.skip("later") }
+///     let r = Testing.run(nil, [quiet: true])
+///     print(r.skipped)   // 1
+let skip: (String?) -> Never

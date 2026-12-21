@@ -1,0 +1,9 @@
+// A benchmark of the package (tork bench).
+func square(_ side: Double) -> Double {
+    return side * side
+}
+
+benchmark("square sum", {
+    var s = 0
+    for i in 1...10000 { s += square(i) }
+}, 20)

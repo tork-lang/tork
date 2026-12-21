@@ -1,0 +1,212 @@
+// Errors (docs/language/errors.md): error, pcall, xpcall, throw, do/catch, try?, with
+// The runtime's messages and positions, nested protected regions, and errors
+// inside metamethods.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// error adds the position of the level asked for; throw never does.
+func lvl1() { error("one") }
+func lvl2() { error("two", 2) }
+func lvl0() { error("zero", 0) }
+func callsLvl2() {
+    lvl2()
+}
+check(select(2, pcall(lvl1)), "errors.tork:12: one", "level 1 is the function calling error")
+check(select(2, pcall(callsLvl2)), "errors.tork:16: two", "level 2 is its caller")
+check(select(2, pcall(lvl0)) .. select(2, pcall({ error("far", 2 ^ 40) })), "zerofar", "level 0, or one past every frame, adds nothing")
+let tbl = [code: 7]
+check(select(2, pcall(error, tbl)), tbl, "any value is an error")
+check(select(2, pcall(error)), nil, "error without a value")
+func thrower(_ v: Any) throws { throw v }
+check(select(2, pcall(thrower, "plain")), "plain", "throw adds no position (docs/language/errors.md)")
+check(select(2, pcall(thrower, tbl)), tbl, "throw keeps a table")
+
+// Runtime errors carry the line of the failing instruction.
+func failsAt() {
+    let a = 1
+
+    let b: Any = nil
+    return a +
+        b
+}
+check(select(2, pcall(failsAt)), "errors.tork:34: attempt to perform arithmetic (add) on number and nil", "the line of the operand loaded last")
+func failsLocals(_ a: Any, _ b: Any) {
+    return a +
+        b
+}
+check(select(2, pcall(failsLocals, 1)), "errors.tork:38: attempt to perform arithmetic (add) on number and nil", "the expression's line")
+
+// pcall and xpcall results.
+let (ok1, a1, b1) = pcall({ x, y in return (x + y, x * y) }, 3, 4)
+check(String(ok1) .. a1 .. b1, "true712", "pcall passes arguments and returns every result")
+let (ok2, e2) = pcall({ error("in pcall") })
+check(String(ok2) .. e2, "falseerrors.tork:46: in pcall", "pcall returns false and the error")
+let (ok3, e3) = xpcall({ error([n: 1]) }, { e in "handled " .. e.n })
+check(String(ok3) .. e3, "falsehandled 1", "xpcall's handler gets the error")
+let (ok4, r4) = xpcall({ x in x * 2 }, print, 21)
+check(String(ok4) .. r4, "true42", "xpcall passes arguments")
+let (ok5, e5) = xpcall({ error("first") }, { e in error("again") })
+check(String(ok5) .. String(e5), "falseerror in error handling", "an error in the handler")
+check(select("#", pcall({ })), 1, "pcall of a function without results")
+let (ok6, e6) = pcall(pcall)
+check(String(ok6) .. e6, "falsemissing argument #1", "pcall checks its argument")
+
+// do / catch: an in-frame protected region.
+var trace = ""
+do {
+    trace = trace .. "a"
+    try thrower("x")
+    trace = trace .. "not"
+} catch {
+    trace = trace .. "c" .. error
+}
+check(trace, "acx", "catch binds error")
+do {
+    trace = "ok"
+} catch {
+    trace = "not"
+}
+check(trace, "ok", "no error, no catch")
+func classify(_ v: Any) throws -> String {
+    do {
+        throw v
+    } catch let e as String {
+        return "string " .. e
+    } catch let e as Double {
+        return "number " .. e
+    } catch let e as Table {
+        return "table"
+    }
+    return "never"
+}
+check(try classify("s") .. "|" .. classify(4) .. "|" .. classify([:]), "string s|number 4|table", "catch let e as T")
+let (ok7, e7) = pcall(classify, true)
+check(e7, true, "an unmatched error is raised again")
+
+// Leaving protected regions with return, break and continue keeps the
+// handler stack balanced.
+func early(_ x: Double) -> Double {
+    do {
+        if x > 0 { return x }
+        throw "neg"
+    } catch {
+        return -1
+    }
+    return 0
+}
+var total = 0
+for i in 0..<50 { total += early(i) + early(-i) }
+check(total, 1174, "return from a protected region")
+total = 0
+for i in 0..<10 {
+    do {
+        if i % 2 == 0 { continue }
+        if i == 9 { break }
+        total += i
+    } catch { }
+}
+check(total, 16, "break and continue out of a protected region")
+check(select(2, pcall({ throw "after" })), "after", "the handler stack is empty again")
+
+// Nested regions, and regions across calls.
+func nested() -> String {
+    var s = ""
+    do {
+        do {
+            throw "inner"
+        } catch {
+            s = s .. "1" .. error
+            throw "outer"
+        }
+    } catch {
+        s = s .. "2" .. error
+    }
+    return s
+}
+check(nested(), "1inner2outer", "nested do/catch")
+func deep(_ n: Double) throws -> Double {
+    if n == 0 { throw "bottom" }
+    return try deep(n - 1) + 1
+}
+var caught = ""
+do {
+    let _ = try deep(50)
+} catch {
+    caught = error
+}
+check(caught, "bottom", "an error from deep calls")
+func mix() -> String {
+    do {
+        let (ok, e) = pcall({ throw "in pcall" })
+        throw "after " .. e
+    } catch {
+        return error
+    }
+}
+check(mix(), "after in pcall", "pcall inside do/catch")
+let (ok8, e8) = pcall({
+    do { throw "x" } catch { }
+    throw "y"
+})
+check(e8, "y", "do/catch inside pcall")
+
+// A box captured in a protected region is closed when the error unwinds.
+var saved = [:]
+do {
+    var v = "before"
+    saved.f = { v }
+    v = "after"
+    throw "unwind"
+} catch { }
+check(saved.f(), "after", "a box survives the unwinding")
+
+// try? (docs/language/errors.md): every result, or one nil.
+func two() { return (1, 2) }
+func boom() throws { throw "boom" }
+let (t1, t2) = try? two()
+check(t1 + t2, 3, "try? keeps all results")
+check(try? boom(), nil, "try? of an error is nil")
+let (n1, n2) = try? boom()
+check(String(n1) .. String(n2), "nilnil", "try? of an error in a multiple binding")
+func count(...) -> Double { select("#", ...) }
+check(count(try? two()), 2, "try? expands as the last argument")
+check(count(try? boom()), 1, "a failed try? is one nil")
+func retTry() { return try? two() }
+check(count(retTry()), 2, "return try? keeps every result")
+func retFail() { return try? boom() }
+check(count(retFail()), 1, "return of a failed try?")
+check(#[try? two()], 2, "try? at the end of an array")
+check(try? 1 + (nil as Any), nil, "try? of any expression")
+check(try? 5, 5, "try? of a value")
+
+// A return inside do/catch computes its values before leaving the region,
+// so the region catches them, also when the function is inlined (level 2).
+func guarded(_ body: Any) -> Any {
+    do {
+        return body()
+    } catch {
+        return "caught " .. String(error)
+    }
+}
+check(guarded({ () in error("r", 0) }), "caught r", "return of a call inside do/catch")
+check(guarded({ () in 7 }), 7, "return of a call inside do/catch that succeeds")
+func guardedTwo() -> Any {
+    do {
+        do {
+            return 1, try boom()
+        } catch {
+            throw "inner"
+        }
+    } catch {
+        return error
+    }
+}
+check(guardedTwo(), "inner", "return inside nested regions")
+
+// Out of memory and stack overflow are errors that pcall catches.
+let (ok9, e9) = pcall({ func f() { return f() + 1 }; return f() })
+check(ok9, false, "stack overflow")

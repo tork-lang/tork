@@ -1,0 +1,66 @@
+// Static checker negative & narrowing fixture for safety attributes, host effects,
+// and decidable contracts (E1175-E1182), driven by tests/toolchain/check.py.
+import Engine
+
+func move(_ x: Double) { Engine.setPos(x) }
+
+@pure
+@bounded
+@requires(lo <= hi)
+@ensures(result >= lo)
+@ensures(result <= hi)
+func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+@requires(dt > 0)
+func step(_ dt: Double) {}
+
+@forbid(WorldWrite)
+func badHud(_ x: Double) { move(x) }
+
+var globalCount = 0
+@pure
+func badPure(_ x: Double) -> Double { globalCount += 1; return x }
+
+@bounded
+func badLoop(_ n: Double) { var i = 0; while i < n { i += 1 } }
+
+@bounded
+func badRec(_ n: Double) -> Double { if n <= 0 { return 0 }; return badRec(n - 1) }
+
+@effect(UnknownEff)
+func badEff() {}
+
+@requires(foo(x))
+func badContract(_ x: Double) {}
+
+@ensures(result >= 0)
+func badEnsures(_ x: Double) -> Double { return x - 1 }
+
+class Base {
+    @pure
+    @ensures(result >= 0)
+    func score(_ x: Double) -> Double { return x * x }
+}
+
+class BadSub: Base {
+    @requires(x > 0)
+    override func score(_ x: Double) -> Double { return x }
+}
+
+func use(_ target: Engine.Entity?, _ dt: Double) -> Double {
+    if Engine.isAlive(target: target) { target.hp -= 10 }
+    guard dt > 0 else { return 0 }
+    step(dt)
+    let c = clamp(5, 0, 10)
+    step(c + 1)
+    let _ = clamp(5, 10, 0)
+    Engine.registerHud(Engine.loadTex)
+    Engine.registerHud { Engine.setPos(1) }
+    return c + globalCount
+}
+
+print(badHud, badPure, badLoop, badRec, badEff, badContract, badEnsures, BadSub, use)

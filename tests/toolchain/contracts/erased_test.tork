@@ -1,0 +1,18 @@
+// Unit tests verifying contracts are completely erased without --check-contracts.
+
+@requires(x > 0)
+@ensures(result >= 0)
+func erasedContract(_ x: Double) -> Double {
+    return x - 10
+}
+
+@ensures(result == true => target != nil)
+func erasedImplication(_ target: Any?) -> Bool {
+    return true
+}
+
+test("contracts do not abort when compiled without --check-contracts") {
+    expectEqual(erasedContract(-5), -15)
+    expectEqual(erasedContract(2), -8)
+    expectEqual(erasedImplication(nil), true)
+}

@@ -1,0 +1,98 @@
+import Math // Testing (docs/batteries/testing.md): an inner suite is declared and run quietly, then
+// the tests below check what it recorded: fixture order, failures that do
+// not stop a test, fail and skip, errors, deep equality and filters.
+import Testing
+
+var log = []
+Testing.suite("outer") {
+    Testing.beforeEach { log.append("b1") }
+    Testing.afterEach { log.append("a1") }
+    Testing.test("passes") { log.append("t1") }
+    Testing.suite("inner") {
+        Testing.beforeEach { log.append("b2") }
+        Testing.afterEach { log.append("a2") }
+        Testing.test("two failures") {
+            log.append("t2")
+            Testing.expect(1 == 2)
+            Testing.expectEqual([1, [x: 2]], [1, [x: 3]])
+            log.append("after")
+        }
+    }
+}
+Testing.test("fail stops") {
+    Testing.fail("stop here")
+    log.append("unreached")
+}
+Testing.test("skipped") { Testing.skip("later") }
+Testing.test("throws") { error("boom") }
+Testing.test("equalities") {
+    var a = [1, 2, [k: "v"]]
+    a[4] = a                       // a cycle compares by identity
+    var b = [1, 2, [k: "v"]]
+    b[4] = b
+    Testing.expectEqual(a, b)
+    Testing.expectEqual(setMetatable([:], [:]), [:])        // metatables differ
+    Testing.expectThrows({ error("a bad thing") }, "bad")
+    Testing.expectThrows({ error("other") }, "bad")
+    Testing.expectThrows({ })
+}
+Testing.benchmark("tiny", { () in Math.sqrt(2) }, 10)
+let all = Testing.run(nil, [quiet: true])
+Testing.reset()
+Testing.test("filtered") { }
+Testing.test("not this") { }
+let some = Testing.run("filter", [quiet: true])
+Testing.reset()
+
+func messages(_ name: String) -> [String] {
+    var out = []
+    for f in all.failures {
+        if f.name == name { out.append(f.message) }
+    }
+    return out
+}
+
+test("counts") {
+    expectEqual(all.passed, 1)
+    expectEqual(all.failed, 4)
+    expectEqual(all.skipped, 1)
+    expectEqual(some.passed, 1)
+    expectEqual(some.failed + some.skipped, 0)
+}
+
+test("fixtures run outer first, and after a failure") {
+    expectEqual(log, ["b1", "t1", "a1", "b1", "b2", "t2", "after", "a2", "a1"])
+}
+
+test("failure messages") {
+    let two = messages("outer / inner / two failures")
+    expectEqual(#two, 2)
+    expect(two[1].firstRange(of: "expectation failed (testing.tork:16)") != nil, two[1])
+    expect(two[2].firstRange(of: "expected [1, [x: 3]], got [1, [x: 2]]") != nil, two[2])
+    expectEqual(messages("fail stops")[1], "stop here (testing.tork:23)")
+    expect(messages("throws")[1].firstRange(of: "boom") != nil)
+    let eq = messages("equalities")
+    expectEqual(#eq, 3)
+    expect(eq[1].firstRange(of: "expected [], got []") != nil, eq[1])
+    expect(eq[2].firstRange(of: "an error containing \"bad\"") != nil, eq[2])
+    expect(eq[3].firstRange(of: "expected an error") != nil, eq[3])
+}
+
+test("benchmarks") {
+    expectEqual(#all.benchmarks, 1)
+    expectEqual(all.benchmarks[1].iterations, 10)
+    expect(all.benchmarks[1].seconds >= 0)
+}
+
+test("new expectations") { () async in
+    expectNotEqual(1, 2)
+    expectNil(nil)
+    expectNotNil(42)
+    expectApproximatelyEqual(0.1 + 0.2, 0.3, 1e-12)
+    expectEqual(expectNoThrow({ 7 }), 7)
+    let err = await expectThrowsAsync({ () async in
+        await Task.yield()
+        throw "async boom"
+    }, "async boom")
+    expectEqual(err, "async boom")
+}

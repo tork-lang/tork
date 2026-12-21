@@ -1,0 +1,54 @@
+// Optionals: a value that may be nil must be unwrapped; the narrowing
+// forms below must stay clean.
+func find(_ xs: [String], _ x: String) -> Double? {
+    for (i, v) in xs.enumerated() { if v == x { return i } }
+    return nil
+}
+let i = find(["a"], "a")
+let j = i + 1                          // error: may be nil
+print(#i)                              // error: may be nil
+if let k = i { print(k + 1) }
+if i != nil { print(i + 1) }
+if i == nil { print("none") } else { print(i * 2) }
+let k2 = (i ?? 0) + 1
+let k3 = i! + 1
+func early(_ v: Double?) -> Double {
+    if v == nil { return 0 }
+    return v + 1
+}
+func guarded(_ v: Double?) -> Double {
+    guard let w = v else { return 0 }
+    return w * 2
+}
+func both(_ a: Double?, _ b: Double?) -> Double {
+    if a != nil && b != nil { return a + b }
+    return 0
+}
+func typed(_ v: Any) -> Double {
+    if v is Double { return v }
+    return 0
+}
+func unknown(_ v: Unknown) -> Double {
+    if type(of: v) == "number" { return v + 1 }
+    return v + 2                       // error: must be narrowed
+}
+class Node {
+    var value = 0.0
+    var next: Node? = nil
+}
+let head = Node(value: 1)
+print(head.next.value)                 // error: may be nil
+print(head.next?.value)
+if let nx = head.next { print(nx.value) }
+func walk(_ n: Node?) -> Double {
+    var t = 0.0
+    var cur = n
+    while let c = cur {
+        t += c.value
+        cur = c.next
+    }
+    return t
+}
+let str: String = nil                  // error: nil is not String
+let ints = 2i + 1i                             // integers have operators
+print(ints, 2i + 1)                            // error: an Int does not mix with a Double

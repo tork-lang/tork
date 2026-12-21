@@ -1,0 +1,511 @@
+// IO's native parts, capability effects and contracts for the type checker
+// (docs/toolchain/check.md) and reference (docs/batteries/io.md).
+effect IORead
+effect IOWrite
+
+/// A synchronous byte reader.
+protocol Reader {
+    /// Reads at most `n` bytes, or returns nil at EOF.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String?
+}
+
+/// An asynchronous byte reader.
+protocol AsyncReader {
+    /// Asynchronously reads at most `n` bytes, or returns nil at EOF.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String?
+}
+
+/// A synchronous byte writer.
+protocol Writer {
+    /// Writes every byte of `s`.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    func write(_ s: String) throws
+}
+
+/// An asynchronous byte writer.
+protocol AsyncWriter {
+    /// Asynchronously writes every byte of `s`.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func writeAsync(_ s: String) throws
+}
+
+extension FileManager {
+    /// Returns whether anything exists at a path, following symbolic links.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: Whether it exists.
+    ///
+    ///     import IO
+    ///     print(IO.FileManager.default.fileExists(atPath: "/"))   // true
+    @effect(IORead)
+    func fileExists(atPath path: Any) -> Bool {}
+
+    /// Returns whether a path is a directory.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: Whether it is a directory.
+    ///
+    ///     import IO
+    ///     print(IO.FileManager.default.isDirectory(atPath: "/"))   // true
+    @effect(IORead)
+    func isDirectory(atPath path: Any) -> Bool {}
+
+    /// Returns a file's bytes as a string.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: The contents, or nil when the file cannot be read.
+    ///
+    ///     import IO
+    ///     print(IO.FileManager.default.contents(atPath: "/no/such/file"))   // nil
+    @effect(IORead)
+    func contents(atPath path: Any) -> String? {}
+
+    /// Asynchronously reads a file's bytes as a string.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: The file's bytes.
+    /// - Throws: An `IOError` when the file cannot be read.
+    @effect(IORead)
+    async func contentsAsync(atPath path: Any) throws -> String {}
+
+    /// Writes a file synchronously, replacing it.
+    ///
+    /// - Parameters:
+    ///   - path: A string or a caller-supplied `Foundation.Path`.
+    ///   - contents: The bytes; empty when omitted.
+    /// - Returns: Whether it succeeded.
+    ///
+    ///     import IO
+    ///     let dir = IO.FileManager.default.temporaryDirectory()
+    ///     let p = dir .. "/tork-io-doc-example.txt"
+    ///     let fm = IO.FileManager.default
+    ///     print(fm.createFile(atPath: p, contents: "hi"), fm.contents(atPath: p))   // true hi
+    ///     try fm.removeItem(atPath: p)
+    @discardableResult
+    @effect(IOWrite)
+    func createFile(atPath path: Any, contents: String? = nil) -> Bool {}
+
+    /// Asynchronously writes a file, replacing it (or appending when `append` is true).
+    ///
+    /// - Parameters:
+    ///   - path: A string or a caller-supplied `Foundation.Path`.
+    ///   - contents: The bytes; empty when omitted.
+    ///   - append: Append instead of truncating when true; false when omitted.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func createFileAsync(atPath path: Any, contents: String? = nil, append: Bool = false) throws {}
+
+    /// Returns the names of a directory's entries, without `.` and `..`, sorted.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: The names.
+    /// - Throws: An `IOError` when the directory cannot be read.
+    ///
+    ///     import IO
+    ///     print(type(of: try IO.FileManager.default.contentsOfDirectory(atPath: "/")))   // table
+    @effect(IORead)
+    func contentsOfDirectory(atPath path: Any) throws -> [String] {}
+
+    /// Asynchronously returns the sorted names of a directory's entries, without `.` and `..`.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: The names.
+    /// - Throws: An `IOError` when the directory cannot be read.
+    @effect(IORead)
+    async func contentsOfDirectoryAsync(atPath path: Any) throws -> [String] {}
+
+    /// Creates a directory synchronously.
+    ///
+    /// - Parameters:
+    ///   - path: A string or a caller-supplied `Foundation.Path`.
+    ///   - withIntermediateDirectories: Also create missing parents, and do not fail when it exists; false when omitted.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let dir = IO.FileManager.default.temporaryDirectory()
+    ///     let p = dir .. "/tork-io-doc-dir/a/b"
+    ///     let fm = IO.FileManager.default
+    ///     try fm.createDirectory(atPath: p, withIntermediateDirectories: true)
+    ///     print(fm.isDirectory(atPath: p))   // true
+    ///     try fm.removeItem(atPath: dir .. "/tork-io-doc-dir")
+    @effect(IOWrite)
+    func createDirectory(atPath path: Any, withIntermediateDirectories: Bool? = nil) throws {}
+
+    /// Asynchronously creates a directory.
+    ///
+    /// - Parameters:
+    ///   - path: A string or a caller-supplied `Foundation.Path`.
+    ///   - withIntermediateDirectories: Also create missing parents; false when omitted.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func createDirectoryAsync(atPath path: Any, withIntermediateDirectories: Bool? = nil) throws {}
+
+    /// Removes a file, symbolic link, or directory and everything in it.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let dir = IO.FileManager.default.temporaryDirectory()
+    ///     let p = dir .. "/tork-io-doc-remove.txt"
+    ///     let fm = IO.FileManager.default
+    ///     let _ = fm.createFile(atPath: p)
+    ///     try fm.removeItem(atPath: p)
+    ///     print(fm.fileExists(atPath: p))   // false
+    @effect(IOWrite)
+    func removeItem(atPath path: Any) throws {}
+
+    /// Asynchronously removes a file, symbolic link, or directory tree.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func removeItemAsync(atPath path: Any) throws {}
+
+    /// Renames a file or directory synchronously.
+    ///
+    /// - Parameters:
+    ///   - path: The current path.
+    ///   - toPath: The new path.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let dir = IO.FileManager.default.temporaryDirectory()
+    ///     let fm = IO.FileManager.default
+    ///     let _ = fm.createFile(atPath: dir .. "/tork-io-doc-a.txt")
+    ///     try fm.moveItem(atPath: dir .. "/tork-io-doc-a.txt", toPath: dir .. "/tork-io-doc-b.txt")
+    ///     print(fm.fileExists(atPath: dir .. "/tork-io-doc-b.txt"))   // true
+    ///     try fm.removeItem(atPath: dir .. "/tork-io-doc-b.txt")
+    @effect(IOWrite)
+    func moveItem(atPath path: Any, toPath: Any) throws {}
+
+    /// Asynchronously renames a file or directory.
+    ///
+    /// - Parameters:
+    ///   - path: The current path.
+    ///   - toPath: The new path.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func moveItemAsync(atPath path: Any, toPath: Any) throws {}
+
+    /// Copies a file, symbolic link, or directory recursively.
+    ///
+    /// - Parameters:
+    ///   - path: The source.
+    ///   - toPath: The target, which must not exist.
+    /// - Throws: An `IOError` on failure, or when the target exists.
+    ///
+    ///     import IO
+    ///     let dir = IO.FileManager.default.temporaryDirectory()
+    ///     let fm = IO.FileManager.default
+    ///     let _ = fm.createFile(atPath: dir .. "/tork-io-doc-c.txt", contents: "x")
+    ///     try fm.copyItem(atPath: dir .. "/tork-io-doc-c.txt", toPath: dir .. "/tork-io-doc-d.txt")
+    ///     print(fm.contents(atPath: dir .. "/tork-io-doc-d.txt"))   // x
+    ///     try fm.removeItem(atPath: dir .. "/tork-io-doc-c.txt")
+    ///     try fm.removeItem(atPath: dir .. "/tork-io-doc-d.txt")
+    @effect(IORead, IOWrite)
+    func copyItem(atPath path: Any, toPath: Any) throws {}
+
+    /// Asynchronously copies a file, symbolic link, or directory recursively.
+    ///
+    /// - Parameters:
+    ///   - path: The source.
+    ///   - toPath: The target, which must not exist.
+    /// - Throws: An `IOError` on failure, or when the target exists.
+    @effect(IORead, IOWrite)
+    async func copyItemAsync(atPath path: Any, toPath: Any) throws {}
+
+    /// Returns a path's size, modification date and type.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: A table `[size, modificationDate, type]`: bytes, seconds since 1970, and `"file"`, `"directory"`, `"symbolicLink"` or `"other"`.
+    /// - Throws: An `IOError` when the path cannot be read.
+    ///
+    ///     import IO
+    ///     print((try IO.FileManager.default.attributesOfItem(atPath: "/")).type)   // directory
+    @effect(IORead)
+    func attributesOfItem(atPath path: Any) throws -> { size: Double, modificationDate: Double, type: "file" | "directory" | "symbolicLink" | "other" } {}
+
+    /// Asynchronously returns a path's size, modification date and type.
+    ///
+    /// - Parameter path: A string or a caller-supplied `Foundation.Path`.
+    /// - Returns: A table `[size, modificationDate, type]`.
+    /// - Throws: An `IOError` when the path cannot be read.
+    @effect(IORead)
+    async func attributesOfItemAsync(atPath path: Any) throws -> { size: Double, modificationDate: Double, type: "file" | "directory" | "symbolicLink" | "other" } {}
+
+    /// Returns the working directory.
+    ///
+    /// - Returns: The path.
+    ///
+    ///     import IO
+    ///     print(type(of: IO.FileManager.default.currentDirectoryPath()))   // string
+    @effect(IORead)
+    func currentDirectoryPath() -> String {}
+
+    /// Changes the working directory.
+    ///
+    /// - Parameter path: The new working directory.
+    /// - Returns: Whether it succeeded.
+    ///
+    ///     import IO
+    ///     let fm = IO.FileManager.default
+    ///     let here = fm.currentDirectoryPath()
+    ///     print(fm.changeCurrentDirectoryPath("/"), fm.currentDirectoryPath())   // true /
+    ///     let _ = fm.changeCurrentDirectoryPath(here)
+    @discardableResult
+    @effect(IOWrite)
+    func changeCurrentDirectoryPath(_ path: Any) -> Bool {}
+
+    /// Returns the directory for temporary files: `$TMPDIR`, or `/tmp`, without a trailing `/`.
+    ///
+    /// - Returns: The path.
+    ///
+    ///     import IO
+    ///     print(IO.FileManager.default.temporaryDirectory().substring(from: -1) == "/")   // false
+    @effect(IORead)
+    func temporaryDirectory() -> String {}
+}
+
+/// A file handle for synchronous and asynchronous reading and writing.
+protocol FileHandle {
+    /// Reads at most a number of bytes synchronously, written `h.read(upToCount: n)`.
+    ///
+    /// - Parameter n: The most bytes to read.
+    /// - Returns: The bytes, or nil at the end of the file.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     print(#(try h.read(upToCount: 1)))   // 1
+    ///     h.close()
+    @effect(IORead)
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String?
+
+    /// Asynchronously reads at most `n` bytes, written `await h.readAsync(upToCount: n)`.
+    ///
+    /// - Parameter n: The most bytes to read.
+    /// - Returns: The bytes, or nil at end of file.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String?
+
+    /// Reads the rest of the file synchronously.
+    ///
+    /// - Returns: The bytes; empty at the end of the file.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     let _ = try h.readToEnd()
+    ///     print(try h.readToEnd())   //
+    ///     h.close()
+    @effect(IORead)
+    func readToEnd() throws -> String
+
+    /// Asynchronously reads the rest of the file.
+    ///
+    /// - Returns: The bytes; empty at the end of the file.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    async func readToEndAsync() throws -> String
+
+    /// Reads the next line synchronously.
+    ///
+    /// - Returns: The line without its `\n`, or nil at the end of the file.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     print(type(of: try h.readLine()))   // string
+    ///     h.close()
+    @effect(IORead)
+    func readLine() throws -> String?
+
+    /// Asynchronously reads the next line without its trailing `\n`, or returns nil at EOF.
+    ///
+    /// - Returns: The line, or nil at EOF.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    async func readLineAsync() throws -> String?
+
+    /// Writes every byte of a string synchronously.
+    ///
+    /// - Parameter s: The bytes.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let p = IO.FileManager.default.temporaryDirectory() .. "/tork-io-doc-write.txt"
+    ///     let h = try IO.FileHandle.forWriting(p)
+    ///     try h.write("hi")
+    ///     h.close()
+    ///     print(IO.FileManager.default.contents(atPath: p))   // hi
+    ///     try IO.FileManager.default.removeItem(atPath: p)
+    @effect(IOWrite)
+    func write(_ s: String) throws
+
+    /// Asynchronously writes every byte of a string.
+    ///
+    /// - Parameter s: The bytes.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func writeAsync(_ s: String) throws
+
+    /// Returns the current 0-based position.
+    ///
+    /// - Returns: The position.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     print(try h.offset())   // 0
+    ///     h.close()
+    @effect(IORead)
+    @ensures(result >= 0)
+    func offset() throws -> Double
+
+    /// Moves to a 0-based position, written `h.seek(toOffset: n)`.
+    ///
+    /// - Parameter offset: The position, from 0.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     try h.seek(toOffset: 2)
+    ///     print(try h.offset())   // 2
+    ///     h.close()
+    @effect(IORead)
+    @requires(offset >= 0)
+    func seek(toOffset offset: Double) throws
+
+    /// Moves to the end of the file.
+    ///
+    /// - Returns: The position, the file's size.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     print((try h.seekToEnd()) > 0)   // true
+    ///     h.close()
+    @discardableResult
+    @effect(IORead)
+    @ensures(result >= 0)
+    func seekToEnd() throws -> Double
+
+    /// Flushes buffered data synchronously to the file.
+    ///
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     try IO.FileHandle.standardOutput.synchronize()
+    ///     print("flushed")   // flushed
+    @effect(IOWrite)
+    func synchronize() throws
+
+    /// Asynchronously flushes buffered data to the file.
+    ///
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite)
+    async func synchronizeAsync() throws
+
+    /// Closes the handle synchronously; later calls on it throw an `IOError` (`EBADF`).
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     h.close()
+    ///     print(pcall({ h.readLine() }))   // false Bad file descriptor
+    func close()
+
+    /// Asynchronously closes the handle.
+    ///
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead)
+    async func closeAsync() throws
+}
+
+/// Opens files and holds the standard streams: `FileHandle.forReading(path)` (sync)
+/// and `FileHandle.openForReading(path)` (async) return an open `FileHandle`.
+///
+///     import IO
+///     print(typeName(of: IO.FileHandle.standardInput))   // FileHandle
+let FileHandle: {
+    /// Standard input handle.
+    standardInput: FileHandle,
+    /// Standard output handle.
+    standardOutput: FileHandle,
+    /// Standard error handle.
+    standardError: FileHandle,
+    /// Opens a file synchronously for reading.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    ///
+    ///     import IO
+    ///     let h = try IO.FileHandle.forReading("/etc/hosts")
+    ///     print(typeName(of: h))   // FileHandle
+    ///     h.close()
+    @effect(IORead) forReading: (Any, Any) throws -> FileHandle,
+    /// Creates or truncates a file synchronously, and opens it for writing.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite) forWriting: (Any, Any) throws -> FileHandle,
+    /// Opens an existing file synchronously for reading and writing.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead, IOWrite) forUpdating: (Any, Any) throws -> FileHandle,
+    /// Creates a file if needed, and opens it synchronously for writing at the end.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite) forAppending: (Any, Any) throws -> FileHandle,
+    /// Opens a file asynchronously for reading.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead) openForReading: (Any, Any) async throws -> FileHandle,
+    /// Creates or truncates a file asynchronously, and opens it for writing.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite) openForWriting: (Any, Any) async throws -> FileHandle,
+    /// Opens an existing file asynchronously for reading and writing.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IORead, IOWrite) openForUpdating: (Any, Any) async throws -> FileHandle,
+    /// Creates a file if needed, and opens it asynchronously for appending.
+    ///
+    /// - Parameter path: A string or a `Path`.
+    /// - Returns: The open handle.
+    /// - Throws: An `IOError` on failure.
+    @effect(IOWrite) openForAppending: (Any, Any) async throws -> FileHandle,
+}

@@ -1,0 +1,7 @@
+// Strict-effect fixture: untyped callee inside @forbid reports E1164 under --effects=strict.
+import Engine
+
+@forbid(WorldWrite)
+func strictHud(_ f: Any) { f() }
+
+print(strictHud, Engine)

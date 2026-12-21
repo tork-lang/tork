@@ -1,0 +1,4 @@
+import Concurrency // Private members (docs/language/types.md#private-members): reachable only
+// from the file that declares them.
+let group = Concurrency.TaskGroup()
+print(group.dkind, group.isEmpty())       // error: private to TaskGroup

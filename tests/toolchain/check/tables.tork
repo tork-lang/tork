@@ -1,0 +1,41 @@
+// Shapes, arrays, maps, unions and literal types; type aliases and type
+// functions.
+typealias Point = { x: Double, y: Double }
+let p: Point = [x: 1, y: 2]
+let q: Point = [x: 1]                  // error: missing y
+let r: Point = [x: 1, y: "2"]          // error: y
+print(p.z)                             // error: sealed
+let open = [a: 1]
+open.b = 2
+print(open.c)
+let nums: [Double] = [1, 2, 3]
+let bad: [Double] = [1, "2"]           // error: element
+let ages: [String: Double] = [ann: 30]
+let age: Double = ages["ann"]
+var state: "idle" | "run" = "idle"
+state = "run"
+state = "walk"                         // error: not a member
+func describe(_ v: Double | String) -> String {
+    if v is Double { return String(v + 1) }
+    return v .. "!"
+}
+describe(1)
+describe(true)                         // error: Bool
+typealias Pair<T> = { first: T, second: T }
+let pr: Pair<Double> = [first: 1, second: 2]
+let pb: Pair<String> = [first: 1, second: "b"]   // error: first
+type func Optionals(_ t: Type) -> Type {
+    let out = types.newTable()
+    for (k, prop) in t.properties() { out.setProperty(k, types.optional(prop.read)) }
+    return out
+}
+let partial: Optionals<Point> = [x: 1]
+let wrong: Optionals<Point> = [x: "1"]  // error: x
+type func Broken(_ t: Type) -> Type { error("no") }
+let br: Broken<Point> = 1              // error: the function fails
+
+// A literal's fields take their expected types through an intersection.
+typealias Box = { id: String? }
+typealias Pie = Box & { let bounds: ("rectangle" | "ellipse")? }
+func pie(_ options: Pie) { print(options) }
+pie([id: "p", bounds: "ellipse"])

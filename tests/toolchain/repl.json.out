@@ -1,0 +1,13 @@
+{"id":1,"output":""}
+{"id":2,"value":"[x: 1, y: 2]","output":"hi\t1\n"}
+{"id":3,"value":"8, \"s\"","output":""}
+{"id":"m","value":"2","output":""}
+{"id":5,"error":"stdin:2:1: expression is not a statement","output":""}
+{"id":6,"error":"stdin:1: attempt to perform arithmetic (add) on nil and number","output":""}
+{"id":7,"output":"(Double) -> Double\n"}
+{"id":8,"value":"0","output":"in a task\n"}
+{"id":11,"output":""}
+{"id":12,"value":"3","output":""}
+{"id":13,"output":""}
+{"id":14,"value":"7","output":""}
+{"id":9,"output":""}

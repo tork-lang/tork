@@ -1,0 +1,452 @@
+// BinaryReader and BinaryWriter (docs/batteries/io.md): endian-aware cursors
+// over stdlib Buffer.
+let (M, _N) = ...
+
+func ioError(_ code: Double, _ message: String) -> Any {
+    return M.IOError(code: code, message: message, path: nil)
+}
+
+/// An endian-aware binary cursor for reading typed values from a `Buffer` or `String`.
+///
+/// Offsets are 0-based. Defaults to little-endian; pass `bigEndian: true` for big-endian.
+///
+///     import IO
+///     let w = IO.BinaryWriter()
+///     w.writeUInt16(0x1234)
+///     let r = IO.BinaryReader(w.toBuffer())
+///     print(r.readUInt16())   // 4660
+class BinaryReader {
+    private var buf: Buffer
+    private var pos = 0
+    /// Whether multi-byte reads decode as big-endian.
+    let bigEndian: Bool
+
+    /// Creates a reader over `buffer` (a `Buffer` or `String`).
+    ///
+    /// - Parameters:
+    ///   - buffer: The bytes to read.
+    ///   - bigEndian: Read multi-byte values in big-endian order; false when omitted.
+    init(_ buffer: Any, bigEndian: Bool = false) {
+        buf = type(of: buffer) == "string" ? Buffer(buffer) : buffer
+        pos = 0
+        self.bigEndian = bigEndian
+    }
+
+    /// Returns the total byte length of the underlying buffer.
+    ///
+    /// - Returns: The size in bytes.
+    @pure @bounded
+    func count() -> Double { buf.count() }
+
+    /// Returns the current 0-based read offset.
+    ///
+    /// - Returns: The byte offset.
+    @pure @bounded
+    func position() -> Double { pos }
+
+    /// Returns the number of unread bytes remaining.
+    ///
+    /// - Returns: The remaining byte count.
+    @pure @bounded
+    func remaining() -> Double { buf.count() - pos }
+
+    /// Returns whether the cursor has reached the end of the buffer.
+    ///
+    /// - Returns: Whether no unread bytes remain.
+    @pure @bounded
+    func isAtEnd() -> Bool { pos >= buf.count() }
+
+    /// Moves the cursor to a 0-based byte offset.
+    ///
+    /// - Parameter offset: The new offset, from 0 through `count()`.
+    /// - Throws: An `IOError` when `offset` is out of range.
+    @requires(offset >= 0)
+    func seek(toOffset offset: Double) throws {
+        if offset < 0 || offset > buf.count() {
+            throw ioError(22, "seek offset out of range")
+        }
+        pos = offset
+    }
+
+    /// Advances the cursor by `count` bytes.
+    ///
+    /// - Parameter count: Bytes to skip (may be negative to rewind).
+    /// - Throws: An `IOError` when the target offset is out of range.
+    func skip(_ count: Double) throws {
+        let target = pos + count
+        if target < 0 {
+            throw ioError(22, "seek offset out of range")
+        }
+        try seek(toOffset: target)
+    }
+
+    private func need(_ n: Double) throws {
+        if n < 0 || pos + n > buf.count() {
+            throw ioError(5, "unexpected end of binary stream")
+        }
+    }
+
+    /// Reads an unsigned 8-bit integer and advances by 1 byte.
+    ///
+    /// - Returns: The byte value (0...255).
+    /// - Throws: An `IOError` at end of stream.
+    func readUInt8() throws -> Double {
+        try need(1)
+        let v = buf.readUInt8(at: pos)
+        pos += 1
+        return v
+    }
+
+    /// Reads a signed 8-bit integer and advances by 1 byte.
+    ///
+    /// - Returns: The signed value (-128...127).
+    /// - Throws: An `IOError` at end of stream.
+    func readInt8() throws -> Double {
+        try need(1)
+        let v = buf.readInt8(at: pos)
+        pos += 1
+        return v
+    }
+
+    /// Reads an unsigned 16-bit integer and advances by 2 bytes.
+    ///
+    /// - Returns: The value (0...65535).
+    /// - Throws: An `IOError` when fewer than 2 bytes remain.
+    func readUInt16() throws -> Double {
+        try need(2)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">H", at: pos)) : buf.readUInt16(at: pos)
+        pos += 2
+        return v
+    }
+
+    /// Reads a signed 16-bit integer and advances by 2 bytes.
+    ///
+    /// - Returns: The signed value.
+    /// - Throws: An `IOError` when fewer than 2 bytes remain.
+    func readInt16() throws -> Double {
+        try need(2)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">h", at: pos)) : buf.readInt16(at: pos)
+        pos += 2
+        return v
+    }
+
+    /// Reads an unsigned 32-bit integer and advances by 4 bytes.
+    ///
+    /// - Returns: The value.
+    /// - Throws: An `IOError` when fewer than 4 bytes remain.
+    func readUInt32() throws -> Double {
+        try need(4)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">I4", at: pos)) : buf.readUInt32(at: pos)
+        pos += 4
+        return v
+    }
+
+    /// Reads a signed 32-bit integer and advances by 4 bytes.
+    ///
+    /// - Returns: The signed value.
+    /// - Throws: An `IOError` when fewer than 4 bytes remain.
+    func readInt32() throws -> Double {
+        try need(4)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">i4", at: pos)) : buf.readInt32(at: pos)
+        pos += 4
+        return v
+    }
+
+    /// Reads a signed 64-bit integer as `Int` and advances by 8 bytes.
+    ///
+    /// - Returns: The 64-bit `Int` value.
+    /// - Throws: An `IOError` when fewer than 8 bytes remain.
+    func readInt64() throws -> Int {
+        try need(8)
+        let v = buf.readInt64(at: pos)
+        pos += 8
+        return bigEndian ? Int.byteSwapped(v) : v
+    }
+
+    /// Reads a 32-bit IEEE 754 float and advances by 4 bytes.
+    ///
+    /// - Returns: The floating-point value.
+    /// - Throws: An `IOError` when fewer than 4 bytes remain.
+    func readFloat32() throws -> Double {
+        try need(4)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">f", at: pos)) : buf.readFloat32(at: pos)
+        pos += 4
+        return v
+    }
+
+    /// Reads a 64-bit IEEE 754 double and advances by 8 bytes.
+    ///
+    /// - Returns: The floating-point value.
+    /// - Throws: An `IOError` when fewer than 8 bytes remain.
+    func readFloat64() throws -> Double {
+        try need(8)
+        let v: Double = bigEndian ? (buf.unpacked(format: ">d", at: pos)) : buf.readFloat64(at: pos)
+        pos += 8
+        return v
+    }
+
+    /// Reads `n` bytes into a new `Buffer` and advances by `n`.
+    ///
+    /// - Parameter n: Number of bytes to read.
+    /// - Returns: A `Buffer` holding the bytes.
+    /// - Throws: An `IOError` when fewer than `n` bytes remain.
+    @requires(n >= 0)
+    func readBytes(count n: Double) throws -> Buffer {
+        try need(n)
+        let out = Buffer(count: n)
+        if n > 0 {
+            out.copy(from: buf, at: 0, sourceOffset: pos, count: n)
+            pos += n
+        }
+        return out
+    }
+
+    /// Reads `n` bytes as a `String` and advances by `n`.
+    ///
+    /// - Parameter n: Number of bytes to read.
+    /// - Returns: The string.
+    /// - Throws: An `IOError` when fewer than `n` bytes remain.
+    @requires(n >= 0)
+    func readString(count n: Double) throws -> String {
+        try need(n)
+        if n == 0 { return "" }
+        let s = buf.readString(at: pos, count: n)
+        pos += n
+        return s
+    }
+
+    /// Reads a NUL-terminated string and advances past the terminating zero byte.
+    ///
+    /// - Returns: The string without its trailing NUL byte.
+    /// - Throws: An `IOError` when no NUL terminator exists before the end.
+    func readCString() throws -> String {
+        let limit = buf.count()
+        for end in pos..<limit {
+            if buf.readUInt8(at: end) == 0 {
+                let s = end > pos ? buf.readString(at: pos, count: end - pos) : ""
+                pos = end + 1
+                return s
+            }
+        }
+        throw ioError(5, "unterminated C string in binary stream")
+    }
+}
+
+/// An endian-aware growable binary writer backed by stdlib `Buffer`.
+///
+///     import IO
+///     let w = IO.BinaryWriter(bigEndian: true)
+///     w.writeUInt16(0x0102)
+///     print(w.count())   // 2
+class BinaryWriter {
+    private var buf: Buffer
+    private var size = 0
+    /// Whether multi-byte writes encode as big-endian.
+    let bigEndian: Bool
+
+    /// Creates a writer with an initial byte capacity.
+    ///
+    /// - Parameters:
+    ///   - initialCapacity: Initial allocation in bytes; 64 when omitted.
+    ///   - bigEndian: Write multi-byte values in big-endian order; false when omitted.
+    init(initialCapacity: Double = 64, bigEndian: Bool = false) {
+        let cap = initialCapacity > 0 ? initialCapacity : 16
+        buf = Buffer(count: cap)
+        size = 0
+        self.bigEndian = bigEndian
+    }
+
+    /// Returns the number of bytes written so far.
+    ///
+    /// - Returns: The byte count.
+    @pure @bounded
+    func count() -> Double { size }
+
+    /// Returns the current 0-based write offset (equal to `count()`).
+    ///
+    /// - Returns: The byte offset.
+    @pure @bounded
+    func position() -> Double { size }
+
+    /// Ensures room for at least `more` additional bytes without reallocation.
+    ///
+    /// - Parameter more: Additional bytes to reserve.
+    @requires(more >= 0)
+    func reserve(_ more: Double) {
+        let cap = buf.count()
+        if size + more > cap {
+            var ncap = cap > 0 ? cap * 2 : 64
+            while ncap < size + more { ncap *= 2 }
+            let nb = Buffer(count: ncap)
+            if size > 0 { nb.copy(from: buf, at: 0, sourceOffset: 0, count: size) }
+            buf = nb
+        }
+    }
+
+    /// Resets the write position to 0, keeping the allocated buffer.
+    @nothrow @bounded
+    func reset() { size = 0 }
+
+    /// Writes an unsigned 8-bit integer.
+    ///
+    /// - Parameter v: The byte value.
+    func writeUInt8(_ v: Double) {
+        reserve(1)
+        buf.writeUInt8(v, at: size)
+        size += 1
+    }
+
+    /// Writes a signed 8-bit integer.
+    ///
+    /// - Parameter v: The signed value.
+    func writeInt8(_ v: Double) {
+        reserve(1)
+        buf.writeInt8(v, at: size)
+        size += 1
+    }
+
+    /// Writes an unsigned 16-bit integer.
+    ///
+    /// - Parameter v: The value.
+    func writeUInt16(_ v: Double) {
+        reserve(2)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">H", v), at: size, sourceOffset: 0, count: 2)
+        } else {
+            buf.writeUInt16(v, at: size)
+        }
+        size += 2
+    }
+
+    /// Writes a signed 16-bit integer.
+    ///
+    /// - Parameter v: The value.
+    func writeInt16(_ v: Double) {
+        reserve(2)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">h", v), at: size, sourceOffset: 0, count: 2)
+        } else {
+            buf.writeInt16(v, at: size)
+        }
+        size += 2
+    }
+
+    /// Writes an unsigned 32-bit integer.
+    ///
+    /// - Parameter v: The value.
+    func writeUInt32(_ v: Double) {
+        reserve(4)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">I4", v), at: size, sourceOffset: 0, count: 4)
+        } else {
+            buf.writeUInt32(v, at: size)
+        }
+        size += 4
+    }
+
+    /// Writes a signed 32-bit integer.
+    ///
+    /// - Parameter v: The value.
+    func writeInt32(_ v: Double) {
+        reserve(4)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">i4", v), at: size, sourceOffset: 0, count: 4)
+        } else {
+            buf.writeInt32(v, at: size)
+        }
+        size += 4
+    }
+
+    /// Writes a signed 64-bit `Int`.
+    ///
+    /// - Parameter v: The 64-bit integer.
+    func writeInt64(_ v: Int) {
+        reserve(8)
+        buf.writeInt64(bigEndian ? Int.byteSwapped(v) : v, at: size)
+        size += 8
+    }
+
+    /// Writes a 32-bit IEEE 754 float.
+    ///
+    /// - Parameter v: The value.
+    func writeFloat32(_ v: Double) {
+        reserve(4)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">f", v), at: size, sourceOffset: 0, count: 4)
+        } else {
+            buf.writeFloat32(v, at: size)
+        }
+        size += 4
+    }
+
+    /// Writes a 64-bit IEEE 754 double.
+    ///
+    /// - Parameter v: The value.
+    func writeFloat64(_ v: Double) {
+        reserve(8)
+        if bigEndian {
+            buf.copy(from: Buffer(packing: ">d", v), at: size, sourceOffset: 0, count: 8)
+        } else {
+            buf.writeFloat64(v, at: size)
+        }
+        size += 8
+    }
+
+    /// Appends raw bytes from a `Buffer` or `String`.
+    ///
+    /// - Parameter data: A `Buffer` or `String`.
+    func writeBytes(_ data: Any) {
+        if type(of: data) == "string" {
+            writeString(data)
+        } else {
+            let n = data.count()
+            if n > 0 {
+                reserve(n)
+                buf.copy(from: data, at: size, sourceOffset: 0, count: n)
+                size += n
+            }
+        }
+    }
+
+    /// Appends every byte of `s` without a terminator.
+    ///
+    /// - Parameter s: The string bytes.
+    func writeString(_ s: String) {
+        let n = #s
+        if n > 0 {
+            reserve(n)
+            buf.writeString(s, at: size)
+            size += n
+        }
+    }
+
+    /// Appends `s` followed by a NUL (`0`) byte.
+    ///
+    /// - Parameter s: The string bytes.
+    func writeCString(_ s: String) {
+        writeString(s)
+        writeUInt8(0)
+    }
+
+    /// Returns a freshly sized `Buffer` containing the written bytes.
+    ///
+    /// - Returns: The `Buffer`.
+    @bounded
+    func toBuffer() -> Buffer {
+        let out = Buffer(count: size)
+        if size > 0 { out.copy(from: buf, at: 0, sourceOffset: 0, count: size) }
+        return out
+    }
+
+    /// Returns the written bytes as a `String`.
+    ///
+    /// - Returns: The string.
+    @pure @bounded
+    func toString() -> String {
+        if size == 0 { return "" }
+        return buf.readString(at: 0, count: size)
+    }
+}
+
+M.BinaryReader = BinaryReader
+M.BinaryWriter = BinaryWriter

@@ -1,0 +1,68 @@
+import Math // Calls: argument types and counts, labels, overloads, generics, closures
+// typed by their context, methods of primitives, await. Lines marked
+// "error" report one error each; the rest must stay clean.
+func clamp(_ v: Double, min lo: Double, max hi: Double) -> Double {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+clamp(5, min: 0, max: 10)
+clamp("5", min: 0, max: 10)            // error: argument type
+clamp(5, min: 0)                       // error: too few
+clamp(5, min: 0, max: 10, 3)           // error: too many
+clamp(5, lo: 0, max: 10)               // error: wrong label
+func area(w: Double, h: Double = 1) -> Double { w * h }
+area(w: 2)
+let a: String = area(w: 2, h: 3)       // error: result type
+func text(_ s: String, style: String? = nil, color: Double? = nil, width: Double? = nil) -> String { s }
+text("a", width: 2)
+text("a", style: "b", width: 2)
+text("a", width: 2, style: "b")        // labels in any order: text binds by label
+clamp(1, max: 2, min: 0)               // error: labels out of order
+clamp(5, max: 10)                      // error: leaves out min:
+text("a", width: "w")                  // error: argument type, at its label
+let draw = [text: text].text
+draw("a", color: 1)
+draw("a", color: "c")                  // a value's labels are unknown: may bind by name
+func plainText(_ s: String, b: Double, c: Double) -> String { s }
+let skips: (String, b: Double? = nil, c: Double? = nil) -> String = plainText   // error: cannot leave out
+print(skips("x", c: 1))
+
+Math.random()
+Math.random(10)
+Math.random(1, 10)
+Math.random("x")                       // error: no form fits
+
+func first<T>(_ xs: [T]) -> T? { xs[1] }
+let n: Double = first([1, 2]) ?? 0
+let s: String = first([1, 2]) ?? 0     // error: T is Double
+func apply<T, U>(_ x: T, _ f: (T) -> U) -> U { f(x) }
+let len: Double = apply("abc", { s in #s })
+let bad: String = apply(2, { x in x + 1 })   // error: U is Double
+
+[3, 1, 2].sort(by: { a, b in a < b })
+let words = ["b", "a"]
+words.sort(by: { a, b in a.uppercased() < b.uppercased() })
+let up: Double = "x".uppercased()       // error: String
+"x".lenght()                           // error: no member
+
+func log(_ fmt: String, ...) { print(String(format: fmt, ...)) }
+log("%d %d", 1, 2)
+func sum(_ xs: Double...) -> Double {
+    var t = 0.0
+    for x in xs { t += x }
+    return t
+}
+sum(1, 2, 3)
+sum(1, "2")                            // error: variadic element
+
+async func load(_ id: String) -> String { id }
+let toInt = Int
+let lost = toInt(exactly: 3.5)         // error: the label is dropped
+print(lost)
+
+Task {
+    let x = await load("a")
+    let y = load("b")                  // error: missing await
+    print(x, y)
+}

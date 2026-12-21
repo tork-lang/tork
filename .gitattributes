@@ -1,0 +1,39 @@
+# Line endings for the Tork language subtree.
+#
+# The monorepo root sets `* text=auto`, which converts LF to CRLF when checked
+# out on Windows. Several things here are byte-exact, so that conversion is not
+# cosmetic:
+#
+#   - `.tks` fixtures back diagnostics that assert byte spans and UTF-16
+#     columns. One extra byte per line shifts every offset after it, so the
+#     conformance corpus would fail on Windows for a reason that has nothing to
+#     do with the language.
+#   - `utf16-session.jsonrpc` is Content-Length framed. The length counts exact
+#     bytes, so rewriting its line endings desynchronises the whole session.
+#   - `.tkb` and `.tkapi` are binary formats compared byte for byte against
+#     committed goldens. Git's text/binary heuristic would probably classify
+#     them correctly, but "probably" is the wrong standard for a file whose
+#     exact bytes are the assertion.
+#
+# This was found while building the CI matrix, before the Windows row had ever
+# run, rather than after it failed confusingly.
+
+# Byte-exact artifacts: never touched.
+*.tkb  binary
+*.tkapi binary
+*.jsonrpc binary
+
+# Source and fixtures: LF in the working tree on every platform. The compiler
+# accepts CRLF, but the spans it reports would move.
+*.tks  text eol=lf
+*.c    text eol=lf
+*.h    text eol=lf
+*.cmake text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.ts   text eol=lf
+*.yml  text eol=lf
+*.sh   text eol=lf
+*.txt  text eol=lf
+*.allow text eol=lf
+*.symbols text eol=lf

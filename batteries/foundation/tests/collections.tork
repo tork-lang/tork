@@ -1,0 +1,143 @@
+import Math
+// Standard arrays/dictionaries and Foundation's Set, Deque and
+// OrderedDictionary, and how they iterate, compare and print.
+import Foundation
+
+let Set = Foundation.Set
+
+test("Array") {
+    var src = [5, 3, 8]
+    var a = src.map({ x in x })
+    src[1] = 0
+    expectEqual(a[1], 5, "a copy of the table")
+    a.append(1)
+    a.appendContents([9])
+    a.insert(7, 2)
+    expectEqual(a, [5, 7, 3, 8, 1, 9])
+    expectEqual(#a, 6)
+    expectEqual(a.remove(2), 7)
+    expectEqual(a.removeFirst() .. a.removeLast(), "59")
+    expectEqual(a, [3, 8, 1])
+    expect(a.contains(8) && !a.contains(4))
+    expect(a.containsWhere({ (x) in x > 7 }))
+    expectEqual(a.firstIndex(1), 3)
+    expectEqual(a.firstIndexWhere({ (x) in x > 3 }), 2)
+    expectEqual(a.firstWhere({ (x) in x < 3 }), 1)
+    expectEqual(a.first(), 3)
+    expectEqual(a.last(), 1)
+    expectEqual(a.map({ (x) in x * 2 }), [6, 16, 2])
+    expectEqual(a.filter({ (x) in x != 8 }), [3, 1])
+    expectEqual(a.compactMap({ (x) in x > 1 ? x : nil }), [3, 8])
+    expectEqual(a.flatMap({ (x) in [x, x] }).count(), 6)
+    expectEqual(a.reduce(0, { (s, x) in s + x }), 12)
+    expectEqual(a.sorted(), [1, 3, 8])
+    expectEqual(a.sorted({ (x, y) in x > y }), [8, 3, 1])
+    expectEqual(a, [3, 8, 1], "sorted leaves the array")
+    expectEqual(a.reversed().joined("-"), "1-8-3")
+    expect(a.allSatisfy({ (x) in x > 0 }))
+    var seen = []
+    for x in a { seen.append(x) }
+    expectEqual(seen, [3, 8, 1])
+    var pairs = []
+    for (i, x) in a.enumerated() { pairs.append(i * 10 + x) }
+    for (i, x) in a.enumerated() { pairs.append(i) }
+    expectEqual(pairs, [13, 28, 31, 1, 2, 3])
+    expect(a.contentsEqual([3, 8, 1]) && !a.contentsEqual([3, 8]))
+    expectEqual(Math.shuffled(a).sorted(), [1, 3, 8])
+    expect(a.contains(Math.randomElement(a)))
+    a.removeAll()
+    expect(a.isEmpty() && a.first() == nil)
+}
+
+test("Dictionary") {
+    var d = [a: 1, b: 2]
+    expectEqual(d.count(), 2)
+    d["c"] = 3
+    d["a"] = nil
+    expectEqual(d.count(), 2)
+    expectEqual(d.updateValue(20, "b"), 2)
+    expectEqual(d.removeValue("zz"), nil)
+    expectEqual(d.keys().sorted(), ["b", "c"])
+    expectEqual(d.values().sorted(), [3, 20])
+    d.merge([c: 30, e: 5], { (old, new) in old + new })
+    expectEqual(d["c"], 33)
+    expectEqual(d.mapValues({ (v) in v * 2 })["e"], 10)
+    expectEqual(d.filterEntries({ (k, v) in v > 10 }).count(), 2)
+    var total = 0
+    for (k, v) in d { total += v }
+    expectEqual(total, 58)
+    expect(d.contentsEqual([b: 20, c: 33, e: 5]))
+    d["count"] = 1                       // a key named like a method
+    expectEqual(d["count"], 1)
+    expectEqual(d.keys().count(), 4)
+    expectThrows({ (d as Any).count() })
+}
+
+test("Set") {
+    let s = Set([1, 2, 2, 3])
+    expectEqual(#s, 3)
+    expect(s.insert(4) && !s.insert(4))
+    expect(s.remove(1) && !s.remove(1))
+    expect(s.contains(2) && !s.contains(1))
+    let t = Set([3, 4, 5])
+    expectEqual(s.union(t).sorted(), [2, 3, 4, 5])
+    expectEqual(s.intersection([3, 4, 9]).sorted(), [3, 4])
+    expectEqual(s.subtracting(t).sorted(), [2])
+    expectEqual(s.symmetricDifference(t).sorted(), [2, 5])
+    expect(Set([3]).isSubset(of: s) && s.isSuperset(of: [2, 3]) && s.isDisjoint(with: [7, 8]))
+    expect(Set([1, 2]) == Set([2, 1]) && Set([1]) != Set([1, 2]))
+    let u = Set([1, 2, 3])
+    u.formIntersection([2, 3, 4])
+    u.subtract([3])
+    u.formUnion(Set([9]))
+    expectEqual(u.sorted(), [2, 9])
+    expectEqual(u.filter({ (x) in x > 5 }).count(), 1)
+    var n = 0
+    for x in u { n += x }
+    expectEqual(n, 11)
+    u.removeAll()
+    expect(u.isEmpty())
+}
+
+test("Deque") {
+    let d = Foundation.Deque([2, 3])
+    d.prepend(1)
+    d.prepend(0)
+    expectEqual(#d, 4)
+    expectEqual(d.toArray(), [0, 1, 2, 3])
+    expectEqual(d[1], 0)
+    expectEqual(d[4], 3)
+    expectEqual(d[5], nil)
+    d[2] = 10
+    expectEqual(d.popFirst(), 0)
+    expectEqual(d.popLast(), 3)
+    expectEqual(d.first(), 10)
+    expectEqual(d.last(), 2)
+    var all = []
+    for x in d { all.append(x) }
+    expectEqual(all, [10, 2])
+    expectThrows({ d[3] = 1 })
+    d.popFirst()
+    d.popFirst()
+    expect(d.isEmpty() && d.popFirst() == nil && d.popLast() == nil)
+}
+
+test("OrderedDictionary") {
+    let d = Foundation.OrderedDictionary()
+    d["z"] = 1
+    d["a"] = 2
+    d["m"] = 3
+    d["a"] = 20                         // keeps its place
+    expect(d.contains(key: "z") && !d.contains(key: "nope"))
+    expectEqual(d.keys(), ["z", "a", "m"])
+    expectEqual(d.removeValue(forKey: "z"), 1)
+    d["z"] = 4                          // back at the end
+    var order = []
+    for (k, v) in d { order.append(k .. String(v)) }
+    expectEqual(order, ["a20", "m3", "z4"])
+    expectEqual(d.values(), [20, 3, 4])
+    expectEqual(#d, 3)
+    expectEqual(String(d), "[\"a\": 20, \"m\": 3, \"z\": 4]")
+    d.removeAll()
+    expect(d.isEmpty())
+}

@@ -1,0 +1,101 @@
+// deinit
+// (docs/internals/gc.md, docs/language/types.md): finalizers run once, after the collector finds the instance
+// unreachable, in the order the instances were made; a subclass runs its
+// parent's deinit after its own; an instance a deinit stores stays alive and
+// is not finalized again; an error goes to the host's handler (the runner's
+// stores it in `finalizererror`) and stops nothing else. Running them at
+// tk_close is checked in api_test.c.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+var log = []
+var keep: Any = nil
+
+class Res {
+    var name: String
+    init(name: String) { self.name = name }
+    deinit { log.append("res " .. name) }
+}
+class Sub: Res {
+    deinit { log.append("sub " .. name) }
+}
+class Plain: Res {}
+class Zombie {
+    var count = 0
+    deinit {
+        count += 1
+        keep = self
+    }
+}
+class Bad {
+    deinit { error("oops") }
+}
+class NoDeinit {
+    var x = 1
+}
+
+// Allocates until done() holds, so collections run.
+func churn(_ done: () -> Bool) {
+    var rounds = 0
+    while !done() && rounds < 2000000 {
+        _ = [rounds]
+        rounds += 1
+    }
+}
+
+func make() {
+    _ = Res(name: "a")
+    _ = Bad()
+    _ = Sub(name: "b")
+    _ = NoDeinit()
+    _ = Plain(name: "c")
+    _ = Zombie()
+}
+make()
+churn({ keep != nil && #log >= 4 })
+check(log.joined(separator: ","), "res a,sub b,res b,res c", "order, super.deinit after the body, an inherited deinit")
+check(keep?.count, 1, "a deinit ran on the resurrected instance")
+check(String(finalizererror).firstRange(of: "oops") != nil, true, "an error goes to the handler")
+
+// The resurrected instance is an ordinary object now: dropping it again
+// frees it without a second deinit.
+keep = nil
+var more = 0
+class Counter {
+    deinit { more += 1 }
+}
+for _ in 1...50 { _ = Counter() }
+churn({ more == 50 })
+check(more, 50, "many instances, each finalized once")
+check(#log, 4, "no deinit runs twice")
+
+// A parent from another module: TOBJ checks __deinit at run time.
+let lib = [Base: Res]
+class Remote: lib.Base {
+    deinit { log.append("remote " .. self.name) }
+}
+class RemotePlain: lib.Base {}
+func makeRemote() {
+    _ = Remote(name: "r")
+    _ = RemotePlain(name: "p")
+}
+makeRemote()
+churn({ #log >= 7 })
+check(log.dropFirst(4).joined(separator: ","), "remote r,res r,res p", "deinit through a parent from elsewhere")
+
+// A deinit may allocate, call anything and make instances.
+var spawned = 0
+class Parent {
+    deinit {
+        spawned += 1
+        if spawned == 1 { _ = Parent() }
+    }
+}
+func makeParent() { _ = Parent() }
+makeParent()
+churn({ spawned == 2 })
+check(spawned, 2, "an instance made by a deinit is finalized too")

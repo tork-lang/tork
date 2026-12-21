@@ -1,0 +1,135 @@
+// Tables in the VM (docs/internals/tables.md): constructors and templates, fields and
+// indexes, the array part, length, integer and number keys.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// Constructors. Constant shapes come from a template; their values are
+// stored over it.
+func make(_ i: Double) { return [id: i, name: "n" .. i, flag: true, none: nil, half: i / 2] }
+let p = make(4), q = make(5)
+check(p.id .. p.name .. String(p.flag) .. String(p.none) .. p.half, "4n4truenil2", "template fields")
+check(q.id .. q.name, "5n5", "a second instance is independent")
+p.id = 40
+check(q.id, 5, "instances share nothing")
+var keys = 0
+for (k, v) in p { keys += 1 }
+check(keys, 4, "a nil field is absent")
+let dup = [x: 1, x: 2]
+check(dup.x, 2, "a repeated key keeps the last value")
+let expr = [(1 + 1): "two", ("k" .. 1): "k1", ([:]): "t"]
+check(expr[2]! .. expr.k1!, "twok1", "computed keys")
+let nums = [0: "a", 1: "b", 2.5: "c", (-1): "d"]
+check(nums[0]! .. nums[1]! .. nums[2.5]! .. nums[-1]!, "abcd", "number keys")
+let nested = [inner: [deep: [value: 9]]]
+check(nested.inner.deep.value, 9, "nested constructors")
+let arr = [1, "two", [3], nil, 5]
+check(#arr == 3 || #arr == 5, true, "length of an array with a hole is a border")
+check(arr[2] .. arr[3][1], "two3", "array literal values")
+let empty = [:]
+check(#empty, 0, "empty table")
+
+// Fields and indexes are the same keys.
+var t = [:]
+t.a = 1
+t["b"] = 2
+check(t["a"] + t.b, 3, "field and string index")
+let key = "a"
+check(t[key], 1, "a variable key")
+t.a = nil
+check(t.a, nil, "assigning nil removes a key")
+check(t.missing, nil, "a missing key reads nil")
+let (ok, err) = pcall({ t[nil] = 1 })
+check(err, "tables.tork:45: table index is nil", "nil key")
+let (ok2, err2) = pcall({ t[0 / 0] = 1 })
+check(err2, "tables.tork:47: table index is NaN", "NaN key")
+check(t[nil], nil, "reading a nil key is nil")
+let (ok3, err3) = pcall({ let n: Any = nil; return n.x })
+check(err3, "tables.tork:50: attempt to index nil with 'x'", "indexing nil")
+let (ok4, err4) = pcall({ let n: Any = 5; n.x = 1 })
+check(err4, "tables.tork:52: attempt to index number with 'x'", "assigning into a number")
+
+// The array part: 1-based, grows by appending; # finds the border.
+let xs = [:]
+for i in 0..<1000 { xs[#xs + 1] = i * 2 }
+check(#xs, 1000, "append with xs[#xs + 1]")
+check(xs[1] + xs[1000], 1998, "1-based array")
+check(xs[0], nil, "no element at 0")
+xs[1000] = nil
+check(#xs, 999, "removing the last element")
+xs[501] = nil
+let n = #xs
+check(n == 500 || n == 999, true, "a border")
+let rev = [:]
+for i in 0..<10 { rev[10 - i] = i }
+check(#rev, 10, "filled backwards")
+var s = 0
+for i in 1...#rev { s += rev[i] }
+check(s, 45, "values filled backwards")
+
+// Integer keys and number keys differ.
+let ik = [:]
+ik[1] = "number"
+ik[1i] = "integer"
+check(ik[1] .. ik[1i], "numberinteger", "1 and 1i are different keys")
+check(ik[1.0], "number", "1.0 is the number key 1")
+ik[-0.0] = "zero"
+check(ik[0], "zero", "-0 and 0 are the same key")
+
+// Every kind of value is a key.
+let kt = [:]
+let f = { 1 }
+kt[f] = "fn"
+kt[true] = "yes"
+kt[kt] = "self"
+check(kt[f] .. kt[true] .. kt[kt], "fnyesself", "functions, booleans and tables as keys")
+
+// Large tables: rehashing keeps every entry.
+let big = [:]
+for i in 0..<5000 { big["k" .. i] = i }
+var sum = 0
+for i in 0..<5000 { sum += big["k" .. i] }
+check(sum, 12497500, "string keys after many resizes")
+for i in 0..<5000 {
+    if i % 2 == 0 { big["k" .. i] = nil }
+}
+var left = 0
+for (k, v) in big { left += 1 }
+check(left, 2500, "removing half")
+
+// rawget, rawset, rawequal, rawlen ignore metatables.
+let mt = [__index: { _, _ in "meta" }, __newindex: { _, _, _ in error("no") }]
+let r = setMetatable([:], mt)
+check(r.anything, "meta", "__index")
+rawSet(r, "x", 1)
+check(rawGet(r, "x"), 1, "rawget")
+check(rawGet(r, "y"), nil, "rawget of a missing key")
+check(rawCount([1, 2]) + rawCount("abc"), 5, "rawlen")
+check(rawEqual(r, r) && !rawEqual(r, [:]), true, "rawequal")
+check(getMetatable(r), mt, "getmetatable")
+let protected = setMetatable([:], [__metatable: "locked"])
+check(getMetatable(protected), "locked", "__metatable hides the metatable")
+let (pok, perr) = pcall(setMetatable, protected, [:])
+check(perr, "cannot change a protected metatable", "a protected metatable")
+let (aok, aerr) = pcall(setMetatable, 1, [:])
+check(aerr, "invalid argument #1 to 'setMetatable' (table expected, got number)", "argument numbers count from 1 (docs/embedding/c-api.md)")
+
+// A field read after a store in the same stretch of code sees the store,
+// also through another name for the same table and through a store that
+// went to __newindex instead (native code forwards stored fields).
+func fields(_ a: [String: Any], _ b: [String: Any]) -> String {
+    a.x = 1
+    b.x = 2
+    let first = a.x
+    a.y = 3
+    let p = setMetatable([:], [__newindex: { t, k, v in rawSet(t, k, v * 10) }])
+    p.z = 4
+    a.y = a.y + p.z
+    return "\(first) \(a.y) \(p.z)"
+}
+let same = [x: 0, y: 0]
+check(fields(same, same), "2 43 40", "a store through another name")
+check(fields([x: 0, y: 0], [x: 0]), "1 43 40", "stores to two tables")

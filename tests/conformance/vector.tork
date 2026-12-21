@@ -1,0 +1,60 @@
+// Vectors and the vector library (docs/library/README.md): single-precision
+// components read as v.x/v.y/v.z in either case, the arithmetic, the
+// library in loops (which run the BUILTIN versions) and its errors.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e.replacingMatches(of: "^.-:%d+: ", with: "")
+}
+
+let a = Vector(1, 2, 3)
+let b = Vector(-4, 5.5, 0.1)
+check(String(a) .. "|" .. String(Vector(1, 2)) .. "|" .. typeName(of: a), "1, 2, 3|1, 2, 0|vector", "create and tostring")
+check(a.x + a.Y * 10 + a.z * 100, 321, "components in either case")
+check(String(b.z), "0.10000000149011612", "components are single precision")
+check(String(a + b) .. "|" .. String(a * 2) .. "|" .. String(-a) .. "|" .. String(a ~/ b), "-3, 7.5, 3.0999999046325684|2, 4, 6|-1, -2, -3|-1, 0, 29", "arithmetic")
+check(Vector.magnitude(Vector(3, 4, 0)), 5, "magnitude")
+check(String(Vector.cross(a, b)) .. "|" .. Vector.dot(a, b), "-16.299999237060547, -12.100000381469727, 13.5|7.300000190734863", "cross and dot")
+check(String(Vector.angle(a, b)), "1.2798584712402539", "angle")
+check(Vector.angle(a, b, Vector(0, 0, -1)) < 0, true, "a signed angle")
+check(String(Vector.floor(b)) .. "|" .. String(Vector.sign(b)) .. "|" .. String(Vector.abs(b)), "-4, 5, 0|-1, 1, 1|4, 5.5, 0.10000000149011612", "floor, sign and abs")
+check(String(Vector.clamped(b, -Vector.one, Vector.one)) .. "|" .. String(Vector.max(a, b, Vector.one)), "-1, 1, 0.10000000149011612|1, 5.5, 3", "clamp and max")
+check(String(Vector.lerp(a, b, 0.5)), "-1.5, 3.75, 1.5499999523162842", "lerp")
+check(a == Vector(1, 2, 3) && a != b, true, "equality")
+let keys = [:]
+keys[(a)] = "v"
+check(keys[(Vector(1, 2, 3))], "v", "vectors as keys")
+check(fails({ a.w }), "attempt to index vector with 'w'", "other names")
+check(fails({ a % b }), "attempt to perform arithmetic (mod) on vector", "no modulo")
+check(fails(Vector, 1), "missing argument #2 to 'Vector' (number expected)", "a missing component")
+check(fails(Vector.clamped, a, Vector.one, Vector.zero), "invalid argument #3 to 'clamped' (max.x must be greater than or equal to min.x)", "clamp bounds")
+var s = Vector.zero
+for i in 1...1000 { s = s + Vector.normalized(Vector(i, i * 2, 3)) * 0.5 }
+check(String(s), "223.40188598632812, 446.80377197265625, 4.6521525382995605", "builtins in a loop")
+// An operand that is not a number keeps its value after the arithmetic
+// (native code keeps numbers only where they are numbers).
+func scaled(_ p: Vector, _ q: Vector) -> String {
+    let r = p + q * 0.5
+    let s = p
+    return "\(Vector.magnitude(s)) \(r.x)"
+}
+check(scaled(Vector(3, 4, 0), Vector(2, 0, 0)), "5 4", "a vector operand after arithmetic")
+
+// A captured constructor and ordinary calls share the builtin contract.
+do {
+    let make = Vector, normalize = Vector.normalized, clamp = Vector.clamped
+    check(make(1, 2), Vector(1, 2), "first-class constructor")
+    check(normalize(a), Vector.normalized(a), "first-class normalization")
+    check(clamp(b, -Vector.one, Vector.one), Vector.clamped(b, -Vector.one, Vector.one), "first-class clamping")
+    let zero = Vector.normalized(Vector.zero).x
+    check(zero != zero, true, "zero normalization keeps NaN")
+    let Vector = { (_x, _y, _z) in make(9, 8, 7) }
+    check(Vector(1, 2, 3), make(9, 8, 7), "a shadowed constructor")
+}

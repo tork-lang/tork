@@ -1,0 +1,3 @@
+{
+    "aliases": { "util": "./Sources/Shapes/util" }
+}

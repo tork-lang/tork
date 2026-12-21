@@ -1,0 +1,40 @@
+// The debug library (docs/library/README.md): info by level or function, the
+// options and errors, and tracebacks of the running thread and of a
+// suspended coroutine. Names are the declared ones.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func all(...) -> String {
+    var s = ""
+    for i in 1...select("#", ...) { s = s .. String(select(i, ...)) .. "," }
+    return s
+}
+
+func inner(_ x: Any, _ y: Any, ...) {
+    check(all(Debug.info(1, "ln")), "18,inner,", "level 1 is the caller of info")
+    check(all(Debug.info(2, "ln")), "30,outer,", "level 2")
+    check(all(Debug.info(0, "sln")), "[C],-1,info,", "level 0 is info itself")
+    check(all(Debug.info(inner, "lna")), "17,inner,2,true,", "a function: where it is defined")
+    check(Debug.info(inner, "f"), inner, "the function itself")
+    check(all(Debug.info(print, "sla")), "[C],-1,0,true,", "a C function")
+    check(select("#", Debug.info(50, "s")) + select("#", Debug.info(2 ^ 40, "s")), 0, "no frame at that level, or past int")
+    check(select(2, pcall(Debug.info, 1, "q")), "invalid argument #2 to 'info' (invalid option)", "an unknown option")
+    check(select(2, pcall(Debug.info, 1, "ss")), "invalid argument #2 to 'info' (duplicate option)", "an option twice")
+    check(select(2, pcall(Debug.info, -1, "s")), "invalid argument #1 to 'info' (level can't be negative)", "a negative level")
+    return Debug.traceback("msg").replacingMatches(of: "[%w_/%.]*debug%.tork", with: "F")
+}
+func outer(...) { return inner(1, 2) } // variadic, so -O2 does not inline it
+check(outer(), "msg\nF:28 function inner\nF:30 function outer\nF:31\n", "a traceback")
+
+let co = Coroutine.create({
+    func deep(...) { Coroutine.yield() }
+    deep()
+})
+Coroutine.resume(co)
+check(Debug.traceback(co, "co").replacingMatches(of: "[%w_/%.]*debug%.tork", with: "F"), "co\nF:34 function deep\nF:35\n", "the traceback of a suspended coroutine")
+check(all(Debug.info(co, 1, "ln")), "34,deep,", "info of a coroutine's frame")
+check(rawGet(_G, "debug"), nil, "the old namespace is absent")

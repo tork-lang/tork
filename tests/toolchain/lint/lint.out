@@ -1,0 +1,313 @@
+warn[W1026]: 'area' has no documentation comment
+  --> tests/toolchain/lint/conventions/rules.tork:4:13
+  |
+4 | public func area(w: Double, h: Double) -> Double { w * h }   // no comment
+  |             ^^^^
+
+warn[W1026]: the documentation of 'narrow' does not describe parameter 'h'
+  --> tests/toolchain/lint/conventions/rules.tork:10:13
+   |
+10 | public func narrow(w: Double, h: Double) -> Double { w * h }   // h is not described
+   |             ^^^^^^
+
+warn[W1026]: the documentation of 'save' describes parameter 'force', which it does not have
+  --> tests/toolchain/lint/conventions/rules.tork:17:13
+   |
+17 | public func save(_ name: String) throws { print(name) }   // force, and no Throws
+   |             ^^^^
+
+warn[W1026]: the documentation of 'save' does not describe what it throws
+  --> tests/toolchain/lint/conventions/rules.tork:17:13
+   |
+17 | public func save(_ name: String) throws { print(name) }   // force, and no Throws
+   |             ^^^^
+
+warn[W1026]: the documentation of 'same' does not describe its result
+  --> tests/toolchain/lint/conventions/rules.tork:22:13
+   |
+22 | public func same(_ x: Double) -> Double { x }   // no Returns
+   |             ^^^^
+
+warn[W1027]: 'read_file' should be lowerCamelCase: 'readFile'
+  --> tests/toolchain/lint/conventions/rules.tork:36:6
+   |
+36 | func read_file() { }
+   |      ^^^^^^^^^
+
+warn[W1027]: type 'shape' should be UpperCamelCase: 'Shape'
+  --> tests/toolchain/lint/conventions/rules.tork:37:7
+   |
+37 | class shape { }
+   |       ^^^^^
+
+warn[W1027]: 'MAX_SIZE' should be lowerCamelCase: 'maxSize'
+  --> tests/toolchain/lint/conventions/rules.tork:38:5
+   |
+38 | let MAX_SIZE = 10
+   |     ^^^^^^^^
+
+warn[W1026]: 'DAYS' has no documentation comment
+  --> tests/toolchain/lint/conventions/rules.tork:43:5
+   |
+43 | let DAYS = ["Sun", "Mon"]   // exported, but an array: still reported
+   |     ^^^^
+
+warn[W1027]: 'DAYS' should be lowerCamelCase: 'days'
+  --> tests/toolchain/lint/conventions/rules.tork:43:5
+   |
+43 | let DAYS = ["Sun", "Mon"]   // exported, but an array: still reported
+   |     ^^^^
+
+warn[W1026]: 'INFO' has no documentation comment
+  --> tests/toolchain/lint/conventions/rules.tork:44:5
+   |
+44 | let INFO = [null: 0]   // exported namespace table: its API name stays
+   |     ^^^^
+
+warn[W1030]: parameter 'loud' is never read; remove it or name it '_loud'
+  --> tests/toolchain/lint/conventions/rules.tork:48:30
+   |
+48 | func greet(_ name: String, _ loud: Bool) { print("hi \(name)") }   // loud is never read
+   |                              ^^^^
+
+warn[W1029]: this catch discards every error; handle it, say why in a comment, or use 'try?'
+  --> tests/toolchain/lint/conventions/rules.tork:51:26
+   |
+51 |     do { try save("x") } catch { }
+   |                          ^^^^^
+
+warn[W1031]: this loop only reads 'items[i]': write 'for item in items'
+  --> tests/toolchain/lint/conventions/rules.tork:56:1
+   |
+56 | for i in 1...#items { print(items[i]) }
+   | ^^^
+
+warn[W1026]: the documentation of 'read_text' describes parameter 'mode', which it does not have
+  --> tests/toolchain/lint/conventions/types.tork:7:5
+  |
+7 | let read_text: (String) -> String
+  |     ^^^^^^^^^
+
+warn[W1027]: 'read_text' should be camelCase: 'readText'
+  --> tests/toolchain/lint/conventions/types.tork:7:5
+  |
+7 | let read_text: (String) -> String
+  |     ^^^^^^^^^
+
+warn[W1026]: 'undocumented' has no documentation comment
+  --> tests/toolchain/lint/conventions/types.tork:8:5
+  |
+8 | let undocumented: Double
+  |     ^^^^^^^^^^^^
+
+warn[W1005]: the statement continues on a line that is not indented deeper than its first line
+  --> tests/toolchain/lint/multiline.tork:4:1
+  |
+4 | 2
+  | ^
+
+warn[W1008]: import 'NeverUsed' is never used
+  --> tests/toolchain/lint/rules.tork:5:20
+  |
+5 | import "./used" as NeverUsed
+  |                    ^^^^^^^^^
+
+warn[W1002]: unknown global 'undefinedName'
+  --> tests/toolchain/lint/rules.tork:8:7
+  |
+8 | print(undefinedName)
+  |       ^^^^^^^^^^^^^
+
+warn[W1003]: global 'counter' is only used in the function at line 11; make it a local
+  --> tests/toolchain/lint/rules.tork:12:5
+   |
+12 |     counter = 1
+   |     ^^^^^^^
+
+warn[W1004]: 'x' shadows a declaration at line 18
+  --> tests/toolchain/lint/rules.tork:20:13
+   |
+20 |         let x = x * 2
+   |             ^
+
+warn[W1006]: 'a' is never read; prefix it with '_' to say so
+  --> tests/toolchain/lint/rules.tork:33:9
+   |
+33 |     let a = 1
+   |         ^
+
+warn[W1006]: 'b' is never read; prefix it with '_' to say so
+  --> tests/toolchain/lint/rules.tork:34:9
+   |
+34 |     var b = 2
+   |         ^
+
+warn[W1009]: built-in global 'print' is overwritten here; use a local or another name
+  --> tests/toolchain/lint/rules.tork:43:1
+   |
+43 | print = nil
+   | ^^^^^
+
+warn[W1010]: placeholder '_' is read here; use a named variable
+  --> tests/toolchain/lint/rules.tork:44:7
+   |
+44 | print(_)
+   |       ^
+
+warn[W1011]: unreachable code (the statement before always returns)
+  --> tests/toolchain/lint/rules.tork:48:5
+   |
+48 |     print("never")
+   |     ^^^^^
+
+warn[W1012]: unknown type 'nunber'
+  --> tests/toolchain/lint/rules.tork:56:23
+   |
+56 | if type(of: total) == "nunber" { }
+   |                       ^^^^^^^^
+
+warn[W1013]: the range goes down, so the loop never runs; count down with stride(from:through:by: -1)
+  --> tests/toolchain/lint/rules.tork:59:10
+   |
+59 | for i in 10...1 { print(i) }
+   |          ^^
+
+warn[W1013]: the loop starts at 0, but arrays start at 1
+  --> tests/toolchain/lint/rules.tork:60:10
+   |
+60 | for i in 0..<#Other { print(i) }
+   |          ^
+
+warn[W1014]: 1 value is bound to 2 names, so the rest are nil; add 'nil' to say so
+  --> tests/toolchain/lint/rules.tork:63:5
+   |
+63 | let (p, q) = 1
+   |     ^
+
+warn[W1015]: function 'maybe' can reach its end and return no values, though it returns values at line 68; add a return at its end
+  --> tests/toolchain/lint/rules.tork:67:1
+   |
+67 | func maybe(_ x: Double) -> Double? {
+   | ^^^^
+
+warn[W1016]: invalid format string: invalid format specifier: must be a string format specifier or %
+  --> tests/toolchain/lint/rules.tork:77:22
+   |
+77 | print(String(format: "%d %y", 1, 2), String(format: "%5.2f", 1))
+   |                      ^^^^^^^
+
+warn[W1016]: invalid pattern: unfinished capture: expected ')'
+  --> tests/toolchain/lint/rules.tork:78:35
+   |
+78 | print(("x").rangeOfFirstMatch(of: "(a"), "a".replacingMatches(of: "(a)", with: "%2"), OS.date("%Q"))
+   |                                   ^^^^
+
+warn[W1016]: invalid replacement: replacement refers to a capture that does not exist
+  --> tests/toolchain/lint/rules.tork:78:80
+   |
+78 | print(("x").rangeOfFirstMatch(of: "(a"), "a".replacingMatches(of: "(a)", with: "%2"), OS.date("%Q"))
+   |                                                                                ^^^^
+
+warn[W1016]: invalid date format: invalid conversion in a date format
+  --> tests/toolchain/lint/rules.tork:78:95
+   |
+78 | print(("x").rangeOfFirstMatch(of: "(a"), "a".replacingMatches(of: "(a)", with: "%2"), OS.date("%Q"))
+   |                                                                                               ^^^^
+
+error[W1017]: table key 'a' is given twice; the first is at line 80
+  --> tests/toolchain/lint/rules.tork:80:18
+   |
+80 | let dup = [a: 1, a: 2]
+   |                  ^
+
+warn[W1018]: 'never' is read but never given a value; write '= nil' to say so
+  --> tests/toolchain/lint/rules.tork:83:5
+   |
+83 | var never
+   |     ^^^^^
+
+warn[W1019]: function 't.f' is already declared at line 87
+  --> tests/toolchain/lint/rules.tork:88:1
+   |
+88 | func t.f() { }
+   | ^^^^
+
+warn[W1020]: insert uses index 0, but arrays start at 1
+  --> tests/toolchain/lint/rules.tork:90:17
+   |
+90 | t.insert(1, at: 0)
+   |                 ^
+
+warn[W1020]: insert puts the value before the last item; use append to add it at the end
+  --> tests/toolchain/lint/rules.tork:91:17
+   |
+91 | t.insert(1, at: #t)
+   |                 ^
+
+warn[W1020]: insert at the end is append, which is faster
+  --> tests/toolchain/lint/rules.tork:92:20
+   |
+92 | t.insert(1, at: #t + 1)
+   |                    ^
+
+warn[W1020]: remove uses index 0, but arrays start at 1
+  --> tests/toolchain/lint/rules.tork:93:14
+   |
+93 | t.remove(at: 0)
+   |              ^
+
+warn[W1020]: remove at the end is removeLast, which is faster
+  --> tests/toolchain/lint/rules.tork:94:14
+   |
+94 | t.remove(at: #t)
+   |              ^
+
+warn[W1020]: remove takes the item before the last one, which is likely a bug
+  --> tests/toolchain/lint/rules.tork:95:17
+   |
+95 | t.remove(at: #t - 1)
+   |                 ^
+
+warn[W1020]: Array(repeating:count:) puts this one table in every item; make one per item with a for loop
+  --> tests/toolchain/lint/rules.tork:96:24
+   |
+96 | print(Array(repeating: [], count: 3), Array(repeating: 0, count: 3))
+   |                        ^
+
+warn[W1021]: condition has already been checked on line 101
+  --> tests/toolchain/lint/rules.tork:101:44
+    |
+101 | if k == 1 { } else if k == 2 { } else if k == 1 { }
+    |                                            ^^
+
+warn[W1021]: condition has already been checked on column 7
+  --> tests/toolchain/lint/rules.tork:102:12
+    |
+102 | print(k && k)
+    |            ^
+
+warn[W1022]: 'a && false || c' always evaluates to c; use 'a ? false : c'
+  --> tests/toolchain/lint/rules.tork:103:18
+    |
+103 | print(k && false || 2, k && 1 || 2)
+    |                  ^^
+
+warn[W1023]: hexadecimal literal 0x1FFFFFFFFFFFFFFFF is beyond 64 bits and is clamped to 2^64
+  --> tests/toolchain/lint/rules.tork:105:7
+    |
+105 | print(0x1FFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    |       ^^^^^^^^^^^^^^^^^^^
+
+warn[W1024]: '!a == b' is the same as '(!a) == b'; add parentheses, or use '!(a == b)'
+  --> tests/toolchain/lint/rules.tork:107:10
+    |
+107 | print(!k == 2, !(k == 2), (!k) == 2)
+    |          ^^
+
+warn[W1006]: 'unread' is never read; prefix it with '_' to say so
+  --> tests/toolchain/lint/strict/only.tork:2:5
+  |
+2 | let unread = undefinedGlobal
+  |     ^^^^^^
+
+exit 1

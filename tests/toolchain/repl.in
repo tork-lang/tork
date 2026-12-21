@@ -1,0 +1,40 @@
+1 + 2
+"a\tb\u{1}", nil, true
+[3, [x: 1, "b c": 2, 7: "s", (true): 0], [:], ["if": 1]]
+double = { (n) in
+    n * 2
+}
+double(21)
+let local = 5
+local
+var n = 1
+func bump() { n += 1 }
+bump()
+n
+class Point {
+    var x = 0
+    static func origin() -> Point { return Point(x: 0) }
+}
+Point.origin().x + Point(x: 4).x
+let local = "again"
+local
+import System
+y = [k: 1]
+y.me = y
+y
+[a: [b: [c: [d: [e: 1]]]]]
+error("boom")
+(1 +
+
+2
+:type Point.origin()
+:type local
+:type Point.origin().z
+:disasm { (a) in a + 1 }
+:disasm print
+Foundation.JSON.encode([1, 2])
+("tork").hasPrefix("to")
+Foundation.Path("a/b.tork").lastComponent()
+:nope
+:quit
+"not reached"

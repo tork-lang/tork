@@ -1,0 +1,4 @@
+// Run by main.c: `add` comes from the host, `greet` is called by it.
+print("2 + 3 =", add(2, 3))
+
+greet = { name in "hello from Tork, \(name)" }

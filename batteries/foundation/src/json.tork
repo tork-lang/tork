@@ -1,0 +1,59 @@
+// JSON (docs/batteries/foundation.md): native encoding and decoding, and JSONError.
+let (M, N) = ...
+
+/// The error JSON throws: an instance whose `message` gives the reason and, when decoding, the line and column.
+///
+///     import Foundation
+///     let (ok, e) = pcall({ Foundation.JSON.decode("[1,") })
+///     print(ok, e is Foundation.JSONError)   // false true
+class JSONError {
+    /// The error's text.
+    let message = ""
+
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure @bounded
+    func description() -> String { message }
+}
+
+N.setjsonerror { (message) in JSONError(message: message) }
+
+/// Encodes values as JSON text and decodes it (RFC 8259); `JSON.null` is a frozen sentinel that encodes as `null`.
+///
+///     import Foundation
+///     print(try Foundation.JSON.encode([1, "a", Foundation.JSON.null]))   // [1,"a",null]
+let JSON = [null: N.null]
+
+/// Returns a value as JSON text, written `JSON.encode(value, options)`.
+///
+/// A table whose keys are exactly `1...#t`, or that is empty, is an array; one whose keys are all strings is an object. Foundation's `OrderedDictionary` (in order) and `Set` (as an array) encode as their contents.
+///
+/// - Parameters:
+///   - value: A number, string, boolean, `JSON.null` or table.
+///   - options: A table: `prettyPrinted` (a two-space indent) and `sortedKeys`, both false when omitted.
+/// - Returns: The text.
+/// - Throws: A `JSONError` for other key types, a mix of them, a cycle, NaN, an infinity or a function.
+///
+///     import Foundation
+///     print(try Foundation.JSON.encode([b: 1, a: true], [sortedKeys: true]))   // {"a":true,"b":1}
+func JSON.encode(_, _ value: Any, _ options: { prettyPrinted: Bool?, sortedKeys: Bool? }? = nil) throws -> String {
+    N.encode(value, options)
+}
+
+/// Returns the value of JSON text, written `JSON.decode(text)`.
+///
+/// Objects become tables with string keys and arrays tables with keys `1...n`; `null` becomes `JSON.null` in an array, is left out of an object, and gives nil at the top level.
+///
+/// - Parameter text: The text.
+/// - Returns: The value.
+/// - Throws: A `JSONError` with the line and column when the text is malformed or nests deeper than 1000 levels.
+///
+///     import Foundation
+///     print((try Foundation.JSON.decode("{\"a\": [1, 2]}")).a[2])   // 2
+func JSON.decode(_, _ text: String) throws -> Any {
+    N.decode(text)
+}
+
+M.JSON = JSON
+M.JSONError = JSONError

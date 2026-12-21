@@ -1,0 +1,9 @@
+-std=c99
+-Wall
+-Wextra
+-I../libtork/include
+-I../batteries/foundation/include
+-I../batteries/system/include
+-I../batteries/testing/include
+-Icli
+-I../libtork/src/compiler/tools

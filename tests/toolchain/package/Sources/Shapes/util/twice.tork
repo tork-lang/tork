@@ -1,0 +1,4 @@
+// In a subfolder: bundled for imports, not merged into Shapes.
+public func of(_ x: Double) -> Double {
+    return x * 2
+}

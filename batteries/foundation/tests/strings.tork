@@ -1,0 +1,13 @@
+// Foundation remains lazy and leaves standard string method identities intact.
+let prefixBefore = "x".hasPrefix
+let paddingBefore = "x".padding
+let Foundation = require("Foundation")
+let jsonBefore = rawGet(Foundation, "JSON")
+
+test("import preserves standard methods and lazy parts") {
+    expect(rawEqual("x".hasPrefix, prefixBefore))
+    expect(rawEqual("x".padding, paddingBefore))
+    expectEqual(jsonBefore, nil, "a part was loaded before its first use")
+    expect(Foundation.JSON != nil && rawGet(Foundation, "JSON") != nil)
+    expectEqual(require("Foundation"), Foundation)
+}

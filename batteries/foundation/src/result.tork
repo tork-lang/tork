@@ -1,0 +1,163 @@
+// Result (docs/batteries/foundation.md): the cases are tagged tables, so case
+// patterns match them; Result.success and Result.failure make them from
+// any module.
+let M = ...
+
+/// A success with a value, or a failure with an error; `switch r { case .success(let v): ... case .failure(let e): ... }` matches the cases.
+///
+/// `Result.success(v)` and `Result.failure(e)` make one, and `Result.catching(body)` gives `.success(body())`, or `.failure(error)` when `body` throws.
+///
+///     import Foundation
+///     let r = Foundation.Result.catching({ throw "no" })
+///     print(r.isSuccess(), String(r))   // false failure(no)
+enum Result {
+    /// The case of a success, with its value.
+    ///
+    ///     import Foundation
+    ///     print(try Foundation.Result.success(1).get())   // 1
+    case success(Any)
+    /// The case of a failure, with its error.
+    ///
+    ///     import Foundation
+    ///     print(pcall({ Foundation.Result.failure("e").get() }))   // false e
+    case failure(Any)
+
+    /// Returns the value of a success.
+    ///
+    /// - Returns: The value.
+    /// - Throws: The error of a failure.
+    ///
+    ///     import Foundation
+    ///     print(try Foundation.Result.success(5).get())   // 5
+    @bounded
+    func get() throws -> Any {
+        if self[1] == "failure" { throw self[2] }
+        return self[2]
+    }
+
+    /// Returns the value of a success, or `fallback` for a failure.
+    ///
+    /// - Parameter fallback: The value to return on failure.
+    /// - Returns: The success value or `fallback`.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Result.failure("e").getOrElse(0))   // 0
+    @pure @bounded
+    func getOrElse(_ fallback: Any) -> Any {
+        if self[1] == "success" { return self[2] }
+        return fallback
+    }
+
+    /// Returns whether this is a success.
+    ///
+    /// - Returns: Whether it is `.success`.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Result.failure("e").isSuccess())   // false
+    @pure @bounded
+    func isSuccess() -> Bool { self[1] == "success" }
+
+    /// Returns whether this is a failure.
+    ///
+    /// - Returns: Whether it is `.failure`.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Result.failure("e").isFailure())   // true
+    @pure @bounded
+    func isFailure() -> Bool { self[1] == "failure" }
+
+    /// Returns the value of a success, or nil for a failure.
+    ///
+    /// - Returns: The value, or nil.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Result.success(5).value(), Foundation.Result.failure("e").value())   // 5 nil
+    @pure @bounded
+    func value() -> Any? { self[1] == "success" ? self[2] : nil }
+
+    /// Returns the error of a failure, or nil for a success.
+    ///
+    /// - Returns: The error, or nil.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Result.failure("e").error(), Foundation.Result.success(5).error())   // e nil
+    @pure @bounded
+    func error() -> Any? { self[1] == "failure" ? self[2] : nil }
+
+    /// Returns a success with a function of its value; a failure is returned as it is.
+    ///
+    /// - Parameter f: The transform of the value.
+    /// - Returns: The new `Result`.
+    ///
+    ///     import Foundation
+    ///     print(try Foundation.Result.success(2).map({ (x) in x * 10 }).get())   // 20
+    func map(_ f: Any) -> Result {
+        if self[1] == "success" { return make("success", f(self[2])) }
+        return self
+    }
+
+    /// Returns a failure with a function of its error; a success is returned as it is.
+    ///
+    /// - Parameter f: The transform of the error.
+    /// - Returns: The new `Result`.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Result.failure("e").mapError({ (e) in e .. "!" })))   // failure(e!)
+    func mapError(_ f: Any) -> Result {
+        if self[1] == "failure" { return make("failure", f(self[2])) }
+        return self
+    }
+
+    /// Returns a function's `Result` of a success's value; a failure is returned as it is.
+    ///
+    /// - Parameter f: The transform, returning a `Result`.
+    /// - Returns: Its result, or this failure.
+    ///
+    ///     import Foundation
+    ///     let R = Foundation.Result
+    ///     print(try R.success(2).flatMap({ (x) in R.success(x + 1) }).get())   // 3
+    func flatMap(_ f: Any) -> Result {
+        if self[1] == "success" { return f(self[2]) }
+        return self
+    }
+
+    /// Returns a function's `Result` of a failure's error; a success is returned as it is.
+    ///
+    /// - Parameter f: The recovery transform, returning a `Result`.
+    /// - Returns: This success, or `f(error)`.
+    ///
+    ///     import Foundation
+    ///     let R = Foundation.Result
+    ///     print(try R.failure("e").flatMapError({ (_) in R.success(9) }).get())   // 9
+    func flatMapError(_ f: Any) -> Result {
+        if self[1] == "failure" { return f(self[2]) }
+        return self
+    }
+
+    /// Returns the text `String(r)` gives.
+    ///
+    /// - Returns: The case and its value, as `success(5)`.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Result.success(5)))   // success(5)
+    @pure @bounded
+    func description() -> String { self[1] .. "(" .. String(self[2]) .. ")" }
+}
+
+@pure @bounded
+func make(_ tag: String, _ v: Any) -> Result { setMetatable([tag, v], Result) }
+
+// Reached as Foundation.Result.success(v): the type is the receiver. A
+// `func Result.success` would be read as the case itself.
+let T = Result
+T["success"] = { (_, v) in make("success", v) }
+T["failure"] = { (_, e) in make("failure", e) }
+T["catching"] = { (_, body) in
+    do {
+        return make("success", body())
+    } catch {
+        return make("failure", error)
+    }
+}
+
+M.Result = Result

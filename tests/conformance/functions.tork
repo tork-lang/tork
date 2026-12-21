@@ -1,0 +1,149 @@
+// Functions (docs/internals/instructions.md): calls, closures and upvalues, defaults, module
+// scope. Varargs and multiple results are in varargs.tork.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// Recursion, and functions that call each other before their declaration
+// (docs/language/variables.md).
+func fact(_ n: Double) -> Double { n <= 1 ? 1 : n * fact(n - 1) }
+check(fact(10), 3628800, "recursion")
+func isEven(_ n: Double) -> Bool {
+    if n == 0 { return true }
+    return isOdd(n - 1)
+}
+func isOdd(_ n: Double) -> Bool {
+    if n == 0 { return false }
+    return isEven(n - 1)
+}
+check(isEven(10), true, "mutual recursion, declared later")
+check(isOdd(7), true, "mutual recursion 2")
+func useLater() { return later * 2 }
+var later = 21
+check(useLater(), 42, "a module variable declared after the function")
+later = 5
+check(useLater(), 10, "the function sees the current value")
+
+// Arguments: missing ones are nil, extra ones are dropped; defaults.
+func three(_ a: Any, _ b: Any, _ c: Any) { return String(a) .. String(b) .. String(c) }
+check(three(1), "1nilnil", "missing arguments")
+check((three as Any)(1, 2, 3, 4), "123", "extra arguments")
+func greet(_ name: Any = "world", punct: String = "!") { "hi " .. String(name) .. punct }
+check(greet(), "hi world!", "defaults")
+check(greet("ann"), "hi ann!", "one default")
+check(greet(nil, punct: "?"), "hi world?", "a nil argument takes the default")
+check(greet(false), "hi false!", "false is not nil")
+
+// Closures: counters, shared upvalues, fresh upvalues per iteration.
+func counter() {
+    var n = 0
+    return { n += 1; return n }
+}
+let c1 = counter(), c2 = counter()
+c1(); c1()
+check(c1(), 3, "a counter")
+check(c2(), 1, "separate counters")
+func pair() {
+    var v = 0
+    let get = { v }
+    let set = { x in v = x }
+    return get, set
+}
+let (get, set) = pair()
+set(7)
+check(get(), 7, "two closures share one upvalue")
+var fs = [:]
+for i in 1...3 { fs[i] = { i * 10 } }
+check(fs[1]() + fs[2]() + fs[3](), 60, "a loop variable is captured per iteration")
+var gs = [:]
+var k = 0
+while k < 3 {
+    var local = k
+    k += 1
+    gs[k] = { local += 1; return local }
+}
+check(gs[1]() .. gs[2]() .. gs[3]() .. gs[1](), "1232", "each iteration has its own box")
+var outer = 1
+let addOuter = { x in x + outer }
+outer = 100
+check(addOuter(1), 101, "an assigned local is captured by reference")
+let fixed = 5
+let addFixed = { x in x + fixed }
+check(addFixed(1), 6, "a let is folded or captured by value")
+func nest() {
+    var a = 1
+    return {
+        var b = 2
+        return { a += 1; b += 1; return a * 10 + b }
+    }
+}
+let inner = nest()()
+inner()
+check(inner(), 34, "upvalues through two levels")
+func selfref() {
+    func walk(_ n: Double) -> Double { n == 0 ? 0 : 1 + walk(n - 1) }
+    return walk
+}
+check(selfref()(50), 50, "a local function sees itself")
+var captured = []
+do {
+    var x = "in"
+    captured[1] = { x }
+    x = "changed"
+}
+check(captured[1](), "changed", "a box survives its scope")
+
+// Functions declared into tables (docs/language/functions.md, docs/language/types.md).
+var util = [:]
+func util.double(_ x: Double) -> Double { x * 2 }
+func util.scale(self, _ x: Double) -> Double { x * self.factor }
+util.factor = 3
+check(util.double(4), 8, "plain field function")
+check(util.scale(4), 12, "method with self")
+let obj = [v: 5, get: { o in o.v }]
+check(obj.get(), 5, "a method call passes the object")
+check((obj.get)(obj), 5, "a parenthesized field is a plain call")
+
+// Deep recursion and calls through C stay correct.
+func depth(_ n: Double) -> Double { n == 0 ? 0 : depth(n - 1) + 1 }
+check(depth(10000), 10000, "deep recursion")
+let (ok, err) = pcall({ func inf(_ n: Double) -> Double { return inf(n + 1) + 1 }; return inf(0) })
+check(ok, false, "stack overflow is an error")
+let msg = String(err)
+check(#msg > 0, true, "it has a message")
+check(select("#", pcall(pcall, error, "x")), 3, "pcall through pcall")
+
+// A return list reads each value in order: a local returned first keeps
+// its value even when a later value's call assigns it.
+func ordered() {
+    var bump: Any = nil
+    var x = 1
+    bump = { () in x = 10; return 2 }
+    return (x, bump())
+}
+let (o1, o2) = ordered()
+check(o1 * 100 + o2, 102, "return values are read left to right")
+func pass(_ a: Any, _ b: Any) { return (a, b) }
+let (p1, p2) = pass("a", "b")
+check(p1 .. p2, "ab", "parameters returned in place")
+// At level 2 a let of an inlined call may share a caller's register for a
+// result; one in the call's own registers or a variable must be copied.
+func twice(_ v: Double) -> (Double, Double) { return (v, v * 2) }
+func shared() {
+    var w = 3
+    let (s1, s2) = twice(w + 1)
+    let s3 = w * 5
+    let (s4, _) = twice(w)
+    w = 100
+    return s1 * 1000 + s2 * 100 + s3 + s4
+}
+check(shared(), 4000 + 800 + 15 + 3, "inlined results keep their values")
+
+// A parameter named `_` binds nothing and keeps the places of the others
+// (docs/language/functions.md).
+func second(_: Double, _ _: Double, c: Double) -> Double { c }
+let third = { (_, _, z) in z }
+check(second(1, 2, c: 3) + third(4, 5, 6), 9, "unnamed parameters")

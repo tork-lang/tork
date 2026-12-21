@@ -1,0 +1,407 @@
+Code generation (docs/internals/bytecode-format.md, docs/internals/instructions.md): each program's bytecode after a round
+trip through the writer, the loader and the disassembler. A case whose name
+mentions level 2 is compiled with inlining (docs/internals/compiler.md); `--- error`
+expects the compile error instead.
+
+=== constants and moves
+var a = 1, b = -2.5, c = "s", d = true, e = nil
+let k = 100000
+a = b
+return k, 40000, -0.0
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 8 regs, 0 upvalues)
+     0 [1] KNUM 0 1
+     1     KCONST 1 -2.5
+     2     KCONST 2 "s"
+     3     KBOOL 3 1 0
+     4     KNIL 4 0
+     5 [3] MOV 0 1
+     6 [4] KCONST 5 100000
+     7     KCONST 6 40000
+     8     KCONST 7 -0
+     9     RET 5 4
+
+=== arithmetic forms
+func f(_ x: Double, _ y: Double) {
+    return x + 1, 2 - x, 1 / x, x % y, -x ^ 2, x ~/ 3, (x + y) * 2 .. "!"
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 2 params, 10 regs, 0 upvalues)
+       0 [2] ADDK 2 0 1
+       1     RSUBK 3 0 2
+       2     RDIVK 4 0 1
+       3     MOD 5 0 1
+       4     POWK 7 0 2
+       5     NEG 6 7
+       6     IDIVK 7 0 3
+       7     ADD 8 0 1
+       8     MULK 8 8 2
+       9     KCONST 9 "!"
+      10     CAT 8 8 9
+      11     RET 2 8
+
+=== compare and branch
+func f(_ x: Any, _ y: Any) {
+    if x == nil || x == "a" { return 1 }
+    if x < y && !(y >= 3) { return 2 }
+    while x != 5 { x = x + 1 }
+    return x <= y
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 2 params, 3 regs, 0 upvalues)
+       0 [2] JNIL 0 2 ; to 3
+       1     JNEK 0 "a" ; to 5
+       3     KNUM 2 1
+       4     RET 2 2
+       5 [3] JNLT 0 1 ; to 12
+       7     KNUM 2 3
+       8     JLE 2 1 ; to 12
+      10     KNUM 2 2
+      11     RET 2 2
+      12 [4] JEQK 0 5 ; to 16
+      14     ADDK 0 0 1
+      15     LOOP -4 ; to 12
+      16 [5] JNLE 0 1 ; to 19
+      18     KBOOL 2 1 1
+      19     KBOOL 2 0 0
+      20     RET 2 2
+
+=== logic as values
+func f(_ a: Any, _ b: Any) { return a && b, a || b, !a, a ? 1 : 2 }
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 2 params, 6 regs, 0 upvalues)
+       0 [1] MOV 2 0
+       1     JF 2 1 ; to 3
+       2     MOV 2 1
+       3     MOV 3 0
+       4     JT 3 1 ; to 6
+       5     MOV 3 1
+       6     NOT 4 0
+       7     JF 0 2 ; to 10
+       8     KNUM 5 1
+       9     JMP 1 ; to 11
+      10     KNUM 5 2
+      11     RET 2 5
+
+=== upvalues by value and by reference
+func make() {
+    var count = 0
+    let step = 2
+    let base = [:]
+    return { count += step; return base, count }
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function make (line 1, 0 params, 3 regs, 0 upvalues)
+       0 [2] KNUM 0 0
+       1 [4] TNEW 1 0 0 readonly
+       3 [5] CLOSURE 2 0
+       4     RET 2 2
+    function <anonymous> (line 5, 0 params, 2 regs, 2 upvalues)
+      upvalue 0: ref 0
+      upvalue 1: val 1
+         0 [5] UGET 0 0
+         1     ADDK 0 0 2
+         2     USET 0 0
+         3     UGET 0 1
+         4     UGET 1 0
+         5     RET 0 3
+
+=== tables
+func f(_ x: Any) {
+    var t = [a: 1, b: x, c: "c"]
+    let xs = [1, 2, x]
+    let m = [(x): 1, 3: 4]
+    t.a = xs[1] + xs[x]
+    t[x] = m.b
+    return [x, f(x)]
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 1 params, 8 regs, 1 upvalues)
+    upvalue 0: val 0
+       0 [2] TCLONE 1 ["b": false, "c": "c", "a": 1]
+       1     TSETF 0 1 "b"
+       3 [3] TNEW 2 0 3 readonly
+       5     KNUM 3 1
+       6     KNUM 4 2
+       7     MOV 5 0
+       8     TFILL 2 3 1 0
+      10 [4] TNEW 3 2 0
+      12     KNUM 4 1
+      13     TSET 4 3 0
+      14     KNUM 4 4
+      15     TSETN 4 3 2
+      16     TSEAL 3
+      17 [5] TGETN 4 2 0
+      18     TGET 5 2 0
+      19     ADD 4 4 5
+      20     TSETF 4 1 "a"
+      22 [6] TGETF 4 3 "b"
+      24     TSET 4 1 0
+      25 [7] TNEW 4 0 2
+      27     MOV 5 0
+      28     UGET 6 0
+      29     MOV 7 0
+      30     CALL 6 2 0
+      31     TFILL 4 0 0 0
+      33     RET 4 2
+
+=== calls, methods and varargs
+func f(_ o: Any, ...) {
+    o.m(1, ...)
+    print(select("#", ...))
+    let (a, b) = o.n()
+    return ...
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 1 params, vararg, 4 regs, 0 upvalues)
+       0 [2] SELF 1 0 "m"
+       2     KNUM 3 1
+       3     VARARG 4 0
+       4     CALL 1 0 1
+       5 [3] GGET 1 "print"
+       7     GGET 2 "select"
+       9     KCONST 3 "#"
+      10     VARARG 4 0
+      11     CALL 2 0 0
+      12     CALL 1 0 1
+      13 [4] SELF 1 0 "n"
+      15     CALL 1 2 3
+      16 [5] VARARG 3 0
+      17     RET 3 0
+
+=== loops
+for i in 0..<10 { print(i) }
+for i in stride(from: 10, through: 0, by: -2) { }
+for x in [1] { }
+for (i, x) in [1].enumerated() { }
+for (k, v) in [a: 1] { if k == "a" { break } else { continue } }
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 6 regs, 0 upvalues)
+     0 [1] KNUM 0 0
+     1     KNUM 1 10
+     2     RFORPREP 0 5 excl ; to 8
+     3     GGET 3 "print"
+     5     MOV 4 0
+     6     CALL 3 2 1
+     7     RFORLOOPX 0 -5 ; to 3
+     8 [2] KNUM 0 10
+     9     KNUM 1 0
+    10     KNUM 2 -2
+    11     NFORPREP 0 1 ; to 13
+    12     NFORLOOP 0 -1 ; to 12
+    13 [3] TNEW 0 0 1
+    15     KNUM 1 1
+    16     TFILL 0 1 1 0
+    18     KNIL 1 1
+    19     AFORPREP 0 0 ; to 20
+    20     AFORLOOP 0 -1 ; to 20
+    21 [4] TNEW 0 0 1
+    23     KNUM 1 1
+    24     TFILL 0 1 1 0
+    26     KNIL 1 1
+    27     AFORPREP 0 0 enum ; to 28
+    28     AFORLOOP 0 -1 enum ; to 28
+    29 [5] TCLONE 0 ["a": 1]
+    30     KNIL 1 1
+    31     GFORPREP 0 5 ; to 37
+    32     JNEK 3 "a" ; to 36
+    34     JMP 3 ; to 38
+    35     JMP 1 ; to 37
+    36     JMP 0 ; to 37
+    37     GFORLOOP 0 -6 ; to 32
+    38     RET 0 1
+
+=== protected regions
+func f() {
+    do { throw "x" } catch let e as String { return e } catch { return nil }
+    return try? f()
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 0 params, 2 regs, 1 upvalues)
+    upvalue 0: val 0
+       0 [2] TRY 0 4 ; to 5
+       1     KCONST 1 "x"
+       2     THROW 1
+       3     ENDTRY
+       4     JMP 6 ; to 11
+       5     ISTYPE 1 0 6
+       6     JF 1 2 ; to 9
+       7     RET 0 2
+       8     JMP 2 ; to 11
+       9     KNIL 1 0
+      10     RET 1 2
+      11 [3] TRY 0 4 ; to 16
+      12     UGET 0 0
+      13     CALL 0 1 0
+      14     ENDTRY
+      15     RET 0 0
+      16     KNIL 0 0
+      17     RET 0 2
+
+=== module locals captured before their declaration
+func a() { return b() }
+func b() { return 1 }
+var later = 2
+func c() { later += 1 }
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 4 regs, 0 upvalues)
+     0 [1] KNIL 0 3
+     1     CLOSURE 0 0
+     2 [2] CLOSURE 1 1
+     3 [3] KNUM 2 2
+     4 [4] CLOSURE 3 2
+     5     RET 0 1
+  function a (line 1, 0 params, 1 regs, 1 upvalues)
+    upvalue 0: ref 1
+       0 [1] UGET 0 0
+       1     CALL 0 1 0
+       2     RET 0 0
+  function b (line 2, 0 params, 1 regs, 0 upvalues)
+       0 [2] KNUM 0 1
+       1     RET 0 2
+  function c (line 4, 0 params, 1 regs, 1 upvalues)
+    upvalue 0: ref 2
+       0 [4] UGET 0 0
+       1     ADDK 0 0 1
+       2     USET 0 0
+       3     RET 0 1
+
+=== inlining at level 2
+func add(_ a: Double, _ b: Double) -> Double { a + b }
+func two(_ x: Double) { return (x, x * 2) }
+var s = 0
+for i in 0..<3 {
+    let (p, q) = two(i)
+    s = add(s, p + q)
+}
+return s
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 11 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1 [2] CLOSURE 1 1
+     2 [3] KNUM 2 0
+     3 [4] KNUM 3 0
+     4     KNUM 4 3
+     5     RFORPREP 3 6 excl ; to 12
+     6 [2] MULK 7 3 2
+     7 [6] MOV 9 2
+     8     ADD 10 3 7
+     9 [1] ADD 8 9 10
+    10     MOV 2 8
+    11 [4] RFORLOOPX 3 -6 ; to 6
+    12 [8] RET 2 2
+  function add (line 1, 2 params, 3 regs, 0 upvalues)
+       0 [1] ADD 2 0 1
+       1     RET 2 2
+  function two (line 2, 1 params, 2 regs, 0 upvalues)
+       0 [2] MULK 1 0 2
+       1     RET 0 3
+
+=== optionals and interpolation (docs/language/control-flow.md, docs/language/values.md)
+func f(_ a: Any, _ b: Any) {
+    var x = a?.b
+    let y = a ?? b
+    if let u = a { g(u) }
+    a?.m(1)
+    a?.c = b
+    x ??= y
+    return "v=\(a)!", x!
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function f (line 1, 2 params, 7 regs, 0 upvalues)
+       0 [2] MOV 2 0
+       1     JNIL 2 2 ; to 4
+       2     TGETF 2 2 "b"
+       4 [3] MOV 3 0
+       5     JNNIL 3 1 ; to 7
+       6     MOV 3 1
+       7 [4] MOV 4 0
+       8     JNIL 4 4 ; to 13
+       9     GGET 5 "g"
+      11     MOV 6 4
+      12     CALL 5 2 1
+      13 [5] JNIL 0 4 ; to 18
+      14     SELF 4 0 "m"
+      16     KNUM 6 1
+      17     CALL 4 3 1
+      18 [6] JNIL 0 2 ; to 21
+      19     TSETF 1 0 "c"
+      21 [7] JNNIL 2 1 ; to 23
+      22     MOV 2 3
+      23 [8] KCONST 4 "v="
+      24     MOV 5 0
+      25     KCONST 6 "!"
+      26     ICAT 4 4 6
+      27     MOV 5 2
+      28     UNWRAP 5
+      29     RET 4 3
+
+=== globals
+count = count + 1
+print(count)
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 2 regs, 0 upvalues)
+     0 [1] GGET 0 "count"
+     2     ADDK 0 0 1
+     3     GSET 0 "count"
+     5 [2] GGET 0 "print"
+     7     GGET 1 "count"
+     9     CALL 0 2 1
+    10     RET 0 1
+
+=== async and await (docs/language/concurrency.md): await f(x) is g's plain call
+async func a(_ f: Any, _ x: Any) { return await f(x) }
+func g(_ f: Any, _ x: Any) { return f(x) }
+async func h(_ f: Any, _ x: Any) {
+    async let t = f(x)
+    return await t
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 3 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1 [2] CLOSURE 1 1
+     2 [3] CLOSURE 2 2
+     3     RET 0 1
+  function a (line 1, 2 params, 4 regs, 0 upvalues)
+       0 [1] MOV 2 0
+       1     MOV 3 1
+       2     CALL 2 2 0
+       3     RET 2 0
+  function g (line 2, 2 params, 4 regs, 0 upvalues)
+       0 [2] MOV 2 0
+       1     MOV 3 1
+       2     CALL 2 2 0
+       3     RET 2 0
+  function h (line 3, 2 params, 5 regs, 0 upvalues)
+       0 [4] GGET 2 "Task"
+       2     MOV 3 0
+       3     MOV 4 1
+       4     CALL 2 3 2
+       5 [5] GPATH 3 Task.await
+       6     MOV 4 2
+       7     CALL 3 2 0
+       8     RET 3 0

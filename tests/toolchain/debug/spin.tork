@@ -1,0 +1,5 @@
+// The program of tests/toolchain/dap.py's second session: a caught error,
+// then a loop that runs until the debugger pauses it.
+do { error("caught") } catch { }
+var n = 0
+while n >= 0 { n += 1 }

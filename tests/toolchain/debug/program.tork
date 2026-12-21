@@ -1,0 +1,24 @@
+// The program of the scripted debugger session (session.in, session.out).
+import "./helper" as Helper
+
+func add(_ a: Double, _ b: Double) -> Double {
+    let sum = a + b
+    return sum
+}
+
+func sumto(_ n: Double) -> Double {
+    var s = 0
+    for i in 1...n {
+        s = add(s, i)
+    }
+    return s
+}
+
+var total = sumto(3)
+let scale = 10
+let counter = { total += scale }
+counter()
+print("total", total)
+print(Helper.twice(total))
+let point = [x: 1, y: [2, 3]]
+error("boom")

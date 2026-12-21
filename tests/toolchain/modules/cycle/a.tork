@@ -1,0 +1,6 @@
+import "./b" as B
+public let name = "a"
+public func fromb() -> String { "b says " .. B.hello() }
+public func greet() -> String { "hi from a" }
+public let duringload = B.sawname
+public let loaderror = B.message

@@ -1,0 +1,273 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0); leave blank to use TORK_VERSION from libtork/include/tork.h'
+        required: false
+        default: ''
+      draft:
+        description: 'Publish as a draft release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine tag and version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER=$(sed -n 's/^#define TORK_VERSION "\(.*\)"/\1/p' libtork/include/tork.h | head -n 1)
+            TAG="v${VER}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *)  TAG="v${TAG}" ;;
+          esac
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.draft }}" = "true" ]; then
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "draft=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Preparing release ${TAG} (version ${VERSION})"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest
+            archive_ext: tar.gz
+            cross_x64: false
+            is_win: false
+          - target: darwin-x64
+            os: macos-latest
+            archive_ext: tar.gz
+            cross_x64: true
+            is_win: false
+          - target: linux-x64
+            os: ubuntu-latest
+            archive_ext: tar.gz
+            cross_x64: false
+            is_win: false
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            cross_x64: false
+            is_win: false
+          - target: windows-x64
+            os: windows-latest
+            archive_ext: zip
+            cross_x64: false
+            is_win: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tork (macOS x64 cross-compile)
+        if: matrix.cross_x64
+        run: |
+          cmake -S . -B build/cmake-host -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF
+          cmake --build build/cmake-host --target tork_std_embed tork_embeddefs -j$(sysctl -n hw.ncpu)
+
+          cmake -S . -B build/cmake-release -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DTORK_NATIVE_EMBED="$PWD/build/cmake-host/libtork/tork_std_embed" \
+            -DTORK_NATIVE_EMBEDDEFS="$PWD/build/cmake-host/toolchain/tork_embeddefs"
+          cmake --build build/cmake-release --target tork_cli -j$(sysctl -n hw.ncpu)
+
+          file build/cmake-release/toolchain/tork
+          file build/cmake-release/toolchain/tork | grep -q "x86_64"
+
+      - name: Build tork (Unix native)
+        if: ${{ !matrix.is_win && !matrix.cross_x64 }}
+        run: |
+          JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+          cmake -S . -B build/cmake-release -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF
+          cmake --build build/cmake-release --target tork_cli -j"$JOBS"
+
+      - name: Build tork (Windows MSVC)
+        if: matrix.is_win
+        shell: pwsh
+        run: |
+          cmake -S . -B build/cmake-release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF
+          cmake --build build/cmake-release --config Release --target tork_cli --parallel
+
+      - name: Smoke test native binary (Unix)
+        if: ${{ !matrix.is_win && !matrix.cross_x64 }}
+        run: |
+          TORK="$PWD/build/cmake-release/toolchain/tork"
+          "$TORK" --version
+          mkdir -p build/release-smoke
+          printf 'import Math\nprint(Math.floor(4.7))\n' > build/release-smoke/ok.tork
+          test "$("$TORK" run build/release-smoke/ok.tork)" = "4"
+          "$TORK" check build/release-smoke/ok.tork
+          "$TORK" build build/release-smoke/ok.tork -o build/release-smoke/ok.tkb
+          test "$("$TORK" run --bytecode build/release-smoke/ok.tkb)" = "4"
+          "$TORK" test --check-contracts batteries/foundation/tests batteries/io/tests
+
+      - name: Smoke test native binary (Windows)
+        if: matrix.is_win
+        shell: pwsh
+        run: |
+          $tork = "$PWD/build/cmake-release/toolchain/Release/tork.exe"
+          & $tork --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path build/release-smoke | Out-Null
+          "import Math`nprint(Math.floor(4.7))" | Set-Content -Path build/release-smoke/ok.tork -Encoding UTF8
+          $out = (& $tork run build/release-smoke/ok.tork).Trim()
+          if ($out -ne "4") { throw "Unexpected output: $out" }
+          & $tork check build/release-smoke/ok.tork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tork build build/release-smoke/ok.tork -o build/release-smoke/ok.tkb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out2 = (& $tork run --bytecode build/release-smoke/ok.tkb).Trim()
+          if ($out2 -ne "4") { throw "Unexpected bytecode output: $out2" }
+          & $tork test --check-contracts batteries/foundation/tests batteries/io/tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package CLI archive (Unix)
+        if: ${{ !matrix.is_win }}
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p build/release/cli-stage
+          cp build/cmake-release/toolchain/tork build/release/cli-stage/tork
+          chmod 0755 build/release/cli-stage/tork
+          cp LICENSE NOTICE README.md build/release/cli-stage/
+          tar -czf "build/release/tork-${TAG}-${TARGET}.tar.gz" -C build/release/cli-stage .
+
+      - name: Package CLI archive (Windows)
+        if: matrix.is_win
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          New-Item -ItemType Directory -Force -Path build/release/cli-stage | Out-Null
+          Copy-Item build/cmake-release/toolchain/Release/tork.exe build/release/cli-stage/tork.exe
+          Copy-Item LICENSE, NOTICE, README.md build/release/cli-stage/
+          Compress-Archive -Path build/release/cli-stage/* -DestinationPath "build/release/tork-$env:TAG-$env:TARGET.zip" -Force
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            build/release/*.tar.gz
+            build/release/*.zip
+          if-no-files-found: error
+
+  amalgamation:
+    name: Build libtork amalgamation
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate and verify amalgamation
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          make dist
+          cc -std=c99 -O2 -Wall -Wextra -pedantic -Werror -c build/dist/tork.c -o build/dist/tork.o
+          mkdir -p build/release/amalg-stage
+          cp build/dist/tork.c build/dist/tork.h LICENSE NOTICE build/release/amalg-stage/
+          tar -czf "build/release/tork-${TAG}-amalgamation.tar.gz" -C build/release/amalg-stage .
+
+      - name: Upload amalgamation artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-amalgamation
+          path: build/release/*-amalgamation.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build, amalgamation]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: build/release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd build/release-assets
+          sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: |
+          cat > build/release-notes.md <<EOF
+          ## Install Tork ${TAG}
+
+          **macOS & Linux** (arm64, x64):
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install.sh | TORK_VERSION=${TAG} sh
+          \`\`\`
+
+          **Windows** (PowerShell, x64):
+          \`\`\`powershell
+          \$env:TORK_VERSION="${TAG}"; irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install.ps1 | iex
+          \`\`\`
+
+          Or download a platform archive or the two-file \`libtork\` amalgamation (\`tork.c\` + \`tork.h\`) below. Verify integrity with \`SHA256SUMS.txt\`.
+
+          Website & documentation: https://tork-lang.org
+          VS Code extension: https://github.com/tork-lang/tork-vscode
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/release-assets/* --clobber
+          else
+            EXTRA=""
+            if [ "$DRAFT" = "true" ]; then
+              EXTRA="--draft"
+            fi
+            gh release create "$TAG" build/release-assets/* \
+              --target "${GITHUB_SHA}" \
+              --title "Tork ${TAG}" \
+              --notes-file build/release-notes.md \
+              --generate-notes \
+              $EXTRA
+          fi

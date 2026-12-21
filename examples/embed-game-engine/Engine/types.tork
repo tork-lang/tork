@@ -1,0 +1,78 @@
+// Host module types for examples/embed-game-engine (docs/toolchain/packages.md).
+effect WorldWrite
+effect CameraWrite
+
+/// A 3D object rendered in the scene.
+protocol Entity {
+    /// Display name of the entity.
+    var name: String
+    /// World-space position `(x, y, z)`.
+    var position: Vector
+    /// Euler rotation angles in radians `(x, y, z)`.
+    var rotation: Vector
+    /// Non-uniform scale `(x, y, z)`.
+    var scale: Vector
+    /// RGB color components in `0...1`.
+    var color: Vector
+
+    /// Translates the entity by a delta vector.
+    ///
+    /// - Parameter delta: Offset added to `position`.
+    @effect(WorldWrite)
+    func move(_ delta: Vector)
+
+    /// Adds Euler angles to the entity's rotation.
+    ///
+    /// - Parameter delta: Angles in radians added to `rotation`.
+    @effect(WorldWrite)
+    func rotate(_ delta: Vector)
+
+    /// Removes the entity from the scene.
+    @effect(WorldWrite)
+    func remove()
+}
+
+/// Spawns a 3D mesh (`"cube"`, `"pyramid"`, or `"sphere"`) into the scene.
+///
+/// - Parameters:
+///   - kind: Mesh kind (`"cube"`, `"pyramid"`, or `"sphere"`).
+///   - position: Initial world position.
+///   - color: RGB color in `0...1`.
+///   - scale: Non-uniform scale.
+///   - name: Optional display name.
+/// - Returns: The spawned entity handle.
+@discardableResult
+@effect(WorldWrite)
+let spawn: (kind: String, position: Vector? = nil, color: Vector? = nil, scale: Vector? = nil, name: String? = nil) -> Entity
+
+/// Removes all entities from the scene.
+@effect(WorldWrite)
+let clear: () -> ()
+
+/// Returns the number of active entities in the scene.
+///
+/// - Returns: The active entity count.
+let count: () -> Double
+
+/// Returns elapsed simulation time in seconds.
+///
+/// - Returns: Seconds elapsed since the scene started.
+let time: () -> Double
+
+/// Sets the camera orbit target, yaw/pitch and distance.
+///
+/// - Parameters:
+///   - target: World-space point the camera orbits.
+///   - yaw: Horizontal angle in radians.
+///   - pitch: Vertical angle in radians.
+///   - distance: Distance from `target`.
+@effect(CameraWrite)
+let setCamera: (target: Vector, yaw: Double? = nil, pitch: Double? = nil, distance: Double? = nil) -> ()
+
+/// Sets the sky gradient top and bottom RGB colors.
+///
+/// - Parameters:
+///   - top: Zenith RGB color in `0...1`.
+///   - bottom: Horizon RGB color in `0...1`.
+@effect(WorldWrite)
+let setSky: (top: Vector, bottom: Vector) -> ()

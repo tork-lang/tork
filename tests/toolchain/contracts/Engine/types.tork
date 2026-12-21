@@ -1,0 +1,17 @@
+effect WorldWrite
+effect AssetLoad
+
+class Entity {
+    var hp: Double
+}
+
+@effect(WorldWrite)
+let setPos: (Double) -> ()
+
+@effect(AssetLoad)
+let loadTex: () -> ()
+
+@ensures(result == true => target != nil)
+let isAlive: (target: Entity?) -> Bool
+
+let registerHud: (@forbid(AssetLoad, WorldWrite) () -> ()) -> ()

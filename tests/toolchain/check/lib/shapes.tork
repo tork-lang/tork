@@ -1,0 +1,9 @@
+import Math // A module with public declarations, imported by modules.tork.
+public class Circle {
+    var radius = 1.0
+    func area() -> Double { Math.pi * radius * radius }
+}
+public func scaled(_ c: Circle, by k: Double) -> Circle { Circle(radius: c.radius * k) }
+public let unit = Circle()
+public typealias Size = { w: Double, h: Double }
+public enum Mark { case dot, cross(size: Double) }

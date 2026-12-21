@@ -1,0 +1,5 @@
+-std=c99
+-I../../libtork/include
+-I../../libtork/src/bytecode
+-I../../libtork/src/vm
+-I../../libtork/src/compiler

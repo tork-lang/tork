@@ -1,0 +1,19 @@
+// The executable: checks what docs/toolchain/packages.md promises and prints "ok" and
+// its arguments. It imports no battery, so a host with only libtork runs it.
+import Shapes.square
+import Shapes.doubled
+import Shapes
+import "./a" as A
+import "./b" as B
+
+assert(square(3) == 9)
+assert(doubled(4) == 8)
+assert(Shapes.name == "shapes")
+assert(Shapes.of == nil, "a subfolder's file is not merged")
+assert(Shapes.twiceSeen == require("@util/twice"), "a file loads once, by any path")
+assert(require("Shapes") == Shapes)
+assert(!pcall({ Shapes.extra = 1 }), "the library table is frozen")
+assert(A.a() == "ab" && B.back() == "ab")
+let (ok, err) = pcall(require, "../outside")
+assert(!ok && String(err).firstRange(of: "no module present") != nil)
+print("ok", ...)

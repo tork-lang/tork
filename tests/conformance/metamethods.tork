@@ -1,0 +1,257 @@
+// Metatables and every metamethod (docs/internals/tables.md).
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// A class in the table idiom: methods through __index, called with self.
+var Account = [:]
+Account.__index = Account
+func Account.new(_ balance: Double) { return setMetatable([balance: balance], Account) }
+func Account.deposit(self, _ v: Double) { self.balance += v }
+func Account.get(self) { return self.balance }
+let acct = Account.new(10)
+acct.deposit(5)
+check(acct.get(), 15, "method through __index")
+let other = Account.new(1)
+for i in 0..<100 { other.deposit(1) }
+check(other.get() + acct.get(), 116, "method caches across instances")
+acct.get = { _ in "own" }
+check(acct.get(), "own", "an instance field hides the class method")
+
+// Inheritance through a chain of __index tables.
+var Base = [:]
+Base.__index = Base
+func Base.name(self) { return "base" }
+func Base.hello(self) { return "hello from " .. self.name() }
+var Derived = setMetatable([:], Base)
+Derived.__index = Derived
+func Derived.name(self) { return "derived" }
+let d = setMetatable([:], Derived)
+check(d.hello(), "hello from derived", "inherited method calling an override")
+
+// __index and __newindex as functions and tables.
+var log = []
+let Proxy = [
+    __index: { t, k in "get " .. k },
+    __newindex: { t, k, v in log[#log + 1] = k .. "=" .. String(v) }
+]
+let px = setMetatable([real: 1], Proxy)
+check(px.real, 1, "an existing field skips __index")
+check(px.virtual, "get virtual", "__index function")
+px.a = 1
+px.real = 2
+check(#log .. log[1] .. rawGet(px, "real"), "1a=12", "__newindex only for new keys")
+let store = [:]
+let fwd = setMetatable([:], [__index: store, __newindex: store])
+fwd.k = "v"
+check(store.k .. fwd.k .. String(rawGet(fwd, "k")), "vvnil", "__index and __newindex tables")
+let loop = [:]
+setMetatable(loop, [__index: loop])
+let (ok, err) = pcall({ return loop.x })
+check(err, "metamethods.tork:53: '__index' chain too long; possible loop", "an __index loop")
+
+// Arithmetic metamethods: the left operand's first, then the right's.
+let Num = [:]
+func wrap(_ v: Double) { return setMetatable([v: v], Num) }
+func val(_ x: Any) -> Double { type(of: x) == "table" ? x.v : x }
+Num.__add = { a, b in wrap(val(a) + val(b)) }
+Num.__sub = { a, b in wrap(val(a) - val(b)) }
+Num.__mul = { a, b in wrap(val(a) * val(b)) }
+Num.__div = { a, b in wrap(val(a) / val(b)) }
+Num.__mod = { a, b in wrap(val(a) % val(b)) }
+Num.__pow = { a, b in wrap(val(a) ^ val(b)) }
+Num.__idiv = { a, b in wrap(val(a) ~/ val(b)) }
+Num.__unm = { a in wrap(-a.v) }
+let n6 = wrap(6), n4 = wrap(4)
+check((n6 + n4).v, 10, "__add")
+check((n6 - n4).v, 2, "__sub")
+check((n6 * 2).v, 12, "__mul with a number on the right")
+check((1 - n4).v, -3, "a number on the left")
+check((n6 / n4).v, 1.5, "__div")
+check((n6 % n4).v, 2, "__mod")
+check((n4 ^ 2).v, 16, "__pow")
+check((n6 ~/ n4).v, 1, "__idiv")
+check((-n6).v, -6, "__unm")
+var nx = wrap(1)
+nx += 2
+check(nx.v, 3, "compound assignment uses the metamethod")
+let (aok, aerr) = pcall({ return [:] * 2 })
+check(aerr, "metamethods.tork:81: attempt to perform arithmetic (mul) on table and number", "no metamethod")
+
+// Comparison: __eq only between two tables (or two userdata) with the same
+// metamethod; __lt and __le need the same metamethod on both sides.
+let Eq = [__eq: { a, b in a.id == b.id }]
+let e1 = setMetatable([id: 1], Eq), e2 = setMetatable([id: 1], Eq), e3 = setMetatable([id: 2], Eq)
+check(e1 == e2, true, "__eq")
+check(e1 != e3, true, "__eq false")
+check(e1 == 1, false, "__eq is not called for other types")
+let e4 = setMetatable([id: 1], [__eq: { a, b in true }])
+check(e1 == e4, false, "different __eq metamethods")
+var eqcalls = 0
+let Count = [__eq: { a, b in eqcalls += 1; return true }]
+let same = setMetatable([:], Count)
+check(same == same && eqcalls == 0, true, "a table equals itself without __eq")
+let Ord = [:]
+Ord.__lt = { a, b in a.v < b.v }
+Ord.__le = { a, b in a.v <= b.v }
+let o1 = setMetatable([v: 1], Ord), o2 = setMetatable([v: 2], Ord)
+check(o1 < o2 && o2 > o1 && o1 <= o1 && o2 >= o1 && !(o2 < o1), true, "__lt and __le")
+let OnlyLt = [__lt: { a, b in a.v < b.v }]
+let l1 = setMetatable([v: 1], OnlyLt), l2 = setMetatable([v: 2], OnlyLt)
+check(l1 <= l2 && !(l2 <= l1), true, "<= falls back to not (b < a)")
+let (cok, cerr) = pcall({ return o1 < l1 })
+check(cerr, "metamethods.tork:105: attempt to compare table < table", "different __lt")
+
+// __concat, __len, __call, __tostring, __name.
+let Str = [
+    __concat: { a, b in "cat(" .. String(type(of: a)) .. "," .. String(type(of: b)) .. ")" },
+    __len: { t in 99 },
+    __call: { t, x, y in x + y },
+    __tostring: { t in "Str!" }
+]
+let st = setMetatable([:], Str)
+check(st .. "x", "cat(table,string)", "__concat on the left")
+check("x" .. st, "cat(string,table)", "__concat on the right")
+check(1 .. st, "cat(number,table)", "__concat with a number")
+check("a" .. "b" .. st, "acat(string,table)", "a chain concatenates from the right")
+check(#st, 99, "__len")
+check(st(2, 3), 5, "__call")
+check(String(st), "Str!", "__tostring")
+let named = setMetatable([:], [__name: "Thing"])
+check(type(of: String(named)), "string", "__name in tostring")
+let (lok, lerr) = pcall({ return #setMetatable([:], [__len: { _ in "x" }]) })
+check(lerr, "metamethods.tork:125: '__len' must return a number", "__len result")
+let (tok, terr) = pcall({ return setMetatable([:], [:])() })
+check(terr, "metamethods.tork:127: attempt to call a table value", "calling without __call")
+check(typeName(of: setMetatable([:], [__type: "Custom"])), "Custom", "typeof honours __type")
+check(type(of: setMetatable([:], [__type: "Custom"])), "table", "type does not")
+
+// Metamethods may raise; errors leave them like any call.
+let Bad = [__add: { a, b in error("bad add") }, __index: { t, k in error("bad index " .. k, 0) }]
+let bad = setMetatable([:], Bad)
+let (bok, berr) = pcall({ return bad + 1 })
+check(berr, "metamethods.tork:133: bad add", "an error in __add")
+let (iok, ierr) = pcall({ return bad.field })
+check(ierr, "bad index field", "an error in __index")
+var handled = ""
+do {
+    let x = bad.other
+} catch {
+    handled = error
+}
+check(handled, "bad index other", "catching an error from a metamethod")
+
+// Metamethods declared in types (docs/language/types.md).
+class V2 {
+    var x = 0.0
+    var y = 0.0
+    static func + (a: V2, b: V2) -> V2 { V2(x: a.x + b.x, y: a.y + b.y) }
+    static func - (a: V2, b: V2) -> V2 { V2(x: a.x - b.x, y: a.y - b.y) }
+    static func * (a: Any, b: Any) -> V2 { type(of: a) == "number" ? V2(x: a * b.x, y: a * b.y) : V2(x: a.x * b, y: a.y * b) }
+    static func / (a: V2, k: Double) -> V2 { V2(x: a.x / k, y: a.y / k) }
+    static func % (a: V2, k: Double) -> V2 { V2(x: a.x % k, y: a.y % k) }
+    static func ^ (a: V2, k: Double) -> V2 { V2(x: a.x ^ k, y: a.y ^ k) }
+    static func ~/ (a: V2, k: Double) -> V2 { V2(x: a.x ~/ k, y: a.y ~/ k) }
+    static func .. (a: Any, b: Any) -> String { String(a) .. "&" .. String(b) }
+    static prefix func - (a: V2) -> V2 { V2(x: -a.x, y: -a.y) }
+    static prefix func # (a: V2) -> Double { 2 }
+    static func == (a: V2, b: V2) -> Bool { a.x == b.x && a.y == b.y }
+    static func < (a: V2, b: V2) -> Bool { a.x < b.x }
+    static func <= (a: V2, b: V2) -> Bool { a.x <= b.x }
+    func description() -> String { "(\(x), \(y))" }
+}
+let p1 = V2(x: 1, y: 2), p2 = V2(x: 3, y: 5)
+check(String(p1 + p2), "(4, 7)", "static func +")
+check(String(p2 - p1), "(2, 3)", "static func -")
+check(String(2 * p1) .. String(p1 * 3), "(2, 4)(3, 6)", "static func * both ways")
+check(String(p2 / 2), "(1.5, 2.5)", "static func /")
+check(String(p2 % 2), "(1, 1)", "static func %")
+check(String(p1 ^ 2), "(1, 4)", "static func ^")
+check(String(p2 ~/ 2), "(1, 2)", "static func ~/")
+check(p1 .. "z", "(1, 2)&z", "static func ..")
+check(String(-p1), "(-1, -2)", "prefix -")
+check(#p1, 2, "prefix #")
+check(p1 == V2(x: 1, y: 2) && p1 != p2, true, "== and !=")
+check(p1 < p2 && p2 > p1 && p1 <= p1 && !(p1 >= p2), true, "<, >, <=, >=")
+check(p1.description(), "(1, 2)", "description is also a method")
+check("\(p2)", "(3, 5)", "interpolation uses description")
+
+// A subclass keeps its parent's operators and description
+// (docs/language/types.md), unless it declares its own.
+class Money {
+    var cents: Double
+    init(_ c: Double) { cents = c }
+    static func + (a: Money, b: Money) -> Money { Money(a.cents + b.cents) }
+    func description() -> String { "$\(cents / 100)" }
+}
+class Euro: Money {
+    override func description() -> String { "€\(cents / 100)" }
+}
+check(String(Euro(150) + Euro(50)), "$2", "an inherited operator builds the parent")
+check(String(Euro(250)), "€2.5", "an overriding description")
+
+// subscript, callAsFunction and makeIterator; stored properties stay
+// raw (docs/language/types.md).
+class Grid {
+    var cells = [:]
+    var size: Double
+    var last: Any = nil
+    init(size: Double) { self.size = size }
+    subscript(key) {
+        get { cells[key] ?? 0 }
+        set {
+            cells[key] = newValue
+            last = key
+        }
+    }
+    func callAsFunction(_ x: Double, _ y: Double) -> Double { self[x * 100 + y] }
+    func makeIterator() { return next, cells, nil }
+    func count() -> Double {
+        var n = 0
+        for (_, _) in cells { n += 1 }
+        return n
+    }
+}
+let grid = Grid(size: 4)
+grid[7] = 1
+grid[302] = 9
+check(grid[7] + grid[8], 1, "subscript get with a default")
+check(grid(3, 2), 9, "callAsFunction")
+check(grid.size, 4, "a stored property set in init, not through the setter")
+check(grid.last, 302, "a nil property assigned in the setter")
+check(grid.count(), 2, "a method next to a subscript")
+var sum = 0
+for (k, v) in grid { sum += v }
+check(sum, 10, "makeIterator")
+class Sub: Grid {
+    var extra = 1
+}
+let sg = Sub(size: 2)
+sg["a"] = 5
+check(sg["a"] + sg["b"] + sg.extra, 6, "a subclass keeps the subscript")
+let grids = [Base: Grid]
+class RemoteGrid: grids.Base { var pending: Any }
+let remoteGrid = RemoteGrid(size: 2)
+remoteGrid.pending = 12
+check(rawGet(remoteGrid, "pending"), 12, "an unseen parent's setter does not capture a child's nil property")
+let detached = Grid(size: 1)
+getMetatable(detached)
+setMetatable(detached, [:])
+check(rawGet(detached, "__fields"), nil, "metatable access does not attach type metadata to an instance")
+
+// Any other metatable field, as-is.
+class Weak {
+    static let __mode = "k"
+    static let __name = "Weak"
+}
+check(getMetatable(Weak()).__mode, "k", "static let __mode")
+check((String(Weak())).substring(from: 1, to: 5), "Weak:", "static let __name in tostring")
+
+// Equality passes its operands in source order, even for an asymmetric __eq.
+let DirectedEquality = [__eq: { a, b in a.id < b.id }]
+let lower = setMetatable([id: 1], DirectedEquality)
+let higher = setMetatable([id: 2], DirectedEquality)
+check(lower == higher && !(higher == lower), true, "__eq receives left then right")

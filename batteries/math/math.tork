@@ -1,0 +1,78 @@
+// Math battery curves, loaded with the canonical scalar namespace.
+let (M, _) = ...
+
+public effect Random
+
+/// Returns the position of a number between two others: the `t` for which `lerp(a, b, t)` is `v`.
+///
+/// - Parameters:
+///   - a: The value at 0.
+///   - b: The value at 1.
+///   - v: The number.
+/// - Returns: `t`, or 0 when `a` equals `b`.
+///
+///     import Math
+///     print(Math.inverseLerp(10, 20, 15))   // 0.5
+@pure
+@bounded
+func inverseLerp(_ a: Double, _ b: Double, _ v: Double) -> Double {
+    if a == b { return 0 }
+    return (v - a) / (b - a)
+}
+
+/// Returns a smooth step from 0 to 1 between two edges, `3t² - 2t³` of the clamped position.
+///
+/// - Parameters:
+///   - e0: The edge where it is 0.
+///   - e1: The edge where it is 1.
+///   - x: The number.
+/// - Returns: The value, from 0 through 1.
+///
+///     import Math
+///     print(Math.smoothstep(0, 1, 0.5))   // 0.5
+@pure
+@bounded
+func smoothstep(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
+    let t = inverseLerp(e0, e1, x)
+    let c = t < 0 ? 0 : (t > 1 ? 1 : t)
+    return c * c * (3 - 2 * c)
+}
+
+/// Evaluates a cubic Bézier curve through numbers or vectors.
+///
+/// - Parameters:
+///   - p0: The start.
+///   - p1: The first control point.
+///   - p2: The second control point.
+///   - p3: The end.
+///   - t: The position, from 0 through 1.
+/// - Returns: The point.
+///
+///     import Math
+///     print(Math.bezier(0, 0, 1, 1, 0.5))   // 0.5
+func bezier(_ p0: Any, _ p1: Any, _ p2: Any, _ p3: Any, _ t: Double) -> Any {
+    let u = 1 - t
+    return p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)
+}
+
+/// Evaluates a Catmull-Rom spline segment, which passes through `p1` and `p2`.
+///
+/// - Parameters:
+///   - p0: The point before.
+///   - p1: The segment's start.
+///   - p2: The segment's end.
+///   - p3: The point after.
+///   - t: The position, from 0 through 1.
+/// - Returns: The point.
+///
+///     import Math
+///     print(Math.catmullRom(0, 1, 2, 3, 0))   // 1
+func catmullRom(_ p0: Any, _ p1: Any, _ p2: Any, _ p3: Any, _ t: Double) -> Any {
+    let t2 = t * t, t3 = t2 * t
+    return (p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5
+}
+
+M.inverseLerp = inverseLerp
+M.smoothstep = smoothstep
+M.bezier = bezier
+M.catmullRom = catmullRom

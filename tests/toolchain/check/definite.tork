@@ -1,0 +1,33 @@
+// Definite initialization (docs/toolchain/check.md#definite-initialization).
+enum Size { case small, large }
+func joined(_ c: Bool) -> Double {
+    var a: Double
+    if c { a = 1 } else { a = 2 }
+    return a
+}
+func covered(_ s: Size) -> Double {
+    var a: Double
+    switch s {
+    case .small: a = 1
+    case .large: a = 2
+    }
+    return a
+}
+func loop(_ n: Double) -> Double {
+    var a: Double
+    for _ in 1...n { a = n }
+    return a                                   // error: the loop may not run
+}
+func handled() -> Double {
+    var a: Double
+    do { a = 1 } catch { print("failed") }
+    return a                                   // error: the catch path
+}
+func captured() -> Double {
+    var a: Double
+    let f = { a }                              // error: captured before assigned
+    a = 1
+    return f()
+}
+var label: String?                             // optional: nil stays valid
+print(joined(true), covered(.small), loop(2), handled(), captured(), label ?? "")

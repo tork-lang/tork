@@ -1,0 +1,146 @@
+// Several modules
+// (docs/language/modules.md, docs/language/types.md): relative and aliased imports, init.tork, the module cache, public
+// names, a cycle, construction and inheritance across modules, and
+// The require errors. Run by `make test` with the tork command.
+
+import "./cycle/a" as A
+import "@game" as Game
+import "@shared/config" as Config
+import "./shared/constants" as Constants
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+check(Config.version, 3, "a public let through an alias")
+check(Config.name(), "tork", "a public func")
+check(Config.hidden, nil, "a private declaration is not exported")
+check(require("./shared/config"), Config, "the module cache")
+check(require("@shared/config"), Config, "one module however it is reached")
+
+// A cycle: b ran while a was loading, and saw a's placeholder.
+check(A.fromb(), "b says hi from a", "a cyclic import works once loaded")
+check(A.duringload, false, "the placeholder refused access while a loaded")
+check(A.loaderror.firstRange(of: "Cannot access the exported field 'name'") != nil, true, "its message")
+check(pcall({ A.x = 1 }), false, "a placeholder that was given out is frozen")
+
+// A module-level let table is read-only once its module has loaded, and so is
+// an exported type; a public var is not.
+check(Constants.table.b, 2, "the module filled its let table while loading")
+let table = Constants.table as Any, point = Constants.Point as Any
+check(pcall({ table.c = 3 }), false, "a module's let table is read-only after load")
+check(pcall({ point.extra = 1 }), false, "an exported type is read-only after load")
+check(Constants.Point().x, 0, "its instances are made as before")
+Constants.log.append(1)
+check(#Constants.log, 1, "a public var stays mutable")
+
+// Types across modules (docs/language/types.md).
+let body = Game.Body(mass: 4)
+check(body.mass, 4, "a public class constructed in another module")
+check(body.speed, 0, "its defaults")
+check(body.weight(), 39.2, "its methods")
+check(body is Game.Body, true, "is with a type from another module")
+class DenseBody: Game.Body {
+    var density = 2.0
+    func weightedMass() -> Double { self.mass * density }
+}
+let dense = DenseBody()
+check(dense.mass, 1, "a public record's defaults are available to subclasses")
+check(dense.speed, 0, "all inherited record defaults are filled")
+check(dense.weightedMass(), 2, "subclass methods use inherited fields")
+check(dense is Game.Body, true, "a public record can be a parent class")
+class FactoryBody: Game.BodyFactory {}
+check(FactoryBody().mass, 3, "a returned local class supplies inherited defaults")
+check(FactoryBody().speed, 4, "a returned class supplies its own defaults")
+class RemoteBody: Game.Body { var density = 4.0 }
+let remoteBodies = [Base: RemoteBody]
+setMetatable(RemoteBody, nil)
+class BodyAfterMutation: remoteBodies.Base {}
+let afterMutation = BodyAfterMutation()
+check(afterMutation.mass + afterMutation.speed + afterMutation.density, 5, "unseen ancestor defaults survive metatable replacement")
+class Boss: Game.Enemy {
+    var phase = 1
+    override func hit(_ d: Double) { super.hit(d / 2) }
+}
+let boss = Boss(hp: 100)
+boss.hit(50)
+check(boss.hp, 75, "an init and super from another module")
+check(boss.name, "enemy", "a parent's default from another module")
+check(boss.loot != Game.Enemy(hp: 1).loot, true, "a fresh table default per instance")
+check(boss is Game.Enemy, true, "is through a parent from another module")
+check(String(boss), "enemy 75", "a parent's description from another module")
+
+// Enum cases through the type as a value (docs/language/types.md): the type
+// table holds them, so another module reads cases and calls constructors.
+check(Game.Tile.wall, "wall", "a case without values from another module")
+check(Game.Key.escape, 27, "a raw value from another module")
+let tileType = Game.Tile
+check(tileType.floor, "floor", "a case through a variable")
+let door = (Game.Tile.door)(true, "gold")
+check(door is Game.Tile, true, "a constructed case is an instance of its enum")
+check(door[1] .. String(door[2]) .. door[3], "doortruegold", "its tag and values, in declaration order")
+let implicitDoor: Game.Tile = .door(locked: false, key: "iron")
+check(implicitDoor[1], "door", "the implicit form needs no type table")
+// A module's own enum stores its cases only when its name is used as a value.
+enum Phase { case day, night }
+let phaseType = Phase
+check(phaseType.night, "night", "a non-public enum used as a value")
+
+// The require errors.
+let (ok1, e1) = pcall(require, "config")
+check(e1.firstRange(of: "require path must start with a valid prefix: ./, ../, or @") != nil, true, "a path without a prefix")
+let (ok2, e2) = pcall(require, "./nothing")
+check(e2.firstRange(of: "no module present") != nil, true, "a missing module")
+let (ok3, e3) = pcall(require, "@nosuch/x")
+check(e3.firstRange(of: "@nosuch is not a valid alias") != nil, true, "an unknown alias")
+let (ok4, e4) = pcall(require, "./shared/empty")
+check(e4.firstRange(of: "module must return a single value") != nil, true, "a module that returns nothing")
+check(require("./shared/value"), 42, "a module returning a value")
+let (ok5, e5) = pcall(require, "./cycle/selfreturn")
+check(e5.firstRange(of: "cyclic require") != nil, true, "a cycle through a module that returns a value")
+
+// Selective names preserve plain calls, method receivers and live field reads.
+import Foundation.JSON
+import Foundation.Set
+import Foundation.Duration
+class Timed: Duration {}
+check(Timed().seconds, 0, "a battery's exported class supplies inherited defaults")
+let Foundation = "a local name"
+check(Foundation, "a local name", "selective imports do not bind the root name")
+check(JSON.decode("{\"n\":3}").n, 3, "a selected namespace's method")
+let items = Set([1, 2])
+check(items.count(), 2, "a selected constructor")
+let savedRequire = require
+var loads = 0
+var reads = 0
+let selectedModule = setMetatable([answer: { 42 }], [__index: { _, _ in
+    reads += 1
+    return [n: reads]
+}])
+require = { name in
+    if name == "Selection" { loads += 1; return selectedModule }
+    return savedRequire(name)
+}
+import Selection.value
+import Selection.answer
+check(loads, 1, "selected members share a module load")
+check(reads, 0, "import does not read the selected member")
+func selectedValue() { return value.n }
+check(selectedValue(), 1, "a closure captures the root")
+check(selectedValue(), 2, "each use reads the member")
+check(answer(), 42, "selected functions remain plain calls")
+import Selection
+check(loads, 1, "a whole import shares the root")
+Selection.answer = { 43 }
+check(answer(), 43, "selected functions observe module mutation")
+class SelectionUser {
+    func read() { return answer() }
+}
+check(SelectionUser().read(), 43, "a selected function inside a method remains plain")
+do {
+    let answer = { 7 }
+    check(answer(), 7, "an inner binding shadows the selection")
+}
+require = savedRequire

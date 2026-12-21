@@ -1,0 +1,60 @@
+// Math battery easing curves (docs/library/math.md).
+let (M, Scalar) = ...
+let cos = Scalar.cos, sin = Scalar.sin, sqrt = Scalar.sqrt
+
+// Easing on 0...1: each curve has its in form; out and inOut are made
+// from it. Math.Easing.inQuad(t) is a method call (docs/language/functions.md), so
+// the functions in Easing take the table first.
+let pi = Scalar.pi
+let c1 = 1.70158, c3 = c1 + 1
+let c4 = 2 * pi / 3
+
+@pure
+@bounded
+func bounceOut(_ t: Double) -> Double {
+    let n = 7.5625, d = 2.75
+    if t < 1 / d { return n * t * t }
+    if t < 2 / d {
+        let u = t - 1.5 / d
+        return n * u * u + 0.75
+    }
+    if t < 2.5 / d {
+        let u = t - 2.25 / d
+        return n * u * u + 0.9375
+    }
+    let u = t - 2.625 / d
+    return n * u * u + 0.984375
+}
+
+let ins = [
+    Quad: { t in t * t },
+    Cubic: { t in t * t * t },
+    Quart: { t in t * t * t * t },
+    Quint: { t in t * t * t * t * t },
+    Sine: { t in 1 - cos(t * pi / 2) },
+    Expo: { t in t == 0 ? 0 : 2 ^ (10 * t - 10) },
+    Circ: { t in 1 - sqrt(1 - t * t) },
+    Back: { t in c3 * t * t * t - c1 * t * t },
+    Elastic: { t in
+        if t == 0 || t == 1 { return t }
+        return -(2 ^ (10 * t - 10)) * sin((t * 10 - 10.75) * c4)
+    },
+    Bounce: { t in 1 - bounceOut(1 - t) },
+]
+
+/// Easing curves on `0...1`: `linear`, and for each of Quad, Cubic, Quart,
+/// Quint, Sine, Expo, Circ, Back, Elastic and Bounce an `in`, `out` and
+/// `inOut` form, such as `Math.Easing.inOutCubic(t)`.
+///
+///     import Math
+///     print(Math.Easing.linear(0.25), Math.round(Math.Easing.inOutCubic(1)))   // 0.25 1
+let Easing: [String: Any] = [linear: { (_e, t) in t }]
+for (name, f) in ins {
+    Easing["in" .. name] = { (_e, t) in f(t) }
+    Easing["out" .. name] = { (_e, t) in 1 - f(1 - t) }
+    Easing["inOut" .. name] = { (_e, t) in
+        if t < 0.5 { return f(2 * t) / 2 }
+        return 1 - f(2 - 2 * t) / 2
+    }
+}
+M.Easing = Easing

@@ -1,0 +1,26 @@
+break 5
+break 14
+break helper.tork:3
+continue
+locals
+backtrace
+print a * 10, b
+next
+next
+finish
+delete 5
+continue
+locals
+break 20
+continue
+step
+upvalues
+frame 1
+print total, scale
+continue
+step
+
+continue
+print point.y, #point.y
+list
+continue

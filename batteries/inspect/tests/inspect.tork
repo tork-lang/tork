@@ -1,0 +1,58 @@
+import Math
+// The Inspect battery (docs/batteries/inspect.md): the text of each kind of
+// value, dump through the global print, and the bound on a call's cost.
+import Inspect
+
+let describe = Inspect.describe
+
+test("tables: sorted keys, quoting, cycles, sparse/mixed and depth") {
+    expectEqual(describe([b: [1, "two"], a: [x: 1], (2): true, "k k": "q\"\n\u{1}", ([:]): 0]),
+        "[2: true, a: [x: 1], b: [1, \"two\"], \"k k\": \"q\\\"\\n\\u{1}\", ([:]): 0]")
+    var ring = [name: "r"]
+    ring.next = ring
+    expectEqual(describe(ring, [[[[[1]]]]], [:]), "[name: \"r\", next: <cycle>], [[[[[...]]]]], [:]")
+    // Sparse and mixed tables must never lose keys.
+    var sparseMixed = [:]
+    sparseMixed[1] = "a"
+    sparseMixed[4] = "d"
+    sparseMixed.x = 1
+    sparseMixed.y = 2
+    expectEqual(describe(sparseMixed), "[1: \"a\", 4: \"d\", x: 1, y: 2]")
+    // Throwing __tostring falls back safely (@nothrow).
+    let badStr = setMetatable([k: 7], [__tostring: { (_) in error("boom") }])
+    expectEqual(describe(badStr), "[k: 7]")
+}
+
+test("every other kind of value") {
+    func named() { }
+    let bytes = Buffer(count: 70)
+    bytes.writeUInt8(171, at: 0)
+    let done = Coroutine.create({ () in 1 })
+    Coroutine.resume(done)
+    let point = setMetatable([:], [__tostring: { (v) in "Point()" }])
+    expectEqual(describe(42i, 0 / 0, Math.infinity, -Math.infinity, Vector(1, 2, 3), done, point, nil),
+        "42i, 0/0, Math.infinity, -Math.infinity, Vector(1, 2, 3), thread (dead), Point(), nil")
+    expectEqual(describe(Buffer(count: 2), bytes, named, print),
+        "Buffer(2) [00 00], Buffer(70) [AB" .. String(repeating: " 00", count: 63) .. " …], func named (inspect.tork:" ..
+            String(Debug.info(named, "l")) .. "), func print [C]")
+}
+
+test("dump writes through print and returns its value") {
+    var lines: [String] = []
+    let realprint = print
+    _G.print = { (s: String) in lines.append(s) }
+    let t = [x: 1]
+    let back = Inspect.dump(t, "and")
+    _G.print = realprint
+    expect(back == t)
+    expectEqual(lines, ["[x: 1], \"and\""])
+}
+
+test("one wide table held many times stops at the budget") {
+    var wide = []
+    for i in 1...1000 { wide[i] = i }
+    var many = []
+    for i in 1...1000 { many[i] = [wide, wide] }
+    let s = describe(many)
+    expect(s.substring(from: -3) == "…" && #s < 100000)
+}

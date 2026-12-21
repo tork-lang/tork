@@ -1,0 +1,98 @@
+// System (docs/batteries/system.md): processes, pipes, environment and
+// command-line arguments. File I/O lives in IO (batteries/io/tests/io.tork).
+import Foundation
+import IO
+import Math
+import System
+
+let fm = IO.FileManager.default
+let Path = Foundation.Path
+let root = Path(fm.temporaryDirectory()).appending("tork-system-" .. String(OS.time()) .. "-" .. String(Math.random(1, 1e9))).string
+
+suite("System") {
+    beforeEach { try fm.createDirectory(root, true) }
+    afterEach { try fm.removeItem(root) }
+
+    test("file APIs moved out of System") {
+        expectEqual(rawGet(System, "Path"), nil)
+        expectEqual(rawGet(System, "readLine"), nil)
+        expectEqual(rawGet(System, "FileManager"), nil)
+        expectEqual(rawGet(System, "FileHandle"), nil)
+    }
+
+    test("processes and pipes with IO.FileHandle interop") { () async in
+        let pipe = try System.Pipe()
+        let p = System.Process()
+        p.executablePath = "sh"
+        p.arguments = ["-c", "echo \"$GREETING\"; pwd; echo err >&2; exit 3"]
+        p.environment = [GREETING: "hello", PATH: System.Environment["PATH"] ?? ""]
+        p.currentDirectoryPath = root
+        p.standardOutput = pipe
+        p.standardError = pipe
+        try p.run()
+        expect(p.processIdentifier != nil)
+        let out = try await pipe.fileHandleForReading.readToEndAsync()
+        try await p.waitUntilExitAsync()
+        var lines: [String] = []
+        for line in out.matches(of: "[^\n]+") { lines.append(line) }
+        expectEqual(lines[1], "hello")
+        expect(lines[2].firstRange(of: "tork-system-") != nil)
+        expectEqual(lines[3], "err")
+        expectEqual(p.terminationReason, "exit")
+        expectEqual(p.terminationStatus, 3)
+        expect(!p.isRunning())
+
+        // Input and output through pipes, and signal termination.
+        let input = try System.Pipe(), output = try System.Pipe()
+        let cat = System.Process()
+        cat.executablePath = "/bin/cat"
+        cat.standardInput = input
+        cat.standardOutput = output
+        try cat.run()
+        try await input.fileHandleForWriting.writeAsync("piped")
+        try await input.fileHandleForWriting.closeAsync()
+        expectEqual(try await output.fileHandleForReading.readToEndAsync(), "piped")
+        cat.waitUntilExit()
+        expectEqual(cat.terminationStatus, 0)
+
+        // Direct IO.FileHandle redirection into a child process.
+        let outPath = Path(root).appending("proc-out.txt").string
+        let fh = try IO.FileHandle.forWriting(outPath)
+        let echo = System.Process()
+        echo.executablePath = "sh"
+        echo.arguments = ["-c", "echo redirected"]
+        echo.standardOutput = fh
+        try echo.run()
+        fh.close()
+        echo.waitUntilExit()
+        expectEqual(echo.terminationStatus, 0)
+        expectEqual(try await IO.readText(outPath), "redirected\n")
+
+        // Process.output async capture helper.
+        let cap = try await System.Process.output("sh", ["-c", "echo out; echo err >&2; exit 2"])
+        expectEqual(cap.status, 2)
+        expectEqual(cap.stdout, "out\n")
+        expectEqual(cap.stderr, "err\n")
+
+        let sleeper = try System.Process.launch("sleep", ["10"])
+        expect(sleeper.isRunning())
+        sleeper.terminate()
+        sleeper.waitUntilExit()
+        expectEqual(sleeper.terminationReason, "uncaughtSignal")
+        expectThrows({ try System.Process.launch(Path(root).appending("no-such-program").string, []) }, System.SystemError)
+        let badEnv = System.Process()
+        badEnv.executablePath = "true"
+        badEnv.environment = ["A=B": "1"]
+        expectThrows({ try badEnv.run() }, System.SystemError)
+    }
+
+    test("environment, pid, and arguments") {
+        expect(System.processIdentifier() > 0)
+        System.Environment["TORK_SYSTEM_TEST"] = "1"
+        expectEqual(System.Environment["TORK_SYSTEM_TEST"], "1")
+        expectEqual(System.environment().TORK_SYSTEM_TEST, "1")
+        System.Environment["TORK_SYSTEM_TEST"] = nil
+        expectEqual(System.Environment["TORK_SYSTEM_TEST"], nil)
+        expect(#System.CommandLine.arguments >= 1)
+    }
+}

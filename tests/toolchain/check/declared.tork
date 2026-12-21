@@ -1,0 +1,61 @@
+import Math // Classes, enums and protocols: members, let properties,
+// conformance, initializers, casts and unknown types.
+class Vec2 {
+    var x = 0.0
+    var y = 0.0
+    let tag = "v"
+    func length() -> Double { Math.sqrt(x * x + y * y) }
+    static func + (a: Vec2, b: Vec2) -> Vec2 { Vec2(x: a.x + b.x, y: a.y + b.y) }
+}
+let v = Vec2(x: 3, y: 4)
+let l: Double = v.length()
+v.lenght()                             // error: no member
+v.x = "a"                              // error: Double
+v.tag = "w"                            // error: let property
+let w = v + v
+let wl: Double = w.length()
+Vec2(x: "1")                           // error: memberwise type
+
+protocol Shape {
+    func area() -> Double
+}
+class Square: Shape {
+    var side = 1.0
+    func area() -> Double { side * side }
+}
+class Blob: Shape {                    // error: no area
+    var r = 1.0
+}
+func total(_ s: Shape) -> Double { s.area() }
+total(Square())
+total(Vec2())                          // error: not a Shape
+
+class Animal {
+    var name: String
+    init(name: String) { self.name = name }
+    func speak() -> String { "..." }
+}
+class Dog: Animal {
+    override func speak() -> String { "woof" }
+}
+let d = Dog(name: "rex")
+let a: Animal = d
+let dd: Dog = Animal(name: "x")        // error: an Animal is not a Dog
+Dog(name: 3)                           // error: init's type
+
+enum Direction { case north, south }
+enum Shape2 {
+    case circle(radius: Double)
+    case rect(w: Double, h: Double)
+}
+let dir: Direction = .north
+let c = Shape2.circle(radius: 2)
+Shape2.rect(w: 1)                      // error: too few
+switch c {
+case .circle(let r): print(r + 1)
+case .rect(let w2, let h): print(w2 * h)
+}
+
+let x: Strng = "a"                     // error: unknown type
+let y = 1 as String                    // error: cast
+let z = (v as Any) as String

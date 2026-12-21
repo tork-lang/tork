@@ -1,0 +1,799 @@
+// Pure in-memory streams, buffered readers/writers, and stream combinators
+// (docs/batteries/io.md). Work identically on POSIX and WebAssembly.
+let (M, _N) = ...
+
+func streamError(_ code: Double, _ message: String) -> Any {
+    return M.IOError(code: code, message: message, path: nil)
+}
+
+func readFromSync(_ source: Any, _ n: Double) throws -> String? {
+    return try source.read(upToCount: n)
+}
+
+async func readFromAsync(_ source: Any, _ n: Double) throws -> String? {
+    if source.readAsync != nil {
+        return try await source.readAsync(upToCount: n)
+    }
+    return try source.read(upToCount: n)
+}
+
+func writeToSync(_ sink: Any, _ data: String) throws {
+    try sink.write(data)
+}
+
+async func writeToAsync(_ sink: Any, _ data: String) throws {
+    if sink.writeAsync != nil {
+        try await sink.writeAsync(data)
+    } else {
+        try sink.write(data)
+    }
+}
+
+/// A readable, writable, seekable in-memory byte stream backed by stdlib `Buffer`.
+///
+/// Supports both synchronous and `async` reader/writer methods, making it ideal
+/// for testing, WebAssembly, and in-memory pipelines.
+///
+///     import IO
+///     let ms = IO.MemoryStream("hello\nworld")
+///     print(try ms.readLine(), try ms.readToEnd())   // hello world
+class MemoryStream {
+    private var buf: Buffer
+    private var size = 0
+    private var pos = 0
+    private var closed = false
+
+    /// Creates a memory stream, optionally pre-populated with a `String` or `Buffer`.
+    ///
+    /// - Parameter initial: Initial bytes (`String`, `Buffer`, or nil).
+    init(_ initial: Any? = nil) {
+        buf = Buffer(count: 64)
+        size = 0
+        pos = 0
+        closed = false
+        if initial != nil {
+            writeRaw(initial)
+            pos = 0
+        }
+    }
+
+    private func writeRaw(_ data: Any) {
+        if type(of: data) == "string" {
+            let n = #data
+            if n == 0 { return }
+            ensureCap(pos + n)
+            if pos > size { buf.fill(0, at: size, count: pos - size) }
+            buf.writeString(data, at: pos)
+            pos += n
+            if pos > size { size = pos }
+        } else {
+            let n = data.count()
+            if n == 0 { return }
+            ensureCap(pos + n)
+            if pos > size { buf.fill(0, at: size, count: pos - size) }
+            buf.copy(from: data, at: pos, sourceOffset: 0, count: n)
+            pos += n
+            if pos > size { size = pos }
+        }
+    }
+
+    private func ensureOpen() throws {
+        if closed { throw streamError(9, "Bad file descriptor") }
+    }
+
+    private func ensureCap(_ need: Double) {
+        let cap = buf.count()
+        if need > cap {
+            var ncap = cap > 0 ? cap * 2 : 64
+            while ncap < need { ncap *= 2 }
+            let nb = Buffer(count: ncap)
+            if size > 0 { nb.copy(from: buf, at: 0, sourceOffset: 0, count: size) }
+            buf = nb
+        }
+    }
+
+    /// Returns the total number of bytes stored in the stream.
+    ///
+    /// - Returns: The byte count.
+    @pure @bounded
+    func count() -> Double { size }
+
+    /// Returns the current 0-based read/write position.
+    ///
+    /// - Returns: The byte offset.
+    /// - Throws: An `IOError` (`EBADF`) if closed.
+    func offset() throws -> Double {
+        try ensureOpen()
+        return pos
+    }
+
+    /// Moves the cursor to a 0-based offset.
+    ///
+    /// - Parameter offset: The new offset (>= 0).
+    /// - Throws: An `IOError` if closed or negative.
+    @requires(offset >= 0)
+    func seek(toOffset offset: Double) throws {
+        try ensureOpen()
+        if offset < 0 { throw streamError(22, "Invalid argument") }
+        pos = offset
+    }
+
+    /// Moves the cursor to the end of the stream and returns its size.
+    ///
+    /// - Returns: The stream size in bytes.
+    /// - Throws: An `IOError` if closed.
+    @discardableResult
+    func seekToEnd() throws -> Double {
+        try ensureOpen()
+        pos = size
+        return size
+    }
+
+    /// Reads at most `upToCount` bytes, or returns nil at end of stream.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An `IOError` if closed or `n < 0`.
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String? {
+        try ensureOpen()
+        if n < 0 { throw streamError(22, "Invalid argument") }
+        if n == 0 { return "" }
+        if pos >= size { return nil }
+        let rem = size - pos
+        let take = n < rem ? n : rem
+        let s = buf.readString(at: pos, count: take)
+        pos += take
+        return s
+    }
+
+    /// Asynchronously reads at most `upToCount` bytes, or returns nil at end of stream.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An `IOError` if closed or `n < 0`.
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String? {
+        return try read(upToCount: n)
+    }
+
+    /// Reads all remaining bytes from the current position to the end.
+    ///
+    /// - Returns: The remaining bytes (empty string at EOF).
+    /// - Throws: An `IOError` if closed.
+    func readToEnd() throws -> String {
+        try ensureOpen()
+        if pos >= size { return "" }
+        let rem = size - pos
+        let s = buf.readString(at: pos, count: rem)
+        pos = size
+        return s
+    }
+
+    /// Asynchronously reads all remaining bytes to the end.
+    ///
+    /// - Returns: The remaining bytes.
+    /// - Throws: An `IOError` if closed.
+    async func readToEndAsync() throws -> String {
+        return try readToEnd()
+    }
+
+    /// Reads the next line without its trailing `\n`, or returns nil at EOF.
+    ///
+    /// - Returns: The line, or nil at EOF.
+    /// - Throws: An `IOError` if closed.
+    func readLine() throws -> String? {
+        try ensureOpen()
+        if pos >= size { return nil }
+        for end in pos..<size {
+            if buf.readUInt8(at: end) == 10 {
+                let s = end > pos ? buf.readString(at: pos, count: end - pos) : ""
+                pos = end + 1
+                return s
+            }
+        }
+        let s = buf.readString(at: pos, count: size - pos)
+        pos = size
+        return s
+    }
+
+    /// Asynchronously reads the next line without its trailing `\n`, or returns nil at EOF.
+    ///
+    /// - Returns: The line, or nil at EOF.
+    /// - Throws: An `IOError` if closed.
+    async func readLineAsync() throws -> String? {
+        return try readLine()
+    }
+
+    /// Writes a `String` or `Buffer` at the current cursor position.
+    ///
+    /// - Parameter data: The bytes to write.
+    /// - Throws: An `IOError` if closed.
+    func write(_ data: Any) throws {
+        try ensureOpen()
+        writeRaw(data)
+    }
+
+    /// Asynchronously writes a `String` or `Buffer` at the current cursor position.
+    ///
+    /// - Parameter data: The bytes to write.
+    /// - Throws: An `IOError` if closed.
+    async func writeAsync(_ data: Any) throws {
+        try write(data)
+    }
+
+    /// Flushes the stream (no-op for in-memory streams).
+    ///
+    /// - Throws: An `IOError` if closed.
+    func synchronize() throws {
+        try ensureOpen()
+    }
+
+    /// Asynchronously flushes the stream (no-op for in-memory streams).
+    ///
+    /// - Throws: An `IOError` if closed.
+    async func synchronizeAsync() throws {
+        try ensureOpen()
+    }
+
+    /// Returns a copy of the entire stream contents as a `Buffer`.
+    ///
+    /// - Returns: The `Buffer`.
+    @bounded
+    func toBuffer() -> Buffer {
+        let out = Buffer(count: size)
+        if size > 0 { out.copy(from: buf, at: 0, sourceOffset: 0, count: size) }
+        return out
+    }
+
+    /// Returns the entire stream contents as a `String`.
+    ///
+    /// - Returns: The string.
+    @pure @bounded
+    func toString() -> String {
+        if size == 0 { return "" }
+        return buf.readString(at: 0, count: size)
+    }
+
+    /// Clears all stored bytes and resets the cursor to 0.
+    @nothrow @bounded
+    func reset() {
+        size = 0
+        pos = 0
+    }
+
+    /// Closes the stream; subsequent I/O operations throw `IOError` (`EBADF`).
+    @nothrow @bounded
+    func close() {
+        closed = true
+    }
+
+    /// Asynchronously closes the stream.
+    @nothrow @bounded
+    async func closeAsync() {
+        closed = true
+    }
+}
+
+/// A buffered reader wrapping any sync or async reader with configurable chunk size.
+///
+///     import IO
+///     let br = IO.BufferedReader(IO.MemoryStream("a\nb\nc"), bufferSize: 4)
+///     print(try br.readLine(), try br.readLine())   // a b
+class BufferedReader {
+    private var source: Any
+    private var chunkSize: Double
+    private var pending = ""
+    private var eof = false
+
+    /// Wraps `source` (any `FileHandle`, `MemoryStream`, or custom reader).
+    ///
+    /// - Parameters:
+    ///   - source: The underlying reader.
+    ///   - bufferSize: Chunk size in bytes for refill reads; 8192 when omitted.
+    init(_ source: Any, bufferSize: Double = 8192) {
+        self.source = source
+        self.chunkSize = bufferSize > 0 ? bufferSize : 8192
+        pending = ""
+        eof = false
+    }
+
+    private func fillSync() throws -> Bool {
+        if eof { return false }
+        let chunk = try readFromSync(source, chunkSize)
+        if chunk == nil || #chunk == 0 {
+            eof = true
+            return false
+        }
+        pending = pending .. chunk
+        return true
+    }
+
+    private async func fillAsync() throws -> Bool {
+        if eof { return false }
+        let chunk = try await readFromAsync(source, chunkSize)
+        if chunk == nil || #chunk == 0 {
+            eof = true
+            return false
+        }
+        pending = pending .. chunk
+        return true
+    }
+
+    /// Reads up to `upToCount` bytes from the buffer, refilling when empty.
+    ///
+    /// - Parameter n: Maximum bytes to return.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String? {
+        if n < 0 { throw streamError(22, "Invalid argument") }
+        if n == 0 { return "" }
+        while #pending < n && !eof {
+            if !(try fillSync()) { break }
+        }
+        if #pending == 0 { return nil }
+        if #pending <= n {
+            let out = pending
+            pending = ""
+            return out
+        }
+        let out = pending.substring(from: 1, to: n)
+        pending = pending.substring(from: n + 1)
+        return out
+    }
+
+    /// Asynchronously reads up to `upToCount` bytes, refilling cooperatively.
+    ///
+    /// - Parameter n: Maximum bytes to return.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String? {
+        if n < 0 { throw streamError(22, "Invalid argument") }
+        if n == 0 { return "" }
+        while #pending < n && !eof {
+            if !(try await fillAsync()) { break }
+        }
+        if #pending == 0 { return nil }
+        if #pending <= n {
+            let out = pending
+            pending = ""
+            return out
+        }
+        let out = pending.substring(from: 1, to: n)
+        pending = pending.substring(from: n + 1)
+        return out
+    }
+
+    /// Peeks up to `count` buffered bytes without consuming them.
+    ///
+    /// - Parameter n: Maximum bytes to inspect.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    func peek(count n: Double) throws -> String? {
+        if n < 0 { throw streamError(22, "Invalid argument") }
+        if n == 0 { return "" }
+        while #pending < n && !eof {
+            if !(try fillSync()) { break }
+        }
+        if #pending == 0 { return nil }
+        return #pending <= n ? pending : pending.substring(from: 1, to: n)
+    }
+
+    /// Asynchronously peeks up to `count` buffered bytes without consuming them.
+    ///
+    /// - Parameter n: Maximum bytes to inspect.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    async func peekAsync(count n: Double) throws -> String? {
+        if n < 0 { throw streamError(22, "Invalid argument") }
+        if n == 0 { return "" }
+        while #pending < n && !eof {
+            if !(try await fillAsync()) { break }
+        }
+        if #pending == 0 { return nil }
+        return #pending <= n ? pending : pending.substring(from: 1, to: n)
+    }
+
+    /// Reads up to (and excluding) the first occurrence of `delimiter`, consuming the delimiter.
+    ///
+    /// - Parameter delimiter: Non-empty delimiter string.
+    /// - Returns: The text before `delimiter`, remaining text at EOF, or nil when already at EOF.
+    /// - Throws: An error from the underlying reader.
+    func readUntil(_ delimiter: String) throws -> String? {
+        if #delimiter == 0 { throw streamError(22, "delimiter cannot be empty") }
+        while true {
+            let (s, e) = pending.firstRange(of: delimiter)
+            if s != nil && e != nil {
+                let out = s > 1 ? pending.substring(from: 1, to: s - 1) : ""
+                pending = pending.substring(from: e + 1)
+                return out
+            }
+            if !(try fillSync()) { break }
+        }
+        if #pending == 0 { return nil }
+        let out = pending
+        pending = ""
+        return out
+    }
+
+    /// Asynchronously reads up to (and excluding) `delimiter`, consuming the delimiter.
+    ///
+    /// - Parameter delimiter: Non-empty delimiter string.
+    /// - Returns: The text before `delimiter`, remaining text at EOF, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    async func readUntilAsync(_ delimiter: String) throws -> String? {
+        if #delimiter == 0 { throw streamError(22, "delimiter cannot be empty") }
+        while true {
+            let (s, e) = pending.firstRange(of: delimiter)
+            if s != nil && e != nil {
+                let out = s > 1 ? pending.substring(from: 1, to: s - 1) : ""
+                pending = pending.substring(from: e + 1)
+                return out
+            }
+            if !(try await fillAsync()) { break }
+        }
+        if #pending == 0 { return nil }
+        let out = pending
+        pending = ""
+        return out
+    }
+
+    /// Reads the next line without its trailing `\n`, or returns nil at EOF.
+    ///
+    /// - Returns: The line, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    func readLine() throws -> String? {
+        return try readUntil("\n")
+    }
+
+    /// Asynchronously reads the next line without its trailing `\n`, or returns nil at EOF.
+    ///
+    /// - Returns: The line, or nil at EOF.
+    /// - Throws: An error from the underlying reader.
+    async func readLineAsync() throws -> String? {
+        return try await readUntilAsync("\n")
+    }
+
+    /// Reads all remaining bytes to EOF.
+    ///
+    /// - Returns: The remaining bytes.
+    /// - Throws: An error from the underlying reader.
+    func readToEnd() throws -> String {
+        var parts: [String] = []
+        if #pending > 0 {
+            parts.append(pending)
+            pending = ""
+        }
+        while !eof {
+            let chunk = try readFromSync(source, chunkSize)
+            if chunk == nil || #chunk == 0 {
+                eof = true
+                break
+            }
+            parts.append(chunk)
+        }
+        return parts.joined()
+    }
+
+    /// Asynchronously reads all remaining bytes to EOF.
+    ///
+    /// - Returns: The remaining bytes.
+    /// - Throws: An error from the underlying reader.
+    async func readToEndAsync() throws -> String {
+        var parts: [String] = []
+        if #pending > 0 {
+            parts.append(pending)
+            pending = ""
+        }
+        while !eof {
+            let chunk = try await readFromAsync(source, chunkSize)
+            if chunk == nil || #chunk == 0 {
+                eof = true
+                break
+            }
+            parts.append(chunk)
+        }
+        return parts.joined()
+    }
+
+    /// Returns a line iterator usable with `for line in reader.lines()`.
+    ///
+    /// - Returns: An iterator function yielding each line until EOF.
+    func lines() -> () -> String? {
+        return { try self.readLine() }
+    }
+}
+
+/// A buffered writer that batches writes and flushes automatically at capacity.
+///
+///     import IO
+///     let ms = IO.MemoryStream()
+///     let bw = IO.BufferedWriter(ms, capacity: 16)
+///     try bw.writeLine("hi")
+///     try bw.flush()
+///     print(ms.toString() == "hi\n")   // true
+class BufferedWriter {
+    private var sink: Any
+    private var capacity: Double
+    private var parts: [String] = []
+    private var buffered = 0
+
+    /// Wraps `sink` (any `FileHandle`, `MemoryStream`, or custom writer).
+    ///
+    /// - Parameters:
+    ///   - sink: The underlying writer.
+    ///   - capacity: Auto-flush threshold in bytes; 8192 when omitted.
+    init(_ sink: Any, capacity: Double = 8192) {
+        self.sink = sink
+        self.capacity = capacity > 0 ? capacity : 8192
+        parts = []
+        buffered = 0
+    }
+
+    /// Returns the number of bytes currently buffered and not yet flushed.
+    ///
+    /// - Returns: Buffered byte count.
+    @pure @bounded
+    func bufferedCount() -> Double { buffered }
+
+    /// Buffers `s`, flushing synchronously when the buffer reaches capacity.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: An error from the underlying writer on flush.
+    func write(_ s: String) throws {
+        if #s == 0 { return }
+        if buffered > 0 && buffered + #s >= capacity {
+            try flush()
+        }
+        if #s >= capacity {
+            try writeToSync(sink, s)
+        } else {
+            parts.append(s)
+            buffered += #s
+        }
+    }
+
+    /// Buffers `s`, flushing asynchronously when the buffer reaches capacity.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: An error from the underlying writer on flush.
+    async func writeAsync(_ s: String) throws {
+        if #s == 0 { return }
+        if buffered > 0 && buffered + #s >= capacity {
+            try await flushAsync()
+        }
+        if #s >= capacity {
+            try await writeToAsync(sink, s)
+        } else {
+            parts.append(s)
+            buffered += #s
+        }
+    }
+
+    /// Buffers `s` followed by `\n`.
+    ///
+    /// - Parameter s: The line text.
+    /// - Throws: An error from the underlying writer on flush.
+    func writeLine(_ s: String) throws {
+        try write(s .. "\n")
+    }
+
+    /// Asynchronously buffers `s` followed by `\n`.
+    ///
+    /// - Parameter s: The line text.
+    /// - Throws: An error from the underlying writer on flush.
+    async func writeLineAsync(_ s: String) throws {
+        try await writeAsync(s .. "\n")
+    }
+
+    /// Flushes all buffered bytes synchronously to the underlying writer.
+    ///
+    /// - Throws: An error from the underlying writer.
+    func flush() throws {
+        if buffered == 0 { return }
+        let payload = parts.joined()
+        parts = []
+        buffered = 0
+        try writeToSync(sink, payload)
+    }
+
+    /// Flushes all buffered bytes asynchronously to the underlying writer.
+    ///
+    /// - Throws: An error from the underlying writer.
+    async func flushAsync() throws {
+        if buffered == 0 { return }
+        let payload = parts.joined()
+        parts = []
+        buffered = 0
+        try await writeToAsync(sink, payload)
+    }
+
+    /// Flushes remaining buffered bytes and closes the underlying writer if it has `close()`.
+    ///
+    /// - Throws: An error from flushing or closing.
+    func close() throws {
+        try flush()
+        if sink.close != nil { sink.close() }
+    }
+
+    /// Flushes remaining buffered bytes asynchronously and closes the underlying writer.
+    ///
+    /// - Throws: An error from flushing or closing.
+    async func closeAsync() throws {
+        try await flushAsync()
+        if sink.closeAsync != nil {
+            try await sink.closeAsync()
+        } else if sink.close != nil {
+            sink.close()
+        }
+    }
+}
+
+/// A reader wrapper that stops at EOF after reading at most `limit` bytes.
+///
+///     import IO
+///     let lr = IO.LimitReader(IO.MemoryStream("abcdef"), limit: 3)
+///     print(try lr.read(upToCount: 10), lr.remaining())   // abc 0
+class LimitReader {
+    private var source: Any
+    private var left: Double
+
+    /// Creates a limited reader over `source`.
+    ///
+    /// - Parameters:
+    ///   - source: The underlying reader.
+    ///   - limit: Maximum total bytes allowed to be read.
+    @requires(limit >= 0)
+    init(_ source: Any, limit: Double) {
+        self.source = source
+        left = limit > 0 ? limit : 0
+    }
+
+    /// Returns the number of bytes still allowed before EOF.
+    ///
+    /// - Returns: Remaining byte budget.
+    @pure @bounded
+    func remaining() -> Double { left }
+
+    /// Reads up to `min(upToCount, remaining())` bytes, or nil once the limit is reached.
+    ///
+    /// - Parameter n: Maximum bytes requested.
+    /// - Returns: The bytes, or nil at limit/EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String? {
+        if left <= 0 { return nil }
+        let take = n < left ? n : left
+        let chunk = try readFromSync(source, take)
+        if chunk == nil { return nil }
+        left -= #chunk
+        return chunk
+    }
+
+    /// Asynchronously reads up to `min(upToCount, remaining())` bytes, or nil once the limit is reached.
+    ///
+    /// - Parameter n: Maximum bytes requested.
+    /// - Returns: The bytes, or nil at limit/EOF.
+    /// - Throws: An error from the underlying reader.
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String? {
+        if left <= 0 { return nil }
+        let take = n < left ? n : left
+        let chunk = try await readFromAsync(source, take)
+        if chunk == nil { return nil }
+        left -= #chunk
+        return chunk
+    }
+}
+
+/// A reader wrapper that mirrors every chunk read from `source` into a `writer`.
+///
+///     import IO
+///     let log = IO.MemoryStream()
+///     let tee = IO.TeeReader(IO.MemoryStream("data"), to: log)
+///     print(try tee.read(upToCount: 4), log.toString())   // data data
+class TeeReader {
+    private var source: Any
+    private var sink: Any
+
+    /// Creates a tee reader mirroring reads from `source` to `to`.
+    ///
+    /// - Parameters:
+    ///   - source: The underlying reader.
+    ///   - to: The writer receiving every read chunk.
+    init(_ source: Any, to: Any) {
+        self.source = source
+        self.sink = to
+    }
+
+    /// Reads from `source` and writes the chunk to the mirror writer.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from reading or writing.
+    @requires(n >= 0)
+    func read(upToCount n: Double) throws -> String? {
+        let chunk = try readFromSync(source, n)
+        if chunk != nil && #chunk > 0 { try writeToSync(sink, chunk) }
+        return chunk
+    }
+
+    /// Asynchronously reads from `source` and mirrors the chunk to the writer.
+    ///
+    /// - Parameter n: Maximum bytes to read.
+    /// - Returns: The bytes, or nil at EOF.
+    /// - Throws: An error from reading or writing.
+    @requires(n >= 0)
+    async func readAsync(upToCount n: Double) throws -> String? {
+        let chunk = try await readFromAsync(source, n)
+        if chunk != nil && #chunk > 0 { try await writeToAsync(sink, chunk) }
+        return chunk
+    }
+}
+
+/// A writer that duplicates every write to all configured target writers.
+///
+///     import IO
+///     let a = IO.MemoryStream(), b = IO.MemoryStream()
+///     let mw = IO.MultiWriter([a, b])
+///     try mw.write("ok")
+///     print(a.toString(), b.toString())   // ok ok
+class MultiWriter {
+    private var writers: [Any]
+
+    /// Creates a fan-out writer targeting every writer in `writers`.
+    ///
+    /// - Parameter writers: Array of target writers.
+    init(_ writers: [Any]) {
+        self.writers = writers
+    }
+
+    /// Writes `s` synchronously to each target writer in order.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: The first error raised by a target writer.
+    func write(_ s: String) throws {
+        for w in writers { try writeToSync(w, s) }
+    }
+
+    /// Writes `s` asynchronously to each target writer in order.
+    ///
+    /// - Parameter s: The bytes to write.
+    /// - Throws: The first error raised by a target writer.
+    async func writeAsync(_ s: String) throws {
+        for w in writers { try await writeToAsync(w, s) }
+    }
+
+    /// Flushes every target writer that exposes `flush()` or `synchronize()`.
+    ///
+    /// - Throws: The first error raised while flushing.
+    func flush() throws {
+        for w in writers {
+            if w.flush != nil { try w.flush() }
+            else if w.synchronize != nil { try w.synchronize() }
+        }
+    }
+
+    /// Asynchronously flushes every target writer.
+    ///
+    /// - Throws: The first error raised while flushing.
+    async func flushAsync() throws {
+        for w in writers {
+            if w.flushAsync != nil { try await w.flushAsync() }
+            else if w.synchronizeAsync != nil { try await w.synchronizeAsync() }
+            else if w.flush != nil { try w.flush() }
+            else if w.synchronize != nil { try w.synchronize() }
+        }
+    }
+}
+
+M.MemoryStream = MemoryStream
+M.BufferedReader = BufferedReader
+M.BufferedWriter = BufferedWriter
+M.LimitReader = LimitReader
+M.TeeReader = TeeReader
+M.MultiWriter = MultiWriter

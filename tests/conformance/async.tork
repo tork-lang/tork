@@ -1,0 +1,327 @@
+import Math
+import Concurrency
+// async, await and the task scheduler (docs/library/task.md, docs/language/concurrency.md,
+// docs/library/task.md, docs/language/concurrency.md). The runner drives the
+// scheduler on simulated time, so sleeps are exact; `await f(x)` compiling
+// to a plain call is checked in codegen.cases.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+var log = ""
+func note(_ s: String) { log ..= s .. " " }
+
+async func fetch(_ id: String, _ delay: Double) -> String {
+    await Task.sleep(delay)
+    note(id)
+    return "<\(id)>"
+}
+
+// spawn runs at once until the task suspends; defer and Task wait for the
+// scheduler's next step.
+let spawned = Task.spawn({ note("spawn"); Task.yield(); note("spawn2") })
+Task { note("task") }
+Task({ (a, b) in note("defer \(a + b)") }, 1, 2)
+note("main")
+check(log, "spawn main ", "spawn runs now, defer later")
+check(type(of: spawned), "table", "a task handle")
+check(getMetatable(spawned), "task", "the record metatable is protected")
+check(rawGet(spawned, 1), nil, "a task handle does not expose internal coroutine slots")
+check(pcall({ spawned[1] = 1 }), false, "a task handle is frozen")
+check(pcall(Task.await, Array(repeating: nil, count: 7)), false, "only the scheduler makes task records")
+check(pcall(Task.delay, 0 / 0, { }), false, "Task.delay rejects NaN")
+
+// Timers run in time order, whatever the order they were made in.
+Task.delay(0.3, { note("t3") })
+Task.delay(0.1, { note("t1") })
+Task.delay(0.2, { note("t2") })
+
+// Errors outside a task.
+let (ok1, e1) = pcall(Task.sleep, 1)
+check(ok1 == false && e1.firstRange(of: "outside a task") != nil, true, "sleep on the main thread")
+check(Task.isCancelled(), false, "isCancelled outside a task")
+
+Task {
+    check(log, "spawn main spawn2 task defer 3 ", "the first step: ready tasks in queue order")
+
+    // async let starts the call as a task; await reads it.
+    let before = log
+    async let a = fetch("a", 0.5)
+    async let b = fetch("b", 0.25)
+    check(log, before, "async let does not run the call at once")
+    let (ra, rb) = await (a, b)
+    check(ra .. rb, "<a><b>", "await on a tuple returns each result")
+    check(log.firstRange(of: "t1 t2 b t3 a") != nil, true, "timers and sleeps in time order")
+
+    // A method call and an expression.
+    var counter = [n: 10]
+    func counter.bump(self, _ k: Double) -> Double {
+        self.n += k
+        return self.n
+    }
+    async let m = counter.bump(5)
+    async let x = counter.n * 2
+    check(await m, 15, "async let of a method call keeps self")
+    check(await x, 30, "async let of an expression")
+    check(await m, 15, "a finished task can be awaited again")
+
+    // Task.sleep returns the time slept.
+    check(Math.abs((await Task.sleep(0.75)) - 0.75) < 1e-9, true, "sleep returns the seconds slept")
+
+    // Errors: await rethrows; try await catches.
+    let bad = Task { () async in throw [code: 7] }
+    var caught: Any = nil
+    do { try await bad } catch let e { caught = e.code }
+    check(caught, 7, "await rethrows the task's error")
+    let (ok2, e2) = pcall({ () async in await bad })
+    check(ok2 == false && e2.code == 7, true, "the error is kept for later awaits")
+
+    // Several tasks waiting for one.
+    let slow = Task { () async in
+        await Task.sleep(1)
+        return 1, 2
+    }
+    var sum = 0
+    let w1 = Task { () async in let (p, q) = await slow; sum += p + q }
+    let w2 = Task { () async in let (p, _) = await slow; sum += p * 10 }
+    await (w1, w2)
+    check(sum, 13, "every waiter wakes with the results")
+
+    // Cancellation of a sleeping, a waiting and a queued task.
+    let sleeper = Task { () async in await Task.sleep(100); note("never") }
+    let waiter = Task { () async in await sleeper; note("never") }
+    await Task.sleep(0)
+    sleeper.cancel()
+    waiter.cancel()
+    let queued = Task { note("never") }
+    queued.cancel()
+    var kinds = ""
+    for t in [sleeper, waiter, queued] {
+        do { try await t } catch let e as CancellationError { kinds ..= String(e) .. "," }
+    }
+    check(kinds, "CancellationError,CancellationError,CancellationError,", "cancelled tasks raise CancellationError")
+    check(log.firstRange(of: "never"), nil, "cancelled tasks do not run again")
+
+    // A running task sees its cancellation and is closed when it suspends.
+    var steps = 0
+    let busy = Task { () async in
+        while true {
+            steps += 1
+            if Task.isCancelled() { note("noticed") }
+            await Task.yield()
+        }
+    }
+    await Task.sleep(0)
+    await Task.sleep(0)
+    busy.cancel()
+    let (ok3, e3) = pcall({ () async in await busy })
+    check(ok3 == false && (e3 is CancellationError), true, "a cancelled running task")
+    check(steps >= 1, true, "it ran before")
+
+    // A task cannot wait for itself.
+    var me: Any = nil
+    me = Task { () async in
+        let (ok, e) = pcall({ () async in await me })
+        return ok == false && e.firstRange(of: "itself") != nil
+    }
+    check(await me, true, "awaiting itself is an error")
+
+    // A host-style suspension: a bare Coroutine.yield parks the task until
+    // something resumes it, here a cancel.
+    let parked = Task { Coroutine.yield(); note("never") }
+    await Task.sleep(0)
+    parked.cancel()
+    do { try await parked } catch let e as CancellationError { note("parked") }
+    // Many tasks alive across collector cycles: each record keeps its
+    // coroutine, however late in a cycle it was made.
+    var pool = []
+    for i in 1...300 {
+        pool.append(Task.spawn({ (k) in
+            Task.yield()
+            Task.yield()
+            return k
+        }, i))
+    }
+    var poolsum = 0
+    for t in pool { poolsum += await t }
+    check(poolsum, 45150, "300 tasks, each with its own result")
+    note("done")
+    check(log.substring(from: -12), "parked done ", "the whole task ran")
+}
+
+// Standard Concurrency works without any battery or runtime compiler.
+assert(rawGet(_G, "task") == nil)
+for name in ["defer", "cancel", "CancellationError"] { assert(rawGet(Task, name) == nil) }
+let TaskGroup = Concurrency.TaskGroup
+let Channel = Concurrency.Channel
+func concurrentEqual(_ got: Any, _ want: Any) {
+    if type(of: got) == "table" && type(of: want) == "table" {
+        assert(got.contentsEqual(want))
+    } else { assert(got == want) }
+}
+async func concurrentThrows(_ body: Any, _ matching: Any? = nil) -> Any {
+    let (ok, e) = pcall(body)
+    assert(!ok)
+    if type(of: matching) == "string" { assert(String(e).contains(matching)) }
+    else if matching != nil { assert(getMetatable(e) == matching) }
+    return e
+}
+// TaskGroup
+Task {
+    let g = TaskGroup()
+    for i in 1...3 { g.addTask({ (n) in Task.sleep(0.003 * (4 - n)); return n, n * 10 }, i) }
+    concurrentEqual(#g, 3)
+    // Completion order, every result of each child.
+    let (a, b) = try await g.next()
+    concurrentEqual([a, b], [3, 30])
+    concurrentEqual(try await g.waitForAll(), [2, 1])
+    assert(g.isEmpty())
+    concurrentEqual(select("#", try await g.next()), 0)
+
+    // An error cancels the others: the slow child never finishes.
+    var slowDone = false
+    let h = TaskGroup()
+    h.addTask({ Task.sleep(0.05); slowDone = true })
+    h.addTask({ throw "boom" })
+    await concurrentThrows({ () async in try await h.waitForAll() }, "boom")
+    assert(h.isEmpty())
+    await Task.sleep(0.06)
+    assert(!slowDone)
+
+    let r = try await Concurrency.withTaskGroup { g in
+        g.addTask({ Task.sleep(0.01); return 1 })
+        return "body"
+    }
+    concurrentEqual(r, "body")
+    await concurrentThrows({ () async in try await Concurrency.withTaskGroup { g in throw "body failed" } }, "body failed")
+}
+
+// Channel
+Task {
+    // Unbuffered: each send waits for its receiver; order is kept.
+    let ch = Channel()
+    var sent = 0
+    Task {
+        for i in 1...3 {
+            try await ch.send(i)
+            sent = i
+        }
+        ch.close()
+    }
+    var got = []
+    while let x = await ch.receive() {
+        assert(sent <= x, "an unbuffered sender never runs ahead of its receiver")
+        got[#got + 1] = x
+    }
+    concurrentEqual(got, [1, 2, 3])
+    assert(ch.isClosed())
+    await concurrentThrows({ () async in try await ch.send(4) }, Concurrency.ChannelError)
+
+    // Buffered: sends do not wait until it is full.
+    let b = Channel(2)
+    assert(try b.trySend("a") && b.trySend("b") && !b.trySend("c"))
+    concurrentEqual(#b, 2)
+    concurrentEqual(b.count(), 2)
+    concurrentEqual(b.capacity(), 2)
+    concurrentEqual(b.tryReceive(), "a")
+    concurrentEqual(b.tryReceive(), "b")
+    concurrentEqual(b.tryReceive(), nil)
+
+    // Unbounded channel.
+    let u = Channel.unbounded()
+    assert(try u.trySend("u1") && u.trySend("u2"))
+    concurrentEqual(u.tryReceive(), "u1")
+
+    // Closing wakes waiting receivers with nil and fails waiting senders.
+    let c = Channel()
+    let receiver = Task { await c.receive() }
+    let sender = Task { try await c.send(1); try await c.send(2) }
+    concurrentEqual((await receiver), 1)
+    c.close()
+    await concurrentThrows({ () async in return await sender }, Concurrency.ChannelError)
+    let dynC: Any = c
+    await concurrentThrows({ () async in try await dynC.send(nil) }, Concurrency.ChannelError)
+
+    // A cancelled receiver is skipped: the value goes to the next one.
+    let d = Channel()
+    let first = Task { await d.receive() }
+    let second = Task { await d.receive() }
+    await Task.yield()
+    first.cancel()
+    try await d.send("x")
+    concurrentEqual((await second), "x")
+}
+
+// Timer and AsyncStream
+Task {
+    var n = 0
+    let t = Concurrency.Timer.every(0.002, { tm in
+        n += 1
+        if n == 3 { tm.invalidate() }
+    })
+    assert(t.isValid())
+    await Task.sleep(0.03)
+    concurrentEqual(n, 3)
+    assert(!t.isValid())
+    var once = 0
+    let u = Concurrency.Timer.after(0.001, { once += 1 })
+    await Task.sleep(0.01)
+    concurrentEqual(once, 1)
+    assert(!u.isValid())
+    let v = Concurrency.Timer.after(0.001, { once += 1 })
+    v.invalidate()
+    await Task.sleep(0.01)
+    concurrentEqual(once, 1)
+
+    var cont: Any? = nil
+    let s = Concurrency.AsyncStream { c in
+        c.yield(1)
+        cont = c
+    }
+    Task {
+        await Task.sleep(0.002)
+        cont.yield(2)
+        cont.finish()
+        cont.yield(3)
+    }
+    var xs = []
+    while let x = await s.next() { xs[#xs + 1] = x }
+    concurrentEqual(xs, [1, 2])
+}
+
+// cancellation
+Task {
+    let e = await concurrentThrows({ try Concurrency.withTimeout(0.005, { Task.sleep(1) }) }, Concurrency.TimeoutError)
+    concurrentEqual(String(e), "timed out after 0.005 seconds")
+    concurrentEqual(try await Concurrency.withTimeout(1, { () in 7 }), 7)
+    await concurrentThrows({ try Concurrency.withTimeout(1, { throw "inner" }) }, "inner")
+    let t = Task {
+        await Task.sleep(0.01)
+        try Concurrency.checkCancellation()
+    }
+    try Concurrency.checkCancellation()
+    t.cancel()
+    await concurrentThrows({ () async in return await t }, CancellationError)
+}
+
+// Generated references use the global Task despite lexical shadowing.
+async func throughShadow(_ Task: Any) -> (Double, Double) {
+    var evaluations = 0
+    func once(_ value: Double) -> (Double, Double) {
+        evaluations += 1
+        return value, evaluations
+    }
+    async let child = once(4)
+    return await child
+}
+Task {
+    let (value, count) = await throughShadow("shadow")
+    check(value, 4, "shadowed generated Task references")
+    check(count, 1, "async let evaluation count and multiple results")
+}
+let makeTask = Task
+let firstClass = makeTask({ value in value }, 9)
+Task { check(await firstClass, 9, "a first-class callable Task") }

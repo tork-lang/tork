@@ -1,0 +1,14 @@
+/// Areas of shapes.
+///
+/// Lengths are in metres.
+
+import "./util/twice" as Twice
+
+/// The area of a square.
+public func square(_ side: Double) -> Double {
+    return side * side
+}
+
+public func doubled(_ x: Double) -> Double {
+    return Twice.of(x)
+}

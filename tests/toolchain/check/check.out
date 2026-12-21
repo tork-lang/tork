@@ -1,0 +1,400 @@
+error[E1002]: argument 1 is '"5"', where 'Double' is expected
+  --> tests/toolchain/check/calls.tork:10:7
+   |
+10 | clamp("5", min: 0, max: 10)            // error: argument type
+   |       ^^^
+
+error[E1021]: 'clamp' takes 3 arguments, but 2 are given
+  --> tests/toolchain/check/calls.tork:11:1
+   |
+11 | clamp(5, min: 0)                       // error: too few
+   | ^^^^^
+
+error[E1022]: 'clamp' takes 3 arguments, but 4 are given
+  --> tests/toolchain/check/calls.tork:12:1
+   |
+12 | clamp(5, min: 0, max: 10, 3)           // error: too many
+   | ^^^^^
+
+error[E1025]: argument 2 has the label 'min:', not 'lo:'
+  --> tests/toolchain/check/calls.tork:13:14
+   |
+13 | clamp(5, lo: 0, max: 10)               // error: wrong label
+   |              ^
+
+error[E1002]: 'Double' is not 'String'
+  --> tests/toolchain/check/calls.tork:16:17
+   |
+16 | let a: String = area(w: 2, h: 3)       // error: result type
+   |                 ^^^^
+
+error[E1171]: 'min:' comes after 'max:' in the parameters
+  --> tests/toolchain/check/calls.tork:21:23
+   |
+21 | clamp(1, max: 2, min: 0)               // error: labels out of order
+   |                       ^
+
+error[E1172]: the call leaves out 'min:', which has no default value
+  --> tests/toolchain/check/calls.tork:22:1
+   |
+22 | clamp(5, max: 10)                      // error: leaves out min:
+   | ^^^^^
+
+error[E1002]: argument 2 is '"w"', where 'Double?' is expected
+  --> tests/toolchain/check/calls.tork:23:18
+   |
+23 | text("a", width: "w")                  // error: argument type, at its label
+   |                  ^^^
+
+error[E1002]: '(String, Double, Double) -> String' is not '(String, b: Double? = nil, c: Double? = nil) -> String'
+  --> tests/toolchain/check/calls.tork:28:69
+   |
+28 | let skips: (String, b: Double? = nil, c: Double? = nil) -> String = plainText   // error: cannot leave out
+   |                                                                     ^^^^^^^^^
+
+error[E1027]: no form of '(@bounded @effect(Random) () -> Double) & (@bounded @effect(Random) (Double) -> Double) & (@bounded @effect(Random) (Double, Double) -> Double)' takes these arguments
+  --> tests/toolchain/check/calls.tork:34:1
+   |
+34 | Math.random("x")                       // error: no form fits
+   | ^^^^
+
+error[E1002]: 'Double' is not 'String'
+  --> tests/toolchain/check/calls.tork:41:19
+   |
+41 | let bad: String = apply(2, { x in x + 1 })   // error: U is Double
+   |                   ^^^^^
+
+error[E1002]: 'String' is not 'Double'
+  --> tests/toolchain/check/calls.tork:46:18
+   |
+46 | let up: Double = "x".uppercased()       // error: String
+   |                  ^^^
+
+error[E1009]: '"x"' has no member 'lenght'
+  --> tests/toolchain/check/calls.tork:47:5
+   |
+47 | "x".lenght()                           // error: no member
+   |     ^^^^^^
+
+error[E1002]: argument 2 is '"2"', where 'Double' is expected
+  --> tests/toolchain/check/calls.tork:57:8
+   |
+57 | sum(1, "2")                            // error: variadic element
+   |        ^^^
+
+error[E1166]: the label 'exactly:' is dropped here: call Int.exactly(...)
+  --> tests/toolchain/check/calls.tork:61:12
+   |
+61 | let lost = toInt(exactly: 3.5)         // error: the label is dropped
+   |            ^^^^^
+
+error[E1005]: 'load' is async: call it with await
+  --> tests/toolchain/check/calls.tork:66:13
+   |
+66 |     let y = load("b")                  // error: missing await
+   |             ^^^^
+
+error[E1168]: 'names' is a let table: it cannot be changed; declare it with var
+  --> tests/toolchain/check/constants.tork:5:5
+  |
+2 | let names = ["a", "b"]
+  |     ----- declared here
+3 | names[3] = "c"   // the module's top level may still fill it
+4 | func rename() {
+5 |     names[1] = "x"   // error: from a function
+  |     ^^^^^
+
+error[E1168]: 'local' is a let table: it cannot be changed; declare it with var
+  --> tests/toolchain/check/constants.tork:7:5
+  |
+6 |     let local = [1, 2]
+  |         ----- declared here
+7 |     local.append(3)   // error: a method that changes it
+  |     ^^^^^
+
+error[E1168]: 'config' is a let table: it cannot be changed; declare it with var
+  --> tests/toolchain/check/constants.tork:9:5
+  |
+8 |     let config = [size: 10, tags: ["t"]]
+  |         ------ declared here
+9 |     config.size += 1   // error: a compound assignment
+  |     ^^^^^^
+
+error[E1168]: 'config' is a let table: it cannot be changed; declare it with var
+  --> tests/toolchain/check/constants.tork:10:5
+   |
+ 8 |     let config = [size: 10, tags: ["t"]]
+   |         ------ declared here
+ 9 |     config.size += 1   // error: a compound assignment
+10 |     config.tags.append("u")   // error: a literal inside it
+   |     ^^^^^^
+
+error[E1009]: 'Vec2' has no member 'lenght'
+  --> tests/toolchain/check/declared.tork:12:3
+   |
+12 | v.lenght()                             // error: no member
+   |   ^^^^^^
+
+error[E1002]: '"a"' is not 'Double'
+  --> tests/toolchain/check/declared.tork:13:7
+   |
+13 | v.x = "a"                              // error: Double
+   |       ^^^
+
+error[E1032]: 'tag' is a let property of 'Vec2'
+  --> tests/toolchain/check/declared.tork:14:1
+   |
+14 | v.tag = "w"                            // error: let property
+   | ^
+
+error[E1002]: '"1"' is not 'Double'
+  --> tests/toolchain/check/declared.tork:17:9
+   |
+17 | Vec2(x: "1")                           // error: memberwise type
+   |         ^^^
+
+error[E1037]: 'Blob' does not implement 'area' of protocol 'Shape'
+  --> tests/toolchain/check/declared.tork:26:7
+   |
+26 | class Blob: Shape {                    // error: no area
+   |       ^^^^
+
+error[E1002]: 'Vec2' is not 'Shape'
+  --> tests/toolchain/check/declared.tork:31:7
+   |
+31 | total(Vec2())                          // error: not a Shape
+   |       ^^^^
+
+error[E1002]: 'Animal' is not 'Dog'
+  --> tests/toolchain/check/declared.tork:43:15
+   |
+43 | let dd: Dog = Animal(name: "x")        // error: an Animal is not a Dog
+   |               ^^^^^^
+
+error[E1002]: argument 1 is 'Double', where 'String' is expected
+  --> tests/toolchain/check/declared.tork:44:11
+   |
+44 | Dog(name: 3)                           // error: init's type
+   |           ^
+
+error[E1021]: 'rect' takes 2 arguments, but 1 is given
+  --> tests/toolchain/check/declared.tork:53:1
+   |
+53 | Shape2.rect(w: 1)                      // error: too few
+   | ^^^^^^
+
+error[E1044]: unknown type 'Strng'
+  --> tests/toolchain/check/declared.tork:59:8
+   |
+59 | let x: Strng = "a"                     // error: unknown type
+   |        ^^^^^
+
+error[E1031]: 'Double' cannot be cast to 'String'
+  --> tests/toolchain/check/declared.tork:60:9
+   |
+60 | let y = 1 as String                    // error: cast
+   |         ^
+
+error[E1004]: 'a' is read before it is assigned on every path; give it a value first
+  --> tests/toolchain/check/definite.tork:19:12
+   |
+19 |     return a                                   // error: the loop may not run
+   |            ^
+
+error[E1004]: 'a' is read before it is assigned on every path; give it a value first
+  --> tests/toolchain/check/definite.tork:24:12
+   |
+24 |     return a                                   // error: the catch path
+   |            ^
+
+error[E1004]: 'a' is captured before it is assigned on every path; assign it before the closure
+  --> tests/toolchain/check/definite.tork:28:15
+   |
+28 |     let f = { a }                              // error: captured before assigned
+   |               ^
+
+error[E1002]: 'State' is not 'Double'
+  --> tests/toolchain/check/fields.tork:9:21
+  |
+9 | let count: Double = p.state   // error: the property is a State
+  |                     ^
+
+error[E1010]: 'x' is a let field of '{ let x: Double }'
+  --> tests/toolchain/check/fields.tork:14:1
+   |
+14 | fixed["x"] = 2                // error: a let field
+   | ^^^^^
+
+error[E1002]: argument 2 is '"2"', where 'Double' is expected
+  --> tests/toolchain/check/modules.tork:5:32
+  |
+5 | Shapes.scaled(Shapes.unit, by: "2")    // error: Double
+  |                                ^^^
+
+error[E1011]: 'shapes' has no field 'missing'
+  --> tests/toolchain/check/modules.tork:6:8
+  |
+6 | Shapes.missing()                       // error: no export
+  |        ^^^^^^^
+
+error[E1043]: module 'Shapes' has no type 'Nope'
+  --> tests/toolchain/check/modules.tork:8:8
+  |
+8 | let t: Shapes.Nope = 1                 // error: no such type
+  |        ^^^^^^
+
+error[E1002]: 'Vector' is not 'Double'
+  --> tests/toolchain/check/modules.tork:13:17
+   |
+13 | let m: Double = Vector.normalized(v)         // error: a Vector
+   |                 ^^^^^^
+
+error[E1029]: 'cross' is a static func of 'Mark': this call passes the type first; call it through the type's name, or as (Mark.cross)(...)
+  --> tests/toolchain/check/modules.tork:29:30
+   |
+29 | let wrongMark: Shapes.Mark = Shapes.Mark.cross(size: 2)   // error: the type would come first
+   |                              ^^^^^^
+
+error[E1002]: 'Circle' is not 'String'
+  --> tests/toolchain/check/modules.tork:37:25
+   |
+37 | let wrongView: String = view!.scaled(c, by: 2)        // error: a Circle
+   |                         ^^^^
+
+error[E1001]: 'Double?' may be nil: unwrap it before '+'
+  --> tests/toolchain/check/optionals.tork:8:11
+  |
+8 | let j = i + 1                          // error: may be nil
+  |           ^
+
+error[E1001]: 'Double?' may be nil: unwrap it before '#'
+  --> tests/toolchain/check/optionals.tork:9:7
+  |
+9 | print(#i)                              // error: may be nil
+  |       ^
+
+error[E1014]: '+' cannot be applied to 'Unknown' and 'Double'
+  --> tests/toolchain/check/optionals.tork:33:14
+   |
+33 |     return v + 2                       // error: must be narrowed
+   |              ^
+
+error[E1001]: 'Node?' may be nil: unwrap it before '.value' (with ?., if let or !)
+  --> tests/toolchain/check/optionals.tork:40:17
+   |
+40 | print(head.next.value)                 // error: may be nil
+   |                 ^^^^^
+
+error[E1001]: 'Nil' may be nil here, where 'String' is expected
+  --> tests/toolchain/check/optionals.tork:52:19
+   |
+52 | let str: String = nil                  // error: nil is not String
+   |                   ^^^
+
+error[E1014]: '+' cannot be applied to 'Int' and 'Double': convert with Double(x) or Int(x)
+  --> tests/toolchain/check/optionals.tork:54:16
+   |
+54 | print(ints, 2i + 1)                            // error: an Int does not mix with a Double
+   |                ^
+
+error[E1167]: 'dkind' is private to 'TaskGroup'
+  --> tests/toolchain/check/private.tork:4:13
+  |
+4 | print(group.dkind, group.isEmpty())       // error: private to TaskGroup
+  |             ^^^^^
+
+error[E1001]: 'Nil' may be nil here, where 'Int' is expected
+  --> tests/toolchain/check/related.tork:6:58
+  |
+6 | func sameLine(_ b: Link) -> Int { b.socket = nil; return b.socket }   // error: nil
+  |                                   -                      ^
+  |                                   |
+  |                                   changed here
+
+error[E1001]: 'Nil' may be nil here, where 'Int' is expected
+  --> tests/toolchain/check/related.tork:12:12
+   |
+10 |     b.socket = nil
+   |     - changed here
+11 |     print("between")
+12 |     return b.socket                     // error: nil
+   |            ^
+
+error[E1001]: 'Nil' may be nil here, where 'Int' is expected
+  --> tests/toolchain/check/related.tork:21:12
+   |
+17 |     b.socket = nil
+   |     - changed here
+...
+21 |     return b.socket                     // error: nil
+   |            ^
+
+error[E1001]: 'Nil' may be nil here, where 'Int' is expected
+  --> tests/toolchain/check/related.tork:24:68
+   |
+24 | func wide(_ b: Link) -> Int { print("   漢字"); b.socket = nil; return b.socket }   // error: aligned after a tab and wide characters
+   |                                                 -                      ^
+   |                                                 |
+   |                                                 changed here
+
+error[E1019]: the table has no field 'y' of 'Point'
+  --> tests/toolchain/check/tables.tork:5:16
+  |
+5 | let q: Point = [x: 1]                  // error: missing y
+  |                ^
+
+error[E1002]: '"2"' is not 'Double'
+  --> tests/toolchain/check/tables.tork:6:26
+  |
+6 | let r: Point = [x: 1, y: "2"]          // error: y
+  |                          ^^^
+
+error[E1011]: 'Point' has no field 'z'
+  --> tests/toolchain/check/tables.tork:7:9
+  |
+7 | print(p.z)                             // error: sealed
+  |         ^
+
+error[E1002]: '"2"' is not 'Double'
+  --> tests/toolchain/check/tables.tork:12:25
+   |
+12 | let bad: [Double] = [1, "2"]           // error: element
+   |                         ^^^
+
+error[E1001]: 'Double?' may be nil here, where 'Double' is expected
+  --> tests/toolchain/check/tables.tork:14:19
+   |
+14 | let age: Double = ages["ann"]
+   |                   ^^^^
+
+error[E1002]: '"walk"' is not '"idle" | "run"'
+  --> tests/toolchain/check/tables.tork:17:9
+   |
+17 | state = "walk"                         // error: not a member
+   |         ^^^^^^
+
+error[E1002]: argument 1 is 'true', where 'Double | String' is expected
+  --> tests/toolchain/check/tables.tork:23:10
+   |
+23 | describe(true)                         // error: Bool
+   |          ^^^^
+
+error[E1002]: 'Double' is not 'String'
+  --> tests/toolchain/check/tables.tork:26:32
+   |
+26 | let pb: Pair<String> = [first: 1, second: "b"]   // error: first
+   |                                ^
+
+error[E1002]: '"1"' is not 'Double?'
+  --> tests/toolchain/check/tables.tork:33:35
+   |
+33 | let wrong: Optionals<Point> = [x: "1"]  // error: x
+   |                                   ^^^
+
+error[E1049]: type function 'Broken' failed: type func Broken:1: no
+  --> tests/toolchain/check/tables.tork:35:9
+   |
+35 | let br: Broken<Point> = 1              // error: the function fails
+   |         ^^^^^^
+
+exit 1

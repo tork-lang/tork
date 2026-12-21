@@ -1,0 +1,315 @@
+// The IO module (docs/batteries/io.md), over the native table N
+// (native/tork_io.c and native/io_async.c).
+let (M, N) = ...
+
+/// Capability effect tag for filesystem and stream read operations.
+public effect IORead
+/// Capability effect tag for filesystem and stream write operations.
+public effect IOWrite
+
+// ---- Errors (docs/batteries/io.md). ----
+
+/// The error IO raises on failure: an instance with `code` (the C `errno`), `message` and `path`.
+///
+/// `String(e)` gives `message`, and `catch let e as IO.IOError` matches it.
+///
+///     import IO
+///     do {
+///         let _ = try IO.FileManager.default.contentsOfDirectory(atPath: "/no/such")
+///     } catch let e as IO.IOError {
+///         print(e.path)   // /no/such
+///     }
+class IOError {
+    /// The C `errno` value.
+    let code = 0
+    /// The system's description, followed by `: path` when there is one.
+    let message = ""
+    /// The path involved, or nil.
+    let path: String? = nil
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure
+    @bounded
+    func description() -> String { message }
+}
+
+N.seterror { (code, message, path) in
+    IOError(code: code, message: message, path: path)
+}
+
+// ---- FileManager: sync and async methods on one shared instance. ----
+
+/// File system operations; `IO.FileManager.default` is the shared instance.
+///
+///     import IO
+///     print(IO.FileManager.default.fileExists(atPath: "/"))   // true
+class FileManager { }
+for (name, f) in N.filemanager {
+    FileManager[name] = f
+}
+FileManager.default = FileManager()
+
+// ---- FileHandle: native handles, opened synchronously or asynchronously. ----
+
+// ---- FileHandle: native handles (typed & documented in batteries/io/types.tork). ----
+
+let fileHandleNS = [
+    standardInput: N.stdin,
+    standardOutput: N.stdout,
+    standardError: N.stderr,
+    forReading: { (_, path) in N.open(path, "r") },
+    forWriting: { (_, path) in N.open(path, "w") },
+    forUpdating: { (_, path) in N.open(path, "r+") },
+    forAppending: { (_, path) in N.open(path, "a") },
+    openForReading: { (_, path) async in N.openAsync(path, "r") },
+    openForWriting: { (_, path) async in N.openAsync(path, "w") },
+    openForUpdating: { (_, path) async in N.openAsync(path, "r+") },
+    openForAppending: { (_, path) async in N.openAsync(path, "a") },
+]
+
+// ---- High-level async-first helpers ----
+
+/// Asynchronously reads an entire file as a `String`.
+///
+/// - Parameter path: A string or a `Path`.
+/// - Returns: The file's bytes as a string.
+/// - Throws: An `IOError` on failure.
+///
+///     import IO
+///     Task { () async in
+///         let text = try await IO.readText("/etc/hosts")
+///         print(#text > 0)   // true
+///     }
+@effect(IORead)
+async func readText(_ path: Any) throws -> String {
+    return try await FileManager.default.contentsAsync(atPath: path)
+}
+
+/// Asynchronously writes `text` to a file, creating or replacing it.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - text: The string contents to write.
+/// - Throws: An `IOError` on failure.
+@effect(IOWrite)
+async func writeText(_ path: Any, _ text: String) throws {
+    try await FileManager.default.createFileAsync(atPath: path, contents: text)
+}
+
+/// Asynchronously appends `text` to a file, creating it if needed.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - text: The string contents to append.
+/// - Throws: An `IOError` on failure.
+@effect(IOWrite)
+async func appendText(_ path: Any, _ text: String) throws {
+    try await FileManager.default.createFileAsync(path, text, true)
+}
+
+/// Asynchronously reads an entire file into a stdlib `Buffer`.
+///
+/// - Parameter path: A string or a `Path`.
+/// - Returns: A `Buffer` holding the file's bytes.
+/// - Throws: An `IOError` on failure.
+@effect(IORead)
+async func readBytes(_ path: Any) throws -> Buffer {
+    return Buffer(try await FileManager.default.contentsAsync(atPath: path))
+}
+
+/// Asynchronously writes a `Buffer` or `String` to a file, creating or replacing it.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - data: A `Buffer` or `String`.
+/// - Throws: An `IOError` on failure.
+@effect(IOWrite)
+async func writeBytes(_ path: Any, _ data: Any) throws {
+    let payload: String = type(of: data) == "string" ? data : String(data)
+    try await FileManager.default.createFileAsync(atPath: path, contents: payload)
+}
+
+/// Asynchronously reads all lines of a file without trailing `\n`.
+///
+/// - Parameter path: A string or a `Path`.
+/// - Returns: An array of lines.
+/// - Throws: An `IOError` on failure.
+@effect(IORead)
+async func readLines(_ path: Any) throws -> [String] {
+    let h: Any = try await fileHandleNS.openForReading(path)
+    var lines: [String] = []
+    do {
+        while true {
+            let line = try await h.readLineAsync()
+            if line == nil { break }
+            lines.append(line)
+        }
+    } catch let e {
+        h.close()
+        throw e
+    }
+    try await h.closeAsync()
+    return lines
+}
+
+/// Asynchronously streams bytes from `from` (any async/sync reader) to `to` (any async/sync writer).
+///
+/// - Parameters:
+///   - from: Source reader (`FileHandle`, `MemoryStream`, `BufferedReader`, etc.).
+///   - to: Destination writer.
+///   - chunkSize: Transfer buffer size in bytes; 16384 when omitted.
+/// - Returns: Total bytes copied.
+/// - Throws: An error from reading or writing.
+///
+///     import IO
+///     Task { () async in
+///         let src = IO.MemoryStream("streamed")
+///         let dst = IO.MemoryStream()
+///         let n = try await IO.copy(src, to: dst)
+///         print(n, dst.toString())   // 8 streamed
+///     }
+@effect(IORead, IOWrite)
+async func copy(_ from: Any, to: Any, chunkSize: Double = 16384) throws -> Double {
+    let step = chunkSize > 0 ? chunkSize : 16384
+    var total = 0.0
+    while true {
+        var chunk: String? = nil
+        if from.readAsync != nil {
+            chunk = try await from.readAsync(upToCount: step)
+        } else {
+            chunk = try from.read(upToCount: step)
+        }
+        if chunk == nil || #chunk == 0 { break }
+        if to.writeAsync != nil {
+            try await to.writeAsync(chunk)
+        } else {
+            try to.write(chunk)
+        }
+        total += #chunk
+    }
+    return total
+}
+
+/// Asynchronously drains any async/sync reader into a single `String`.
+///
+/// - Parameters:
+///   - reader: Source reader.
+///   - chunkSize: Read chunk size in bytes; 16384 when omitted.
+/// - Returns: All remaining bytes as a string.
+/// - Throws: An error from reading.
+@effect(IORead)
+async func readAll(_ reader: Any, chunkSize: Double = 16384) throws -> String {
+    let step = chunkSize > 0 ? chunkSize : 16384
+    var parts: [String] = []
+    while true {
+        var chunk: String? = nil
+        if reader.readAsync != nil {
+            chunk = try await reader.readAsync(upToCount: step)
+        } else {
+            chunk = try reader.read(upToCount: step)
+        }
+        if chunk == nil || #chunk == 0 { break }
+        parts.append(chunk)
+    }
+    return parts.joined()
+}
+
+/// Opens a file asynchronously, runs `body(handle)`, and always closes the handle.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - mode: `"r"`, `"w"`, `"r+"`, or `"a"`.
+///   - body: Async or sync callback receiving the open `FileHandle`.
+/// - Returns: The return value of `body`.
+/// - Throws: An `IOError` or any error raised by `body`.
+@effect(IORead, IOWrite)
+async func withFile(_ path: Any, mode: String, _ body: Any) throws -> Any {
+    let h = try await N.openAsync(path, mode)
+    do {
+        let result = try await body(h)
+        try await h.closeAsync()
+        return result
+    } catch let e {
+        h.close()
+        throw e
+    }
+}
+
+/// Opens a file asynchronously for reading, runs `body(handle)`, and always closes the handle.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - body: Async or sync callback receiving the open `FileHandle`.
+/// - Returns: The return value of `body`.
+/// - Throws: An `IOError` or any error raised by `body`.
+@effect(IORead)
+async func withFileForReading(_ path: Any, _ body: Any) throws -> Any {
+    let h = try await N.openAsync(path, "r")
+    do {
+        let result = try await body(h)
+        try await h.closeAsync()
+        return result
+    } catch let e {
+        h.close()
+        throw e
+    }
+}
+
+/// Opens a file asynchronously for writing, runs `body(handle)`, and always closes the handle.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - body: Async or sync callback receiving the open `FileHandle`.
+/// - Returns: The return value of `body`.
+/// - Throws: An `IOError` or any error raised by `body`.
+@effect(IOWrite)
+async func withFileForWriting(_ path: Any, _ body: Any) throws -> Any {
+    let h = try await N.openAsync(path, "w")
+    do {
+        let result = try await body(h)
+        try await h.closeAsync()
+        return result
+    } catch let e {
+        h.close()
+        throw e
+    }
+}
+
+/// Opens a file synchronously, runs `body(handle)`, and always closes the handle.
+///
+/// - Parameters:
+///   - path: A string or a `Path`.
+///   - mode: `"r"`, `"w"`, `"r+"`, or `"a"`.
+///   - body: Callback receiving the open `FileHandle`.
+/// - Returns: The return value of `body`.
+/// - Throws: An `IOError` or any error raised by `body`.
+@effect(IORead, IOWrite)
+func withFileSync(_ path: Any, mode: String, _ body: Any) throws -> Any {
+    let h = try N.open(path, mode)
+    do {
+        let result = try body(h)
+        h.close()
+        return result
+    } catch let e {
+        h.close()
+        throw e
+    }
+}
+
+M.IOError = IOError
+M.FileManager = FileManager
+let ioNS = [FileHandle: fileHandleNS]
+for (k, v) in ioNS { M[k] = v }
+M.readText = readText
+M.writeText = writeText
+M.appendText = appendText
+M.readBytes = readBytes
+M.writeBytes = writeBytes
+M.readLines = readLines
+M.copy = copy
+M.readAll = readAll
+M.withFile = withFile
+M.withFileForReading = withFileForReading
+M.withFileForWriting = withFileForWriting
+M.withFileSync = withFileSync

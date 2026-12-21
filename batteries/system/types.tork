@@ -1,0 +1,49 @@
+// System's capability effects and native declarations for the type checker
+// (docs/toolchain/check.md) and reference (docs/batteries/system.md).
+effect ProcessSpawn
+effect EnvRead
+effect EnvWrite
+effect ProcessExit
+
+/// The process's environment variables: `Environment[name]` reads one (nil when unset), and assigning sets it (nil removes it).
+///
+///     import System
+///     System.Environment["TORK_DOC_EXAMPLE"] = "1"
+///     print(System.Environment["TORK_DOC_EXAMPLE"])   // 1
+let Environment: [String: String?]
+
+/// The program's arguments: `CommandLine.arguments[1]` is the program (for `tork run`, the script's path), as Swift's `arguments[0]`.
+///
+///     import System
+///     print(type(of: System.CommandLine.arguments))   // table
+let CommandLine: {
+    /// The command-line arguments passed to the process.
+    arguments: [String],
+}
+
+/// Returns a new table of every environment variable.
+///
+/// - Returns: The table.
+///
+///     import System
+///     print(type(of: System.environment()))   // table
+@bounded
+@effect(EnvRead)
+let environment: () -> [String: String]
+
+/// Returns the current process's POSIX identifier.
+///
+/// - Returns: The process ID.
+///
+///     import System
+///     print(System.processIdentifier() > 0)   // true
+@bounded
+@effect(EnvRead)
+@ensures(result > 0)
+let processIdentifier: () -> Double
+
+/// Flushes the standard streams and ends the process.
+///
+/// - Parameter code: The exit status; 0 when omitted.
+@effect(ProcessExit)
+let exit: (Double?) -> Never

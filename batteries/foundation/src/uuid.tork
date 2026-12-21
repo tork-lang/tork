@@ -1,0 +1,92 @@
+// UUID (docs/batteries/foundation.md): validated text or version 4 generation.
+let (M, N) = ...
+
+public effect Random
+
+let H4 = "%x%x%x%x"
+let shape = "^" .. H4 .. H4 .. "%-" .. H4 .. "%-" .. H4 .. "%-" .. H4 .. "%-" .. H4 .. H4 .. H4 .. "$"
+
+/// The error `UUID.parse` throws for malformed UUID text.
+///
+///     import Foundation
+///     let (ok, e) = pcall({ Foundation.UUID.parse("not-a-uuid") })
+///     print(ok, e is Foundation.UUIDError)   // false true
+class UUIDError {
+    /// The error's text.
+    let message = ""
+
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure @bounded
+    func description() -> String { message }
+}
+
+@pure @bounded
+func parseUUIDString(_ s: String) -> UUID? {
+    if type(of: s) != "string" || !s.firstMatch(of: shape) { return nil }
+    return setMetatable([uuidString: s.uppercased()], UUID)
+}
+
+/// A UUID with normalized uppercase text; `UUID()` generates version 4, `UUID.fromString(s)` returns `UUID?`, and `UUID.parse(s)` throws `UUIDError`.
+///
+///     import Foundation
+///     let u = Foundation.UUID()
+///     print(#u.uuidString)   // 36
+class UUID {
+    /// The text form, upper case, a stored field.
+    let uuidString = ""
+
+    /// Generates a new version 4 UUID using the global random generator.
+    ///
+    ///     import Foundation
+    ///     print(#Foundation.UUID().uuidString)   // 36
+    @effect(Random)
+    init() {
+        uuidString = N.uuid()
+    }
+
+    /// Returns `uuidString`, which `String(u)` gives.
+    ///
+    /// - Returns: The text.
+    @pure @bounded
+    func description() -> String { uuidString }
+
+    /// Whether two UUIDs have the same normalized text.
+    ///
+    ///     import Foundation
+    ///     let s = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"
+    ///     print(Foundation.UUID.fromString(s.lowercased())! == Foundation.UUID.fromString(s)!)   // true
+    @pure @bounded
+    static func == (a: UUID, b: UUID) -> Bool { a.uuidString == b.uuidString }
+}
+
+/// Parses 8-4-4-4-12 hexadecimal UUID text, accepting either case, written `UUID.fromString(s)`.
+///
+/// - Parameter s: The text to parse.
+/// - Returns: A normalized `UUID`, or nil when `s` is invalid.
+///
+///     import Foundation
+///     print(Foundation.UUID.fromString("e621e1f8-c36c-495a-93fc-0c247a3e6e5f")!.uuidString)   // E621E1F8-C36C-495A-93FC-0C247A3E6E5F
+@pure @bounded
+func UUID.fromString(_, _ s: String) -> UUID? {
+    parseUUIDString(s)
+}
+
+/// Parses 8-4-4-4-12 hexadecimal UUID text, throwing `UUIDError` when invalid, written `UUID.parse(s)`.
+///
+/// - Parameter s: The text to parse.
+/// - Returns: A normalized `UUID`.
+/// - Throws: A `UUIDError` when `s` is not a valid UUID string.
+///
+///     import Foundation
+///     print((try Foundation.UUID.parse("e621e1f8-c36c-495a-93fc-0c247a3e6e5f")).uuidString)   // E621E1F8-C36C-495A-93FC-0C247A3E6E5F
+@bounded
+func UUID.parse(_, _ s: String) throws -> UUID {
+    let u = parseUUIDString(s)
+    if u == nil { throw UUIDError(message: "invalid UUID") }
+    return u
+}
+
+M.UUIDError = UUIDError
+M.UUID = UUID

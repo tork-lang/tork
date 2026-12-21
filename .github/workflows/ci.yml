@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with make (WERROR)
+        run: make TORK_WERROR=1 -j$(nproc)
+
+      - name: Build Release with CMake (WERROR)
+        run: |
+          cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF
+          cmake --build build/cmake -j$(nproc)
+          build/cmake/toolchain/tork --version
+
+      - name: Validate installer syntax
+        run: sh -n scripts/install.sh
+
+      - name: Run full test suite
+        run: make test
+
+  macos:
+    name: macOS (arm64 + x64 cross)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with make (WERROR)
+        run: make TORK_WERROR=1 -j$(sysctl -n hw.ncpu)
+
+      - name: Run full test suite
+        run: make test
+
+      - name: Build arm64 and cross-compile x64 with CMake
+        run: |
+          cmake -S . -B build/cmake-arm64 -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF
+          cmake --build build/cmake-arm64 --target tork_std_embed tork_embeddefs tork_cli -j$(sysctl -n hw.ncpu)
+          build/cmake-arm64/toolchain/tork --version
+          cmake -S . -B build/cmake-x64 -DCMAKE_BUILD_TYPE=Release -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF -DTORK_BUILD_EXAMPLES=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DTORK_NATIVE_EMBED="$PWD/build/cmake-arm64/libtork/tork_std_embed" \
+            -DTORK_NATIVE_EMBEDDEFS="$PWD/build/cmake-arm64/toolchain/tork_embeddefs"
+          cmake --build build/cmake-x64 --target tork_cli -j$(sysctl -n hw.ncpu)
+          file build/cmake-x64/toolchain/tork
+          file build/cmake-x64/toolchain/tork | grep -q "x86_64"
+
+  windows:
+    name: Windows (x64 MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build with CMake (MSVC Release, WERROR)
+        run: |
+          cmake -S . -B build/cmake -DTORK_WERROR=ON -DTORK_BUILD_TESTS=OFF
+          cmake --build build/cmake --config Release --parallel
+
+      - name: Run CTest unit and example tests
+        run: ctest --test-dir build/cmake -C Release --output-on-failure
+
+      - name: Run tork CLI, batteries, LSP, and DAP smoke tests
+        run: |
+          $tork = "build/cmake/toolchain/Release/tork.exe"
+          & $tork --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path build/win-smoke | Out-Null
+          @'
+          import Math
+          import IO
+          import System
+          let tmp = IO.FileManager.default.temporaryDirectory()
+          let p = tmp .. "/tork_ci_smoke.txt"
+          let ok = IO.FileManager.default.createFile(atPath: p, contents: "hello-win32")
+          assert(ok)
+          assert(IO.FileManager.default.contents(atPath: p) == "hello-win32")
+          try IO.FileManager.default.removeItem(atPath: p)
+          print("smoke-ok", Math.floor(3.9), System.processIdentifier() > 0)
+          '@ | Set-Content -Path build/win-smoke/smoke.tork -Encoding UTF8
+
+          & $tork run build/win-smoke/smoke.tork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $tork build build/win-smoke/smoke.tork -o build/win-smoke/smoke.tkb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tork run --bytecode build/win-smoke/smoke.tkb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $tork check build/win-smoke/smoke.tork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($suite in @(
+            "batteries/foundation/tests",
+            "batteries/logging/tests",
+            "batteries/inspect/tests",
+            "batteries/io/tests",
+            "batteries/testing/tests"
+          )) {
+            Write-Host "Running $suite..."
+            & $tork test --check-contracts $suite
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          python -c @"
+          import json, subprocess, sys
+
+          def frame(obj):
+              b = json.dumps(obj).encode('utf-8')
+              return f'Content-Length: {len(b)}\r\n\r\n'.encode('ascii') + b
+
+          def rpc_check(cmd, msgs):
+              p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              out, err = p.communicate(b''.join(frame(m) for m in msgs), timeout=15)
+              assert p.returncode == 0, (cmd, p.returncode, err)
+              assert b'Content-Length:' in out, (cmd, out)
+
+          rpc_check([r'$tork', 'lsp'], [
+              {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'capabilities': {}}},
+              {'jsonrpc': '2.0', 'id': 2, 'method': 'shutdown', 'params': None},
+              {'jsonrpc': '2.0', 'method': 'exit', 'params': None},
+          ])
+          rpc_check([r'$tork', 'debug', '--dap'], [
+              {'seq': 1, 'type': 'request', 'command': 'initialize', 'arguments': {'adapterID': 'tork'}},
+              {'seq': 2, 'type': 'request', 'command': 'disconnect', 'arguments': {}},
+          ])
+          print('LSP & DAP Windows smoke OK')
+          "@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

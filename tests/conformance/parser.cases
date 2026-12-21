@@ -1,0 +1,172 @@
+Parser cases (docs/internals/compiler.md): invalid programs with their first diagnostic
+(line:col: message), and valid ones that must parse and resolve.
+
+=== a call on the next line is a new statement
+let v = f
+(x)
+--- error
+2:1: expression is not a statement
+
+=== an unclosed parenthesis names its opening line
+f(1,
+  2
+--- error
+2:4: expected ')' to close '(' at line 1, found the end of the file
+
+=== missing expression
+let x =
+--- error
+1:8: expected an expression, found the end of the file
+
+=== comparisons do not chain
+let ok = a < b < c
+--- error
+1:16: comparison operators cannot be chained; use parentheses
+
+=== two statements on one line
+x = 1 y = 2
+--- error
+1:7: expected a newline or ';' after the statement, found 'y'
+
+=== minus at the start of a line starts a new statement
+let a = b
+-c
+--- error
+2:1: expression is not a statement
+
+=== other binary operators continue the expression
+let a = b
+    + c
+    .d
+--- ok
+ok
+
+=== compound assignment takes one target
+a, b += 1
+--- error
+1:6: compound assignment takes one target and one value
+
+=== assignment to a call
+f() = 1
+--- error
+1:1: cannot assign to this expression
+
+=== assignment through an optional chain (docs/language/control-flow.md)
+a?.b = 1
+a?.b.c[0] += 2
+--- ok
+ok
+
+=== mixed array and table entries
+let t = [x: 1, 2]
+--- error
+1:16: expected 'key: value' in a table literal
+
+=== table keys
+let t = [a.b: 1]
+--- error
+1:10: a table key must be a name, a literal or a parenthesized expression
+
+=== no trailing closure in a condition (docs/language/functions.md)
+if xs.contains { $0 > 1 } { }
+--- error
+1:18: expression is not a statement
+
+=== default comes last
+switch x {
+default: f()
+case 1: g()
+}
+--- error
+3:1: default must be the last case
+
+=== a case needs a statement
+switch x {
+case 1:
+case 2: f()
+}
+--- error
+2:1: a case must contain at least one statement
+
+=== variadic parameter comes last
+func f(_ xs: Double..., b: Double) { }
+--- error
+1:25: a variadic parameter must be the last one
+
+=== a call without labels means what binding by label means (docs/language/functions.md#argument-labels)
+func f(_ a: Double, size: Double = 1, _ b: Double) { }
+--- error
+1:41: parameter 'b' has no label but follows 'size:', which has a default value
+
+=== cases only in enums
+class S { case a }
+--- error
+1:11: only an enum can declare cases
+
+=== static outside a type
+static func f() { }
+--- error
+1:1: 'static' is allowed only in a type body
+
+=== operator functions are static
+class V { func + (a: V, b: V) -> V { a } }
+--- error
+1:11: an operator function must be static
+
+=== raw values are literals
+enum E { case a = f() }
+--- error
+1:19: a raw value must be a literal
+
+=== import by path needs a name
+import "shared/config"
+--- error
+1:23: expected 'as', found the end of the file
+
+=== unexpected closing brace
+f()
+}
+--- error
+2:1: unexpected '}'
+
+=== try? needs no space
+let a = try? f()
+let b = try ? f()
+--- error
+2:13: expected an expression, found '?'
+
+=== statements and declarations in every form
+import "@game/input" as Input
+public let gravity = -9.8
+let (a, b) = (1, 2)
+var c = 1, d: Double = 2
+func f(_ x: Double, _ k: Double = 2, ...) -> Double { x * k }
+let g = { (a: Double, b: Double) -> Double in a + b }
+let h = [x: 1, (c): 2, "s": 3, 4: [1, 2, [:]]]
+items.map { $0.id }.filter { $0 != nil }
+if (xs.contains { $0 > 1 }) { }
+if let u = find(1), let v = find(2) { use(u, v) } else if c > 1 { } else { }
+guard let w = find(3) else { return }
+while let it = next() { continue }
+repeat { c += 1 } while c < 10
+for i in 0..<10 { }
+for (k, v) in t { }
+for (i, x) in xs.enumerated() { }
+for _ in stride(from: 10, through: 0, by: -2) { }
+switch c {
+case 1, 2: break
+case 3...9 where c > 4: f(c)
+case let n where n > 100: f(n)
+case .circle(let r), .ring(let r): f(r)
+case is String: break
+default: break
+}
+do { try f(1) } catch let e as Input.Error { throw e } catch { print(error) }
+let s = "a\(c)b" .. """
+    multi
+    """
+let t2 = c ? "yes" : d ?? "no"
+let u2 = -c ^ 2 + #xs * (a ~/ b) % 3
+typealias P = { x: Double, y: Double? } | [String: (Double) -> Void]
+--- ok
+ok

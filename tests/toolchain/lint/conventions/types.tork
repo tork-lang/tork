@@ -1,0 +1,8 @@
+/// Reads a file.
+///
+/// - Parameters:
+///   - path: The file.
+///   - mode: Not in the type.
+/// - Returns: The text.
+let read_text: (String) -> String
+let undocumented: Double

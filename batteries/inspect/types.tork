@@ -1,0 +1,29 @@
+// Inspect's typed interface for the type checker (docs/toolchain/check.md)
+// and reference (docs/batteries/inspect.md).
+
+/// Returns readable representations, joined by `, `; some are display-only summaries.
+///
+/// Tables nest to depth 4; dense 1...n arrays display as lists, while sparse or mixed tables display every key/value pair. Throwing `__tostring` metamethods fall back safely. Strings are quoted; numbers read back as written (`42i`, `0/0`, `Math.infinity`).
+///
+/// - Parameters:
+///   - value: The first value.
+///   - values: The values after it.
+/// - Returns: The text.
+///
+///     import Inspect
+///     print(Inspect.describe([b: 2, a: [1, "x"]]))   // [a: [1, "x"], b: 2]
+@nothrow
+@bounded
+let describe: (Any, Any...) -> String
+
+/// Prints readable representations through the global `print`, and returns the first, as Swift's `dump`.
+///
+/// - Parameter value: The value to print, then more values.
+/// - Returns: `value`.
+///
+///     import Inspect
+///     let x = Inspect.dump([1, 2])   // [1, 2]
+///     print(#x)   // 2
+@discardableResult
+@effect(Console)
+let dump: <T>(T, Any...) -> T

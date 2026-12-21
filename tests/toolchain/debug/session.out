@@ -1,0 +1,38 @@
+program.tork:2: import "./helper" as Helper
+breakpoint at program.tork:5
+breakpoint at program.tork:14
+breakpoint at helper.tork:3, when the file loads
+breakpoint program.tork:5: let sum = a + b
+a = 0
+b = 1
+#0 add at program.tork:5
+#1 sumto at program.tork:12
+#2 main chunk at program.tork:17
+0, 1
+program.tork:6: return sum
+program.tork:12: s = add(s, i)
+breakpoint program.tork:5: let sum = a + b
+deleted program.tork:5
+breakpoint program.tork:14: return s
+n = 3
+s = 6
+breakpoint at program.tork:20
+breakpoint program.tork:20: counter()
+program.tork:19: let counter = { total += scale }
+scale = 10
+total = 6
+program.tork:20: counter()
+6, 10
+total	16
+breakpoint helper.tork:3: return r
+program.tork:22: print(Helper.twice(total))
+32
+program.tork:23: let point = [x: 1, y: [2, 3]]
+error: program.tork:24: boom
+program.tork:24: error("boom")
+[2, 3], 2
+    22  print(Helper.twice(total))
+    23  let point = [x: 1, y: [2, 3]]
+->  24  error("boom")
+program.tork:24: boom
+exited with status 1

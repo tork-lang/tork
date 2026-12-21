@@ -1,0 +1,16 @@
+// The package of the toolchain tests (docs/toolchain/packages.md): a library target
+// of two merged files and a subfolder, an alias, an executable with an
+// import cycle, and a test target.
+let package = Package(
+    name: "shapes",
+    products: [
+        .executable(name: "app", targets: ["app"]),
+        .library(name: "Shapes", targets: ["Shapes"]),
+    ],
+    dependencies: [],
+    targets: [
+        .executable(name: "app", dependencies: ["Shapes"]),
+        .library(name: "Shapes"),
+        .test(name: "ShapesTests", dependencies: ["Shapes"]),
+    ]
+)

@@ -1,0 +1,15 @@
+// A property whose default reads an enum case, used through an instance: the
+// checker fills the class while that default solves call summaries.
+enum State { case idle, dead }
+class Player {
+    var state = State.idle
+}
+let p = Player()
+print(p.state)
+let count: Double = p.state   // error: the property is a State
+print(count)
+
+// A string key names a declared field as .name does.
+let fixed: { let x: Double } = [x: 1]
+fixed["x"] = 2                // error: a let field
+print(fixed)

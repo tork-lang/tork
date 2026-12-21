@@ -1,0 +1,169 @@
+// enum and switch (docs/language/control-flow.md, docs/language/types.md): case values,
+// case tables, implicit members, every pattern kind, where, break and
+// continue, and the jump table of dense constant cases.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+enum Direction { case north, south, east, west }
+
+enum Shape {
+    case circle(radius: Double)
+    case rect(w: Double, h: Double)
+    case empty
+    func area() -> Double {
+        switch self {
+        case .circle(let r): return 3 * r * r
+        case .rect(let w, let h): return w * h
+        default: return 0
+        }
+    }
+    static func unit() -> Shape { .rect(w: 1, h: 1) }
+}
+
+enum Key: Double { case escape = 27, space = 32 }
+
+check(Direction.north, "north", "a case is its name")
+check(Key.space, 32, "a raw value")
+let c = Shape.circle(radius: 2)
+check(c[1] .. c[2], "circle2", "a case table: tag at 1, values from 2")
+check(c.area(), 12, "a method on a case table (docs/language/types.md)")
+check(Shape.unit().area(), 1, "a static making a case")
+check(c is Shape, true, "a case table is its enum")
+check(Direction.north is Shape, false, "a plain case is a string")
+func takes(_ s: Shape) -> Shape { s }
+check(takes(.rect(w: 2, h: 3)).area(), 6, "an implicit member with an expected type")
+let loose = .circle(radius: 1)
+check(loose[1] .. String(getMetatable(loose)), "circlenil", "with no known enum, a plain table")
+
+// Patterns.
+func number(_ v: Any) -> String {
+    switch v {
+    case 0: return "zero"
+    case 1...9: return "digit"
+    case 10..<100: return "two digits"
+    case let n where n >= 100: return "big \(n)"
+    default: return "other"
+    }
+}
+check(number(0), "zero", "a constant")
+check(number(9), "digit", "an inclusive range end")
+check(number(10), "two digits", "a range start")
+check(number(99.5), "two digits", "inside an exclusive range")
+check(number(-1), "other", "outside every range")
+check(number(250), "big 250", "let with where")
+check(pcall(number, "x"), false, "a range compares, as <= does")
+
+func classify(_ v: Any) -> String {
+    switch v {
+    case nil: return "nil"
+    case "a", "b", "c": return "abc"
+    case is String: return "string"
+    case .circle(let r) where r > 5: return "big circle"
+    case .circle(2): return "circle of 2"
+    case .circle(_): return "circle"
+    case .rect: return "rect"
+    case is Shape: return "shape"
+    default: return "other"
+    }
+}
+check(classify(nil), "nil", "a nil pattern")
+check(classify("b"), "abc", "a comma list")
+check(classify("zz"), "string", "is with a builtin type")
+check(classify(Shape.circle(radius: 9)), "big circle", "a case binding with where")
+check(classify(Shape.circle(radius: 2)), "circle of 2", "an expression in a case binding")
+check(classify(Shape.circle(radius: 3)), "circle", "a wildcard binding")
+check(classify(Shape.rect(w: 1, h: 2)), "rect", "a case without its values")
+check(classify(Shape.unit()), "rect", "a case made by a static")
+check(classify(true), "other", "default")
+
+// Every pattern of a case binds the same names.
+func size(_ s: Any) -> Double {
+    switch s {
+    case .circle(let x), .rect(let x, _): return x
+    case .empty: return 0
+    }
+    return -1
+}
+check(size(Shape.rect(w: 7, h: 1)) + size(Shape.circle(radius: 2)) + size(Shape.empty), 9, "shared bindings")
+check(size("north"), -1, "no case matches: the switch does nothing")
+
+// Raw-value cases compare with their value.
+func keyName(_ k: Double) -> String {
+    switch k {
+    case .escape: return "esc"
+    case .space: return "space"
+    default: return "?"
+    }
+}
+check(keyName(27) .. keyName(32) .. keyName(1), "escspace?", "raw values in patterns")
+
+// Dense constant cases use a jump table; its misses fall to default.
+func letter(_ s: Any) -> Double {
+    switch s {
+    case "a": return 1
+    case "b": return 2
+    case "c", "cc": return 3
+    case "d": return 4
+    case "e": return 5
+    case "f": return 6
+    case "g": return 7
+    case "h": return 8
+    case "i": return 9
+    case "a": return 100
+    default: return 0
+    }
+}
+check(letter("a"), 1, "the first case of a duplicated key wins")
+check(letter("cc") + letter("i"), 12, "jump table hits")
+check(letter("j") + letter(nil) + letter(3) + letter(c), 0, "jump table misses")
+func digit(_ n: Double) -> String {
+    var r = "?"
+    switch n {
+    case 1: r = "one"
+    case 2: r = "two"
+    case 3: r = "three"
+    case 4: r = "four"
+    case 5: r = "five"
+    case 6: r = "six"
+    case 7: r = "seven"
+    case 8: r = "eight"
+    case 9: r = "nine"
+    }
+    return r
+}
+check(digit(7) .. digit(0) .. digit(1.5), "seven??", "a numeric jump table without default")
+func compass(_ d: Any) -> Double {
+    switch d {
+    case .north: return 1
+    case .south: return 2
+    case .east: return 3
+    case .west: return 4
+    case .circle: return 5
+    case .rect: return 6
+    case .empty: return 7
+    case .escape: return 27
+    case .space: return 32
+    }
+    return 0
+}
+check(compass(Direction.west) + compass(Shape.empty), 11, "enum cases in a jump table")
+check(compass(Shape.circle(radius: 1)) + compass(Key.escape), 32, "case tables and raw values in a jump table")
+
+// break leaves the switch; continue the loop around it.
+var seen = ""
+for i in 1...6 {
+    switch i {
+    case 2: continue
+    case 4:
+        if i == 4 { break }
+        seen ..= "!"
+    case 6: seen ..= "six"
+    default: seen ..= String(i)
+    }
+    seen ..= ","
+}
+check(seen, "1,3,,5,six,", "break and continue in a switch")

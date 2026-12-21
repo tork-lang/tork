@@ -1,0 +1,9 @@
+import "./a" as A    // a cycle: a placeholder that becomes a's table
+
+public func b() -> String {
+    return "b"
+}
+
+public func back() -> String {
+    return A.a()
+}

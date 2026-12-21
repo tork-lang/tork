@@ -1,0 +1,63 @@
+// Buffers (docs/library/README.md#buffer-methods): zeroed fixed-size bytes with
+// 0-based offsets; typed little-endian reads and writes, the value before the
+// offset (also through BUILTIN in loops); strings, copy, fill, bit fields,
+// 64-bit integers, bounds errors.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e.replacingMatches(of: "^.-:%d+: ", with: "")
+}
+
+let b = Buffer(count: 16)
+check(type(of: b) .. typeName(of: b) .. b.count() .. b.readUInt8(at: 15), "bufferbuffer160", "a new buffer is zeroed")
+b.writeInt8(-1, at: 0)
+b.writeUInt8(300, at: 1)
+b.writeInt16(-2, at: 2)
+check(b.readInt8(at: 0) .. "," .. b.readUInt8(at: 0) .. "," .. b.readUInt8(at: 1) .. "," .. b.readUInt16(at: 2), "-1,255,44,65534", "integers wrap to their width")
+b.writeInt32(-100000, at: 6)
+b.writeUInt32(-1.7, at: 10)
+check(b.readUInt32(at: 6) .. "," .. b.readInt32(at: 10), "4294867296,-1", "32-bit values")
+b.writeFloat32(1 / 3, at: 0)
+b.writeFloat64(1 / 3, at: 8)
+check(String(b.readFloat32(at: 0)) .. "," .. String(b.readFloat64(at: 8)), "0.3333333432674408,0.3333333333333333", "floats")
+check(fails({ b.readUInt8(at: 16) }), "buffer access out of bounds", "past the end")
+check(fails({ b.readUInt32(at: 13) }), "buffer access out of bounds", "a read across the end")
+check(fails({ b.readUInt8(at: -1) }), "buffer access out of bounds", "a negative offset")
+let readUInt8 = (b as Any).readUInt8
+check(fails(readUInt8, "x", 0), "invalid argument #1 to 'readUInt8' (buffer expected, got string)", "not a buffer")
+check(fails({ ("x" as Any).readUInt8(at: 0) }), "attempt to call a nil value", "a string has no buffer methods")
+let s = Buffer("hello world")
+check(String(s) .. "|" .. s.readString(at: 6, count: 5), "hello world|world", "strings in and out")
+s.writeString("HELLO", at: 0, count: 3)
+check(String(s), "HELlo world", "a counted string write")
+check(fails({ s.writeString("ab", at: 0, count: 3) }), "string length overflow", "a count past the string")
+let c = Buffer(count: 8)
+c.copy(from: s, at: 2, sourceOffset: 0, count: 4)
+check(c.readString(at: 2, count: 4), "HELl", "copy between buffers")
+check(fails({ c.copy(from: s, at: 6, sourceOffset: 0, count: 4) }), "buffer access out of bounds", "copy past the end")
+c.fill(0x41, at: 0)
+c.fill(0x142, at: 2, count: 3)
+check(String(c), "AABBBAAA", "fill uses the low byte")
+let bits = Buffer(count: 4)
+bits.writeBits(31, at: 3, count: 5)
+bits.writeBits(0xABC, at: 10, count: 12)
+check(bits.readBits(at: 3, count: 5) .. "," .. bits.readBits(at: 10, count: 12) .. "," .. bits.readBits(at: 0, count: 32), "31,2748,2814200", "bit fields")
+check(fails({ bits.readBits(at: 0, count: 33) }), "bit count is out of range of [0; 32]", "too many bits")
+check(fails({ bits.readBits(at: 1e300, count: 8) }) .. "|" .. fails({ bits.writeBits(0, at: -1e300, count: 8) }), "buffer access out of bounds|buffer access out of bounds", "bit offsets past int64")
+c.writeInt64(-5i, at: 0)
+check(String(c.readInt64(at: 0)) .. typeName(of: c.readInt64(at: 0)), "-5integer", "64-bit integers")
+let keys = [:]
+keys[(b)] = 1
+check(keys[(b)] == 1 && b != Buffer(count: 16), true, "buffers are compared by identity")
+let big = Buffer(count: 1000)
+for i in 0...999 { big.writeUInt8(i, at: i) }
+var sum = 0
+for i in stride(from: 0, through: 996, by: 4) { sum = sum + big.readUInt32(at: i) + big.readInt16(at: i) }
+check(sum, 531447778472, "builtin reads and writes in loops")

@@ -1,0 +1,4 @@
+{
+    "globals": ["Host"],
+    "lint": { "UnusedFunction": "off", "TableLiteral": "error" }
+}

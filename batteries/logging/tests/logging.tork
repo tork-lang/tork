@@ -1,0 +1,82 @@
+// The Logging battery (docs/batteries/logging.md): levels, metadata, lazy messages,
+// handlers and the default line format.
+import Logging
+
+let Logger = Logging.Logger
+
+// A logger whose records are kept in a table.
+func capture(_ label: String) -> (Any, Any) {
+    var records = []
+    Logging.LoggingSystem.bootstrap({ (l) in { (r) in records[#records + 1] = r } })
+    let log = Logger(label)
+    Logging.LoggingSystem.bootstrap(Logging.StreamLogHandler)
+    return log, records
+}
+
+test("levels") {
+    let (log, records) = capture("app")
+    expectEqual(log.logLevel, Logging.LogLevel.info)
+    expectEqual(Logging.LogLevel.parse("WARNING"), Logging.LogLevel.warning)
+    expectNil(Logging.LogLevel.parse("nope"))
+    expect(Logging.LogLevel.rank(.trace) < Logging.LogLevel.rank(.critical))
+    log.trace("t")
+    log.debug("d")
+    log.info("i")
+    log.critical("c")
+    expectEqual(#records, 2)
+    expectEqual(records[1].level, "info")
+    expectEqual(records[2].message, "c")
+    log.logLevel = .trace
+    expectEqual(log.logLevel, "trace")
+    log.trace("now")
+    expectEqual(records[3].message, "now")
+    log.logLevel = .error
+    log.warning("w")
+    try log.log(.error, "e")
+    try log.log(.notice, "n")
+    expectEqual(#records, 4)
+    expectEqual(records[4].level, "error")
+    expectThrows({ log.logLevel = "loud" }, "unknown log level 'loud'")
+    expectThrows({ try log.log("loud", "x") }, "unknown log level")
+    expectEqual(log.logLevel, "error")
+}
+
+test("records") {
+    let (log, records) = capture("db")
+    log.metadata.request = 7
+    log.info("query", [table: "users", request: 8])
+    let r = records[1]
+    expectEqual(r.label, "db")
+    expectEqual(r.metadata, [request: 8, table: "users"])
+    expectEqual(log.metadata, [request: 7])
+    expectEqual(r.line, 47)
+    expect(r.file.rangeOfFirstMatch(of: "logging.tork") != nil, r.file)
+    expect(type(of: r.time) == "number")
+    // A function message runs only when the level is on.
+    var calls = 0
+    log.debug({ calls += 1; return "no" })
+    log.info({ calls += 1; return 42 })
+    expectEqual(calls, 1)
+    expectEqual(records[2].message, "42")
+}
+
+test("handlers") {
+    var a = 0, b = 0
+    Logging.LoggingSystem.bootstrap({ (l) in Logging.MultiplexLogHandler([{ (r) in a += 1 }, { (r) in b += 1 }]) })
+    let log = Logger("m")
+    log.info("x")
+    expectEqual([a, b], [1, 1])
+    Logging.LoggingSystem.bootstrap(Logging.NoOpLogHandler)
+    Logger("quiet").critical("nothing")
+    Logging.LoggingSystem.bootstrap(Logging.StreamLogHandler)
+    expectEqual(String(log), "Logger(m)")
+
+    // The default line: UTC time, level, label, message, sorted fields.
+    var printed = []
+    let saved = print
+    _G.print = { (s) in printed[#printed + 1] = s }
+    let h = Logging.StreamLogHandler("net")
+    h([level: "info", label: "net", message: "up", metadata: [port: 80, host: "h"], time: 0, file: "x", line: 1])
+    _G.print = saved
+    expectEqual(printed[1], "1970-01-01T00:00:00Z info net: up host=h port=80")
+}

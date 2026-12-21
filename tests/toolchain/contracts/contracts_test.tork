@@ -1,0 +1,148 @@
+// Unit tests for runtime contract enforcement (`tork test --check-contracts`).
+
+effect WorldWrite
+
+class Entity {
+    var hp: Double
+
+    @requires(hp >= 0)
+    init(hp: Double) {
+        self.hp = hp
+    }
+
+    @requires(amount > 0)
+    @ensures(result >= 0)
+    func takeDamage(_ amount: Double) -> Double {
+        let next = self.hp - amount
+        self.hp = next > 0 ? next : 0
+        return self.hp
+    }
+}
+
+@pure
+@bounded
+@requires(lo <= hi)
+@ensures(result >= lo)
+@ensures(result <= hi)
+func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+@requires(x > 0 && x < 100)
+func boundedInput(_ x: Double) -> Double {
+    return x * 2
+}
+
+@ensures(result >= 0)
+func brokenExprBody(_ x: Double) -> Double { x - 10 }
+
+@ensures(result >= 0)
+func brokenGuard(_ x: Double) -> Double {
+    guard x > 0 else { return -1 }
+    return x
+}
+
+@ensures(result >= 0)
+func multiReturn(_ x: Double) -> Double {
+    if x == 0 { return 0 }
+    if x < 0 { return x }
+    return x
+}
+
+@ensures(result == true => target != nil)
+func goodIsAlive(_ target: Entity?) -> Bool {
+    return target != nil && target.hp > 0
+}
+
+@ensures(result == true => target != nil)
+func lyingIsAlive(_ target: Entity?) -> Bool {
+    return true
+}
+
+@requires(i >= 1 && i <= xs.count())
+func getItem(_ xs: [Double], _ i: Double) -> Double {
+    return xs[i] ?? 0
+}
+
+test("@requires passes on valid inputs and catches violations") {
+    expectEqual(clamp(5, 0, 10), 5)
+    expectEqual(clamp(-2, 0, 10), 0)
+    expectEqual(clamp(20, 0, 10), 10)
+    expectEqual(boundedInput(10), 20)
+
+    let (ok1, err1) = pcall(clamp, 5, 10, 0)
+    expectEqual(ok1, false)
+    expectEqual(String(err1), "contract violation: @requires failed")
+
+    let (ok2, err2) = pcall(boundedInput, 0)
+    expectEqual(ok2, false)
+    expectEqual(String(err2), "contract violation: @requires failed")
+
+    let (ok3, err3) = pcall(boundedInput, 100)
+    expectEqual(ok3, false)
+    expectEqual(String(err3), "contract violation: @requires failed")
+}
+
+test("@requires checks array bounds with .count()") {
+    let xs = [10.0, 20.0, 30.0]
+    expectEqual(getItem(xs, 1), 10)
+    expectEqual(getItem(xs, 3), 30)
+
+    let (okLo, errLo) = pcall(getItem, xs, 0)
+    expectEqual(okLo, false)
+    expectEqual(String(errLo), "contract violation: @requires failed")
+
+    let (okHi, errHi) = pcall(getItem, xs, 4)
+    expectEqual(okHi, false)
+    expectEqual(String(errHi), "contract violation: @requires failed")
+}
+
+test("@requires and @ensures work on init and methods") {
+    let e = Entity(hp: 25)
+    expectEqual(e.takeDamage(10), 15)
+    expectEqual(e.takeDamage(50), 0)
+
+    let (okInit, errInit) = pcall(Entity, -5)
+    expectEqual(okInit, false)
+    expectEqual(String(errInit), "contract violation: @requires failed")
+
+    let (okDmg, errDmg) = pcall({ e.takeDamage(0) })
+    expectEqual(okDmg, false)
+    expectEqual(String(errDmg), "contract violation: @requires failed")
+}
+
+test("@ensures catches violations on expression bodies, guard else, and multi-return") {
+    expectEqual(brokenExprBody(15), 5)
+    let (okExpr, errExpr) = pcall(brokenExprBody, 2)
+    expectEqual(okExpr, false)
+    expectEqual(String(errExpr), "contract violation: @ensures failed")
+
+    expectEqual(brokenGuard(3), 3)
+    let (okGuard, errGuard) = pcall(brokenGuard, 0)
+    expectEqual(okGuard, false)
+    expectEqual(String(errGuard), "contract violation: @ensures failed")
+
+    expectEqual(multiReturn(0), 0)
+    expectEqual(multiReturn(4), 4)
+    let (okMulti, errMulti) = pcall(multiReturn, -3)
+    expectEqual(okMulti, false)
+    expectEqual(String(errMulti), "contract violation: @ensures failed")
+}
+
+test("@ensures implication (cond => rhs) evaluates accurately at runtime") {
+    let e = Entity(hp: 10)
+    expectEqual(goodIsAlive(e), true)
+    expectEqual(goodIsAlive(nil), false)
+    expectEqual(lyingIsAlive(e), true)
+
+    let (okLie, errLie) = pcall(lyingIsAlive, nil)
+    expectEqual(okLie, false)
+    expectEqual(String(errLie), "contract violation: @ensures failed")
+}
+
+test("effect keyword remains contextual alongside declarations") {
+    let effect = 42
+    expectEqual(effect, 42)
+}

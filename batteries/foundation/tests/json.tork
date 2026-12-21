@@ -1,0 +1,93 @@
+import Math
+// Foundation's JSON (docs/batteries/foundation.md): round trips, the array and object rules,
+// null, escapes and Unicode, collections, options, and every kind of error.
+import Foundation
+
+let JSON = Foundation.JSON
+
+func fails(_ f: Any, _ part: String) {
+    let e = expectThrows(f, Foundation.JSONError)
+    if e != nil {
+        expect(String(e).firstRange(of: part) != nil, "got: " .. String(e))
+    }
+}
+
+test("round trips") {
+    let doc = [name: "tork", n: 3, pi: 3.25, tags: ["a", "b"], deep: [x: [[1], [2, [3]]]], ok: true, no: false]
+    expectEqual(try JSON.decode(try JSON.encode(doc)), doc)
+    expectEqual(try JSON.decode(try JSON.encode(doc, [prettyPrinted: true])), doc)
+    expectEqual(try JSON.encode([3, -0.5, 1e21, 2 ^ 53, 0.1]), "[3,-0.5,1e+21,9007199254740992,0.1]")
+    for x in [0.1 + 0.2, 1 / 3, -123.456e-7, 5e-324, 1.7976931348623157e308] {
+        expectEqual(try JSON.decode(try JSON.encode(x)), x)
+    }
+    expectEqual(try JSON.encode([:]), "[]")
+    expectEqual(try JSON.encode("x"), "\"x\"")
+}
+
+test("null") {
+    let v = try JSON.decode("[1, null, 3]")
+    expectEqual(#v, 3)
+    expectEqual(v[2], JSON.null)
+    let o = try JSON.decode("{\"a\": null, \"b\": 1}")
+    expectEqual(o.a, nil)
+    expectEqual(try JSON.decode("null"), nil)
+    expectEqual(try JSON.encode([1, JSON.null]), "[1,null]")
+    expectEqual(try JSON.encode(nil), "null")
+}
+
+test("strings") {
+    let s = "q\"b\\s/\n\r\t\u{1}é😀"
+    expectEqual(try JSON.encode(s), "\"q\\\"b\\\\s/\\n\\r\\t\\u0001é😀\"")
+    expectEqual(try JSON.decode(try JSON.encode(s)), s)
+    expectEqual(try JSON.decode("\"\\u00e9\\ud83d\\ude00\\/\\b\\f\""), "é😀/\u{8}\u{C}")
+    expectEqual(try JSON.decode("\"\\ud800x\""), "\u{FFFD}x")            // an unpaired surrogate
+    let long = String(repeating: "ab\\n", count: 200)
+    expectEqual(#(try JSON.decode("\"" .. long .. "\"")), 600)
+}
+
+test("options and collections") {
+    expectEqual(try JSON.encode([b: 1, a: [c: 2, b: 1]], [sortedKeys: true]), "{\"a\":{\"b\":1,\"c\":2},\"b\":1}")
+    expectEqual(try JSON.encode([a: [1, 2], b: [:]], [sortedKeys: true, prettyPrinted: true]),
+        "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": []\n}")
+    let od = Foundation.OrderedDictionary()
+    od["z"] = 1
+    od["a"] = [true]
+    expectEqual(try JSON.encode(od), "{\"z\":1,\"a\":[true]}")
+    expectEqual(try JSON.encode(Foundation.Set([7])), "[7]")
+    expectEqual(try JSON.encode([k: "v"]), "{\"k\":\"v\"}")
+}
+
+test("encoding errors") {
+    var mixed = [1, 2]
+    mixed.x = 3
+    fails({ try JSON.encode(mixed) }, "keys 1...n")
+    fails({ try JSON.encode([([1]): 1]) }, "keys 1...n")
+    var t = [1]
+    t[3] = 3
+    fails({ try JSON.encode(t) }, "keys 1...n")
+    var cyc = [:]
+    cyc.me = cyc
+    fails({ try JSON.encode(cyc) }, "contains itself")
+    fails({ try JSON.encode(0 / 0) }, "NaN")
+    fails({ try JSON.encode(Math.infinity) }, "infinity")
+    fails({ try JSON.encode(print) }, "function")
+    let shared = [1]
+    expectEqual(try JSON.encode([shared, shared]), "[[1],[1]]")   // a repeat is not a cycle
+}
+
+test("decoding errors") {
+    fails({ try JSON.decode("[1, }") }, "line 1, column 5")
+    fails({ try JSON.decode("{\n  \"a\": tru\n}") }, "line 2, column 8")
+    fails({ try JSON.decode("[1] x") }, "after the value")
+    fails({ try JSON.decode("") }, "end of text")
+    fails({ try JSON.decode("\"abc") }, "unterminated")
+    fails({ try JSON.decode("\"a\nb\"") }, "control character")
+    fails({ try JSON.decode("\"\\x\"") }, "invalid escape")
+    fails({ try JSON.decode("\"\\u12\"") }, "\\u escape")
+    fails({ try JSON.decode("01") }, "after the value")
+    fails({ try JSON.decode("1.") }, "invalid number")
+    fails({ try JSON.decode("-") }, "invalid number")
+    fails({ try JSON.decode("{1: 2}") }, "string key")
+    fails({ try JSON.decode(String(repeating: "[", count: 1001) .. String(repeating: "]", count: 1001)) }, "too deep")
+    expectEqual(#(try JSON.decode(String(repeating: "[", count: 1000) .. String(repeating: "]", count: 1000))), 1)
+}

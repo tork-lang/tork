@@ -1,0 +1,4 @@
+-std=c99
+-D_POSIX_C_SOURCE=200112L
+-I../../libtork/include
+-I../../libtork/src/compiler

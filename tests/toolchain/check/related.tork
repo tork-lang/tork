@@ -1,0 +1,26 @@
+// Human output (docs/toolchain/check.md#human-output): related evidence
+// in the same file, underlined with "-" and labeled.
+class Link { var socket: Int? = nil }
+
+// The write and the use share a line.
+func sameLine(_ b: Link) -> Int { b.socket = nil; return b.socket }   // error: nil
+
+// One line between: it is printed.
+func near(_ b: Link) -> Int {
+    b.socket = nil
+    print("between")
+    return b.socket                     // error: nil
+}
+
+// More than two lines between: "...".
+func far(_ b: Link) -> Int {
+    b.socket = nil
+    print("one")
+    print("two")
+    print("three")
+    return b.socket                     // error: nil
+}
+
+func wide(_ b: Link) -> Int { print("	漢字"); b.socket = nil; return b.socket }   // error: aligned after a tab and wide characters
+
+print(sameLine(Link()), near(Link()), far(Link()), wide(Link()))

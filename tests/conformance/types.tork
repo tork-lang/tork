@@ -1,0 +1,196 @@
+import Math
+// Classes, extensions and protocol
+// (docs/language/types.md): construction, defaults, init, inheritance, super, implicit self,
+// statics, `is`, and the paths of docs/language/types.md.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+protocol Shape {
+    func area() -> Double
+}
+
+var made = 0
+func fresh() -> Double {
+    made += 1
+    return made
+}
+
+class Vec2: Shape {
+    var x = 0.0
+    var y = 0.0
+    var tags = [:]                  // a default that is not a literal: one per instance
+    func length() -> Double { Math.sqrt(x * x + y * y) }
+    func scaled(_ k: Double) -> Vec2 { Vec2(x: x * k, y: y * k) }
+    func area() -> Double { 0 }
+    static let zero = Vec2()
+    static let unit = Vec2(x: 1)
+    static func dot(_ a: Vec2, _ b: Vec2) -> Double { a.x * b.x + a.y * b.y }
+    static func origin() -> Vec2 { zero }         // a bare static in a static func
+}
+
+let v = Vec2(x: 3, y: 4)
+check(v.length(), 5, "memberwise init and implicit self")
+check(v.scaled(2).y, 8, "a constructor inside a method")
+check(Vec2.dot(v, .unit), 3, "a static call with an implicit member argument")
+check(Vec2.zero.x, 0, "a static let made by the constructor")
+check(Vec2.unit.y, 0, "an omitted argument keeps its default")
+check(Vec2.origin() == Vec2.zero, true, "a static read from a static func")
+check(v.tags != Vec2().tags, true, "table defaults are not shared")
+check(v is Vec2, true, "is on an instance")
+check(5 is Vec2, false, "is on a number")
+check(getMetatable(v), Vec2, "the type table is the metatable")
+
+// A class with a default that reads a local: through __fill.
+class Counter {
+    var id = fresh()
+    var count = 0
+    func bump() { count += 1 }
+}
+let c1 = Counter(), c2 = Counter(count: 5)
+c1.bump()
+check(c1.id != nil && c2.id == c1.id + 1, true, "a default evaluated once per instance")
+check(c1.count, 1, "a method changing a property")
+check(c2.count, 5, "a labelled argument")
+
+// An annotated nonliteral default: the annotation types the value in __fill.
+class Holder { var counter: Counter = Counter(count: 2) }
+let h1 = Holder(), h2 = Holder()
+check(h1.counter.count, 2, "an annotated nonliteral default")
+check(h1.counter != h2.counter, true, "an annotated default evaluated per instance")
+
+// Construction through a value: the type metatable's __call, with the
+// memberwise arguments in declaration order (docs/language/types.md).
+let make = Vec2
+let w = make(1, nil)
+check(w.x, 1, "positional construction")
+check(w.y, 0, "a nil argument keeps the default")
+check(w is Vec2, true, "constructed through __call")
+
+// Classes: init, inheritance, override and super.
+class Enemy {
+    var hp: Double
+    var name = "enemy"
+    var log = []
+    init(hp: Double) { self.hp = hp }
+    func hit(_ dmg: Double) {
+        hp -= dmg
+        log.append(dmg)
+    }
+    func isDead() -> Bool { hp <= 0 }
+    func describe() -> String { "\(name):\(hp)" }
+    static func spawn(_ n: Double) -> Enemy { Enemy(hp: n) }
+}
+
+class Boss: Enemy {
+    var phase = 1
+    init() {
+        super.init(hp: 500)
+        name = "boss"
+    }
+    override func hit(_ dmg: Double) {
+        super.hit(dmg / 2)
+        phase += 1
+    }
+}
+
+class MiniBoss: Boss {
+    var minions = 3
+    override func describe() -> String { "mini " .. super.describe() }
+}
+
+let e = Enemy(hp: 10)
+e.hit(3)
+check(e.hp, 7, "init and a method")
+check(e.isDead(), false, "a method returning a comparison")
+let b = Boss()
+b.hit(100)
+check(b.hp, 450, "super in an override")
+check(b.phase, 2, "a property of the subclass")
+check(b.name, "boss", "init sets an inherited property")
+check(#b.log, 1, "the parent's default table")
+check(b.log != e.log, true, "each instance gets its parent's defaults")
+let m = MiniBoss()
+m.hit(10)
+check(m.describe(), "mini boss:495", "two levels of super")
+check(m.minions, 3, "a default of the third level")
+check(m is MiniBoss && m is Boss && m is Enemy, true, "is walks the chain")
+check(e is Boss, false, "a parent is not its subclass")
+check(Enemy.spawn(4).hp, 4, "a static func building an instance")
+check(MiniBoss.spawn(9) is MiniBoss, false, "inherited statics run as written")
+
+// A class whose parent the compiler cannot see (docs/language/types.md).
+let lib = [Base: Enemy]
+class Grunt: lib.Base {
+    var rank = "private"
+    override func describe() -> String { rank .. " " .. super.describe() }
+}
+let g = Grunt(hp: 20)
+check(g.hp, 20, "the init of a parent from elsewhere")
+check(g.name, "enemy", "the defaults of a parent from elsewhere")
+check(#g.log, 0, "a table default of a parent from elsewhere")
+check(g.log != e.log, true, "a fresh one")
+g.hit(5)
+check(g.describe(), "private enemy:15", "super into a parent from elsewhere")
+check(g is Grunt && g is Enemy, true, "is through a parent from elsewhere")
+
+// Escaping classes share their constructor layout, including ancestors and
+// nil fields. Metatable edits must not discard those defaults.
+func makeRecord() {
+    class Base { var mass = 3.0 }
+    class Record: Base {
+        var speed = 4.0
+        var pending: Any
+    }
+    return Record
+}
+let records = [Base: makeRecord()]
+class Moving: records.Base {
+    var label = "moving"
+    deinit {}
+}
+let moving = Moving()
+check(moving.mass + moving.speed, 7, "escaped layout with a known deinit")
+check(moving.pending, nil, "an inherited nil field stays nil")
+getMetatable(records.Base).__call = nil
+class UncallableParent: records.Base {}
+check(UncallableParent().mass, 3, "defaults survive constructor replacement")
+setMetatable(records.Base, nil)
+class ReplacedMetatable: records.Base {}
+check(ReplacedMetatable().speed, 4, "defaults survive metatable replacement")
+
+// let properties may be set only in init.
+class Account {
+    let id: Double
+    var balance = 0.0
+    init(id: Double) { self.id = id }
+    func deposit(_ v: Double) { balance += v }
+}
+let acct = Account(id: 7)
+acct.deposit(5)
+check(acct.id + acct.balance, 12, "a let property set in init")
+
+// Extensions add methods to a type declared earlier.
+extension Vec2 {
+    func dotWith(_ o: Vec2) -> Double { x * o.x + y * o.y }
+}
+check(v.dotWith(v), 25, "an extension method")
+
+// A type declared inside a function.
+func makeLocal() {
+    class Pair {
+        var a = 1
+        var b = 2
+        func sum() -> Double { a + b }
+    }
+    return Pair(b: 10).sum()
+}
+check(makeLocal(), 11, "a local class")
+
+// Errors keep the caller's position.
+let (ok, err) = pcall({ return Vec2(x: 1).nope() })
+check(ok, false, "calling a missing method")
+check(err.firstRange(of: "attempt to call a nil value") != nil, true, "its message")

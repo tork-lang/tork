@@ -1,0 +1,627 @@
+// Concurrency battery (docs/batteries/concurrency.md), on the task
+// scheduler. A waiting operation parks its task: N.current() gives a
+// reference to it, kept in a queue, and N.suspend() waits until N.wake (or
+// N.wakeError) is given that reference. Those return false when the task
+// was cancelled meanwhile, so the next waiter is tried instead.
+let (M, N) = ...
+
+// The values with their count first, so that trailing nils are kept.
+@pure @bounded
+func counted(...) -> Any {
+    return [select("#", ...), ...]
+}
+
+// ---- Errors ----
+
+/// The error `Channel` throws on closed-channel sends or nil payloads.
+///
+///     import Concurrency
+///     let ch = Concurrency.Channel(1)
+///     ch.close()
+///     let (ok, e) = pcall({ try ch.trySend(1) })
+///     print(ok, e is Concurrency.ChannelError)   // false true
+class ChannelError {
+    /// The error's text.
+    let message = ""
+
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure @bounded
+    func description() -> String { message }
+}
+
+/// The error `withTimeout` throws: an instance whose `message` is `"timed out after N seconds"`.
+class TimeoutError {
+    /// The error's text.
+    let message = ""
+
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure @bounded
+    func description() -> String { message }
+}
+
+// ---- TaskGroup ----
+
+/// A group of child tasks, awaited in completion order.
+///
+/// Cancelling the task that waits in `next` does not cancel the children; `cancelAll` does.
+///
+///     import Concurrency
+///     Task { () async in
+///         let g = Concurrency.TaskGroup()
+///         g.addTask({ 2 })
+///         print(try await g.next())   // 2
+///     }
+class TaskGroup<Element> {
+    private var dkind: [Double: Any] = [:]   // finished children: true for one result, false
+    private var dval: [Double: Any] = [:]    // for an error, "many" for counted() of them
+    private var dhead = 1
+    private var dtail = 0
+    private var children: [Double: Any] = [:] // an id per unfinished child: its task
+    private var lastId = 0
+    private var running = 0                   // children not finished
+    private var pending = 0                   // children not yet returned by next
+    private var wq: [Double: Any] = [:]       // tasks waiting in next
+    private var whead = 1
+    private var wtail = 0
+
+    /// Starts a function as a child task, queued like `Task`.
+    ///
+    /// - Parameters:
+    ///   - body: The child's function.
+    ///   - arguments: Its arguments.
+    @effect(Task)
+    func addTask(_ body: Any, ...) {
+        let id = lastId + 1
+        let t = Task(child, self, id, body, ...)
+        lastId = id
+        running += 1
+        pending += 1
+        children[id] = t
+    }
+
+    /// Waits for the next child to finish, in completion order.
+    ///
+    /// - Returns: Its results, or nothing when every child has been returned.
+    /// - Throws: The child's error.
+    @effect(Task)
+    async func next() throws -> Element? {
+        let item: Any? = await take(self)
+        if item == nil { return }
+        let kind = item[1], v = item[2]
+        if kind == false { throw v }
+        if kind == "many" { return v.unpack(2, v[1] + 1) }
+        return v
+    }
+
+    /// Waits for every remaining child; if one throws, cancels the others.
+    ///
+    /// - Returns: A table of their first results, in completion order.
+    /// - Throws: The first error.
+    ///
+    ///     import Concurrency
+    ///     Task { () async in
+    ///         let g = Concurrency.TaskGroup()
+    ///         for i in 1...3 { g.addTask({ i * 10 }) }
+    ///         print(#(try await g.waitForAll()))   // 3
+    ///     }
+    @effect(Task)
+    async func waitForAll() throws -> [Element] {
+        var results: [Element] = []
+        while true {
+            let item: Any? = await take(self)
+            if item == nil { break }
+            let kind = item[1], v = item[2]
+            if kind == false {
+                cancelAll()
+                throw v
+            }
+            results[#results + 1] = kind == "many" ? v[2] : v
+        }
+        return results
+    }
+
+    /// Cancels every child that has not finished.
+    @effect(Task)
+    func cancelAll() {
+        for (_, t) in children { t.cancel() }
+        pending -= running
+        running = 0
+        children = [:]
+        if pending == 0 && whead <= wtail {
+            for i in whead...wtail { N.wake(wq[i]) }
+            wq = [:]
+            whead = 1
+            wtail = 0
+        }
+    }
+
+    /// Returns whether every child has been returned by `next`; `#g` counts the others.
+    ///
+    /// - Returns: Whether the group is empty.
+    @pure @bounded
+    func isEmpty() -> Bool { pending == 0 }
+
+    /// The children not yet returned by `next`.
+    @pure @bounded
+    static prefix func # (g: TaskGroup) -> Double { g.pending }
+}
+
+// A child's body: its results go to the group unless it was cancelled.
+func child(_ g: TaskGroup, _ id: Double, _ body: Any, ...) {
+    finish(g, id, pcall(body, ...))
+}
+
+func finish(_ g: TaskGroup, _ id: Double, _ ok: Bool, ...) {
+    if g.children[id] == nil { return }
+    g.children[id] = nil
+    g.running -= 1
+    g.dtail += 1
+    let k = g.dtail
+    if !ok {
+        g.dkind[k] = false
+        g.dval[k] = (...)
+    } else if select("#", ...) == 1 {
+        g.dkind[k] = true
+        g.dval[k] = (...)
+    } else {
+        g.dkind[k] = "many"
+        g.dval[k] = counted(...)
+    }
+    if g.whead <= g.wtail {
+        let w = g.wq[g.whead]
+        g.wq[g.whead] = nil
+        g.whead += 1
+        if g.whead > g.wtail { g.whead = 1; g.wtail = 0 }
+        N.wake(w)
+    }
+}
+
+// The next finished child's [kind, value] (see dkind), or nil.
+@effect(Task)
+async func take(_ g: TaskGroup) -> Any? {
+    while g.dhead > g.dtail {
+        if g.pending == 0 { return nil }
+        let cur = N.current()
+        g.wtail += 1
+        g.wq[g.wtail] = cur
+        N.suspend()
+    }
+    if g.pending == 0 { return nil }
+    g.pending -= 1
+    let kind = g.dkind[g.dhead], v = g.dval[g.dhead]
+    g.dkind[g.dhead] = nil
+    g.dval[g.dhead] = nil
+    g.dhead += 1
+    if g.dhead > g.dtail { g.dhead = 1; g.dtail = 0 }
+    return [kind, v]
+}
+
+/// Calls a function with a new group and returns its results.
+///
+/// Children still running when it returns are awaited; when it throws, they are cancelled and the error rethrown.
+///
+/// - Parameter body: Called with the group.
+/// - Returns: `body`'s results.
+/// - Throws: `body`'s error or a child's.
+///
+///     import Concurrency
+///     Task { () async in
+///         let n = try await Concurrency.withTaskGroup({ (g) in
+///             g.addTask({ 1 })
+///             return 7
+///         })
+///         print(n)   // 7
+///     }
+@effect(Task)
+async func withTaskGroup(_ body: Any) throws -> Any {
+    let g = TaskGroup()
+    let r = counted(pcall(body, g))
+    if !r[2] {
+        g.cancelAll()
+        throw r[3]
+    }
+    do {
+        let _ = try await g.waitForAll()
+    } catch {
+        g.cancelAll()
+        throw error
+    }
+    return r.unpack(3, r[1] + 1)
+}
+
+// ---- Channel ----
+
+// Three queues, each a table with a head and a tail index (back to 1 and
+// 0 when it empties, so its keys stay small): the buffered values, the
+// tasks waiting in receive, and the tasks waiting in send with their
+// values.
+/// A channel between tasks: values are received in the order they were sent, and waiting tasks are served first come, first served.
+///
+/// A loop over a channel is `while let x = await ch.receive() { }`.
+///
+///     import Concurrency
+///     let ch = Concurrency.Channel(2)
+///     Task { () async in
+///         try await ch.send("a")
+///         ch.close()
+///     }
+///     Task { () async in print(await ch.receive()) }   // a
+class Channel<Element> {
+    private var cap = 0
+    private var buf = [:]
+    private var bhead = 1
+    private var btail = 0
+    private var rq = [:]
+    private var rhead = 1
+    private var rtail = 0
+    private var sq = [:]
+    private var sv = [:]
+    private var shead = 1
+    private var stail = 0
+    private var closed = false
+
+    /// Creates a bounded channel.
+    ///
+    /// - Parameter capacity: The values it buffers (a non-negative finite integer); 0 when omitted, so each `send` waits for a receiver.
+    @bounded
+    init(_ capacity: Double = 0) {
+        assert(type(of: capacity) == "number" && capacity == capacity && capacity >= 0 && capacity != 1 / 0 && capacity == capacity ~/ 1,
+            "channel capacity must be a non-negative finite integer")
+        self.cap = capacity
+    }
+
+    /// Waits until a value is taken or buffered.
+    ///
+    /// - Parameter v: The value, not nil.
+    /// - Throws: A `ChannelError` when the channel is closed or `v` is nil.
+    @effect(Task)
+    @requires(v != nil)
+    async func send(_ v: Element) throws {
+        if try offer(self, v) { return }
+        let cur = N.current()
+        stail += 1
+        sq[stail] = cur
+        sv[stail] = v
+        N.suspend()
+    }
+
+    /// Gives a value to a waiting receiver or the buffer, without waiting.
+    ///
+    /// - Parameter v: The value, not nil.
+    /// - Returns: Whether it was taken or buffered.
+    /// - Throws: A `ChannelError` when the channel is closed or `v` is nil.
+    ///
+    ///     import Concurrency
+    ///     let ch = Concurrency.Channel(1)
+    ///     print(try ch.trySend(1), try ch.trySend(2))   // true false
+    @effect(Task)
+    @requires(v != nil)
+    func trySend(_ v: Element) throws -> Bool { try offer(self, v) }
+
+    /// Waits for a value.
+    ///
+    /// - Returns: The value, or nil once the channel is closed and empty.
+    @effect(Task)
+    async func receive() -> Element? {
+        if let v = poll(self) { return v }
+        if closed { return nil }
+        let cur = N.current()
+        rtail += 1
+        rq[rtail] = cur
+        return N.suspend()
+    }
+
+    /// Returns a value available without waiting.
+    ///
+    /// - Returns: The value, or nil.
+    ///
+    ///     import Concurrency
+    ///     let ch = Concurrency.Channel(1)
+    ///     let _ = try ch.trySend("x")
+    ///     print(ch.tryReceive(), ch.tryReceive())   // x nil
+    @effect(Task)
+    func tryReceive() -> Element? { poll(self) }
+
+    /// Closes the channel: waiting receivers get nil and waiting senders throw `ChannelError`; buffered values can still be received.
+    @effect(Task)
+    func close() {
+        if closed { return }
+        closed = true
+        for i in rhead...rtail { N.wake(rq[i]) }
+        for i in shead...stail { N.wakeError(sq[i], ChannelError(message: "send on a closed channel")) }
+        rq = [:]
+        sq = [:]
+        sv = [:]
+        rhead = rtail + 1
+        shead = stail + 1
+    }
+
+    /// Returns whether the channel is closed.
+    ///
+    /// - Returns: Whether `close` was called.
+    ///
+    ///     import Concurrency
+    ///     let ch = Concurrency.Channel()
+    ///     ch.close()
+    ///     print(ch.isClosed())   // true
+    @pure @bounded
+    func isClosed() -> Bool { closed }
+
+    /// Returns the number of buffered values; `#ch` gives the same.
+    ///
+    /// - Returns: The buffered count.
+    @pure @bounded
+    func count() -> Double { btail - bhead + 1 }
+
+    /// Returns the channel's buffer capacity (or infinity for unbounded channels).
+    ///
+    /// - Returns: The capacity.
+    @pure @bounded
+    func capacity() -> Double { cap }
+
+    /// The number of buffered values.
+    ///
+    ///     import Concurrency
+    ///     let ch = Concurrency.Channel(4)
+    ///     let _ = try ch.trySend(1)
+    ///     print(#ch)   // 1
+    @pure @bounded
+    static prefix func # (ch: Channel) -> Double { ch.btail - ch.bhead + 1 }
+}
+
+@bounded
+func makeUnboundedChannel() -> Channel<Any> {
+    let ch = Channel(0)
+    ch.cap = 1 / 0
+    return ch
+}
+
+/// Creates an unbounded channel whose buffer grows without limit, written `Channel.unbounded()`.
+///
+/// - Returns: A new unbounded `Channel`.
+///
+///     import Concurrency
+///     let ch = Concurrency.Channel.unbounded()
+///     let _ = try ch.trySend("a")
+///     print(ch.tryReceive())   // a
+@bounded
+func Channel.unbounded(_) -> Channel<Any> {
+    makeUnboundedChannel()
+}
+
+// Gives v to a waiting receiver or the buffer; false when neither.
+func offer(_ ch: Channel, _ v: Any) throws -> Bool {
+    if v == nil { throw ChannelError(message: "Channel.send: the value is nil") }
+    if ch.closed { throw ChannelError(message: "send on a closed channel") }
+    while ch.rhead <= ch.rtail {
+        let r = ch.rq[ch.rhead]
+        ch.rq[ch.rhead] = nil
+        ch.rhead += 1
+        if ch.rhead > ch.rtail { ch.rhead = 1; ch.rtail = 0 }
+        if N.wake(r, v) { return true }
+    }
+    if ch.btail - ch.bhead + 1 < ch.cap {
+        ch.btail += 1
+        ch.buf[ch.btail] = v
+        return true
+    }
+    return false
+}
+
+// The value of the first waiting sender still waiting, which it hands
+// over and resumes; nil when there is none.
+func takeSender(_ ch: Channel) -> Any? {
+    while ch.shead <= ch.stail {
+        let s = ch.sq[ch.shead], v = ch.sv[ch.shead]
+        ch.sq[ch.shead] = nil
+        ch.sv[ch.shead] = nil
+        ch.shead += 1
+        if ch.shead > ch.stail { ch.shead = 1; ch.stail = 0 }
+        if N.wake(s) { return v }
+    }
+    return nil
+}
+
+// A value available without waiting, or nil.
+func poll(_ ch: Channel) -> Any? {
+    if ch.bhead <= ch.btail {
+        let v = ch.buf[ch.bhead]
+        ch.buf[ch.bhead] = nil
+        ch.bhead += 1
+        if ch.bhead > ch.btail { ch.bhead = 1; ch.btail = 0 }
+        if let s = takeSender(ch) {
+            ch.btail += 1
+            ch.buf[ch.btail] = s
+        }
+        return v
+    }
+    return takeSender(ch)
+}
+
+// ---- Timer and AsyncStream ----
+
+/// A timer that calls a function after an interval, once or repeatedly: `Timer.scheduled(interval, repeats, body)`, `Timer.after(seconds, body)`, or `Timer.every(seconds, body)`.
+///
+///     import Concurrency
+///     Concurrency.Timer.after(0, { (t) in print("fired") })   // fired
+class Timer {
+    private var interval = 0.0
+    private var repeats = false
+    private var body: Any? = nil
+    private var valid = true
+    private var pending: Any? = nil  // the delayed task of the next firing
+
+    /// Stops the timer.
+    @effect(Task)
+    func invalidate() {
+        valid = false
+        if let t = pending {
+            pending = nil
+            t.cancel()
+        }
+    }
+
+    /// Returns whether the timer will still fire; one that does not repeat is invalid once fired.
+    ///
+    /// - Returns: Whether it is valid.
+    ///
+    ///     import Concurrency
+    ///     let t = Concurrency.Timer.after(10, { (t) in })
+    ///     t.invalidate()
+    ///     print(t.isValid())   // false
+    @pure @bounded
+    func isValid() -> Bool { valid }
+}
+
+func fire(_ t: Timer) {
+    t.pending = nil
+    if !t.valid { return }
+    if t.repeats {
+        t.pending = Task.delay(t.interval, fire, t)
+    } else {
+        t.valid = false
+    }
+    t.body(t)
+}
+
+@effect(Task, Clock)
+@requires(interval >= 0)
+func scheduleTimer(_ interval: Double, _ repeats: Bool, _ body: Any) -> Timer {
+    let t = Timer()
+    t.interval = interval
+    t.repeats = repeats == true
+    t.body = body
+    t.pending = Task.delay(interval, fire, t)
+    return t
+}
+
+/// Calls a function in its own task after an interval, and again every interval when `repeats` is true, written `Timer.scheduled(interval, repeats, body)`.
+///
+/// - Parameters:
+///   - interval: The seconds to wait (>= 0).
+///   - repeats: Whether it fires again.
+///   - body: Called with the timer.
+/// - Returns: The timer.
+@discardableResult
+@effect(Task, Clock)
+@requires(interval >= 0)
+func Timer.scheduled(_, _ interval: Double, _ repeats: Bool, _ body: Any) -> Timer {
+    scheduleTimer(interval, repeats, body)
+}
+
+/// Schedules a one-shot timer that fires once after `seconds`, written `Timer.after(seconds, body)`.
+///
+/// - Parameters:
+///   - seconds: Delay in seconds (>= 0).
+///   - body: Called with the timer.
+/// - Returns: The timer.
+@discardableResult
+@effect(Task, Clock)
+@requires(seconds >= 0)
+func Timer.after(_, _ seconds: Double, _ body: Any) -> Timer {
+    scheduleTimer(seconds, false, body)
+}
+
+/// Schedules a repeating timer that fires every `seconds`, written `Timer.every(seconds, body)`.
+///
+/// - Parameters:
+///   - seconds: Period in seconds (>= 0).
+///   - body: Called with the timer.
+/// - Returns: The timer.
+@discardableResult
+@effect(Task, Clock)
+@requires(seconds >= 0)
+func Timer.every(_, _ seconds: Double, _ body: Any) -> Timer {
+    scheduleTimer(seconds, true, body)
+}
+
+/// A stream of values produced by a builder: `AsyncStream(build)` calls `build(continuation)` at once, `continuation.yield(value)` buffers a value and `continuation.finish()` ends the stream.
+///
+///     import Concurrency
+///     let s = Concurrency.AsyncStream({ (c) in c.yield(1); c.finish() })
+///     Task { () async in print(await s.next(), await s.next()) }   // 1 nil
+class AsyncStream<Element> {
+    private var channel = makeUnboundedChannel()
+
+    /// Creates a stream and calls its builder at once.
+    ///
+    /// - Parameter build: Called with the continuation.
+    init(_ build: Any) {
+        let ch = channel
+        build([
+            yield: { (c, v) in if !ch.closed { let _ = try ch.trySend(v) } },
+            finish: { (c) in ch.close() },
+        ])
+    }
+
+    /// Waits for the next value.
+    ///
+    /// - Returns: The value, or nil once the stream is finished and empty.
+    @effect(Task)
+    async func next() -> Element? {
+        let v: Any? = await channel.receive()
+        return v
+    }
+}
+
+// ---- Cancellation ----
+
+/// Throws a `CancellationError` when the current task is cancelled.
+///
+/// - Throws: `CancellationError`.
+///
+///     import Concurrency
+///     Task { try Concurrency.checkCancellation(); print("not cancelled") }   // not cancelled
+@bounded
+@effect(Task)
+func checkCancellation() throws {
+    if Task.isCancelled() { throw CancellationError() }
+}
+
+/// Runs a function in a child task with a time limit.
+///
+/// - Parameters:
+///   - seconds: The limit (>= 0).
+///   - body: The function.
+/// - Returns: `body`'s results.
+/// - Throws: A `TimeoutError` when it has not finished in time (it is cancelled), or `body`'s error.
+///
+///     import Concurrency
+///     Task { () async in
+///         let r = try await Concurrency.withTimeout(1, { 5 })
+///         print(r)   // 5
+///     }
+@effect(Task, Clock)
+@requires(seconds >= 0)
+async func withTimeout(_ seconds: Double, _ body: Any) throws -> Any {
+    var timedOut = false
+    let t = Task(body)
+    let timer = Task.delay(seconds, { () in
+        timedOut = true
+        t.cancel()
+    })
+    let r = counted(pcall(Task.await, t))
+    timer.cancel()
+    if !r[2] {
+        t.cancel()
+        if timedOut {
+            throw TimeoutError(message: "timed out after " .. String(seconds) .. " seconds")
+        }
+        throw r[3]
+    }
+    return r.unpack(3, r[1] + 1)
+}
+
+M.ChannelError = ChannelError
+M.TimeoutError = TimeoutError
+M.TaskGroup = TaskGroup
+M.withTaskGroup = withTaskGroup
+M.Channel = Channel
+M.Timer = Timer
+M.AsyncStream = AsyncStream
+M.checkCancellation = checkCancellation
+M.withTimeout = withTimeout

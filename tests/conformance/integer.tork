@@ -1,0 +1,83 @@
+// Integers (docs/language/values.md): operators on two Ints, with wrapping
+// arithmetic, truncated / and floored ~/ and %; and the callable Int table
+// (docs/library/README.md): rem, unsigned views, shifts, fields, conversions.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e
+}
+
+func all(...) -> String {
+    var s = ""
+    for i in 1...select("#", ...) { s = s .. String(select(i, ...)) .. "," }
+    return s
+}
+
+check(typeName(of: -5i) .. Double(-5i), "integer-5", "a negative literal")
+let k = 5i
+func plain(_ f: Any) -> String { return fails(f).replacingMatches(of: "^.-:%d+: ", with: "") }
+check(all(k + 3i, k - 3i, k * 3i, -k, 7i / 2i, -7i / 2i, -7i ~/ 2i, -7i % 2i, 7i % -2i), "8,2,15,-5,3,-3,-4,1,-1,", "operators")
+check(all(Int.max + 1i, -Int.min, 3i * -4i), "-9223372036854775808,-9223372036854775808,-12,", "wrapping")
+check(all(1i < 2i, 2i <= 2i, 1i > 2i, 1i >= 2i), "true,true,false,false,", "ordering")
+var n = 0i
+n += 2i
+check(n, 2i, "compound assignment")
+check(plain({ k / 0i }), "division by zero", "division by zero")
+check(plain({ k % 0i }), "division by zero", "modulo by zero")
+check(plain({ Int.min / -1i }), "integer overflow", "overflowing division")
+check(plain({ Int.min ~/ -1i }), "integer overflow", "overflowing floor division")
+check(Int.min % -1i, 0i, "modulo of the smallest value")
+check(plain({ (k as Any) + 1 }), "attempt to perform arithmetic (add) on integer and number", "no mixing with numbers")
+check(plain({ (k as Any) ^ 2i }), "attempt to perform arithmetic (pow) on integer", "no power")
+check(plain({ (k as Any) < 1 }), "attempt to compare integer < number", "no mixed ordering")
+check(rawGet(_G, "integer"), nil, "the old namespace is absent")
+check(all((Int as Any).add, (Int as Any).lt, (Int as Any).create, (Int as Any).minimum, (Int as Any).maximum), "nil,nil,nil,nil,nil,", "removed operations have no replacements")
+check(all(type(of: Int.min), type(of: Int.max), Int.min, Int.max), "integer,integer,-9223372036854775808,9223372036854775807,", "the boundaries are exact integer constants")
+check(select(1, pcall(Int.min, 1i, 2i)), false, "the minimum constant is not callable")
+check(select(1, pcall(Int.max, 1i, 2i)), false, "the maximum constant is not callable")
+check(all(Int.remainder(-7i, 2i), Int.remainder(Int.min, -1i), Int.unsignedDivide(-1i, 2i), Int.unsignedRemainder(-1i, 10i)), "-1,0,9223372036854775807,5,", "rem and unsigned division")
+check(fails(Int.remainder, 1i, 0i), "division by zero", "rem by zero")
+check(all(Int.unsignedLess(-1i, 1i), Int.unsignedGreater(-1i, 1i), Int.hasCommonBits(1i, 2i)), "false,true,false,", "unsigned comparisons")
+check(all(Int.shiftedLeft(1i, 63i), Int.shiftedLeft(1i, 64i), Int.shiftedRight(-1i, 60i), Int.arithmeticShiftedRight(-16i, 2i), Int.arithmeticShiftedRight(-16i, 100i)), "-9223372036854775808,0,15,-4,-1,", "shifts")
+check(all(Int.rotatedLeft(1i, 65i), Int.bits(-1i, 0i, 64i), Int.replacingBits(0i, 15i, 60i, 4i)), "2,-1,-1152921504606846976,", "rotations and fields")
+check(all(Int.leadingZeroBitCount(1i), Int.trailingZeroBitCount(0i), Int.nonzeroBitCount(0xF0F0i), Int.byteSwapped(1i)), "63,64,8,72057594037927936,", "counts and byte swap")
+check(all(Int(exactly: 5), Int(exactly: 5.5), Int("-0x10"), Int("ff", radix: 16), Int("12z")), "5,nil,-16,255,nil,", "conversions")
+check(all(Int(String(Int.min)), Int(String(Int.max)), Int(exactly: 9007199254740992), Int(exactly: 9223372036854775808)), "-9223372036854775808,9223372036854775807,9007199254740992,nil,", "boundary conversions")
+check(all(Int("123\0abc"), Int("99999999999999999999")), "nil,nil,", "NUL and overflow rejected in string conversion")
+check(fails(Int.bits, 1i, 2147483647i, 1i), "trying to access non-existent bits", "field + width overflow")
+check(fails(Int.remainder, 1, 2i), "invalid argument #1 to 'remainder' (integer expected, got number)", "a number is not an integer")
+check(fails(Int.clamped, 1i, 3i, 2i), "invalid argument #3 to 'clamped' (max must be greater than or equal to min)", "clamped bounds")
+let keys = [:]
+keys[1i] = "integer"
+keys[1] = "number"
+check(keys[1i] .. keys[1], "integernumber", "integer keys are their own")
+
+// Bind reduction inputs in order, once each, and compare without Double.
+var order = ""
+func input(_ name: String, _ value: Int) -> Int { order ..= name; return value }
+let a = input("a", 9007199254740993i)
+let b = input("b", 9007199254740992i)
+let c = input("c", 9007199254740994i)
+var lo = a
+var hi = a
+if b < lo { lo = b }
+if c < lo { lo = c }
+if b > hi { hi = b }
+if c > hi { hi = c }
+check(all(order, lo, hi), "abc,9007199254740992,9007199254740994,", "integer selection preserves precision and evaluation")
+let bits = Int.bitAnd
+let remainder = Int.remainder
+let unsigned = Int.unsignedLess
+let convert = Int
+check(all(bits(a, -1i), remainder(-7i, 2i), unsigned(-1i, 1i), convert("9007199254740993")), "9007199254740993,-1,false,9007199254740993,", "first-class operations and initializer")
+do {
+    let Int = [bitAnd: { (_self: Any, x: Int, y: Int) in x + y }]
+    check(Int.bitAnd(3i, 1i), 4i, "a local shadows the namespace")
+}

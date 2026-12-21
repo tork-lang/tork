@@ -1,0 +1,36 @@
+// UTF-8 (docs/library/README.md#string-methods): characters are well-formed
+// scalars, or one byte each when invalid (overlong forms, surrogates, past
+// U+10FFFF); String(unicodeScalars:), byte offsets of characters in both
+// directions, and String.characterPattern.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func all(...) -> String {
+    var s = ""
+    for i in 1...select("#", ...) { s = s .. String(select(i, ...)) .. "," }
+    return s
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e.replacingMatches(of: "^.-:%d+: ", with: "")
+}
+
+let s = "héllo wörld 😀!"
+check(all(#s, s.count(), "".count(), ("a\u{80}").count()), "19,14,0,2,", "lengths")
+check(all(("\xC0\x80").count(), ("\xED\xA0\x80").count(), ("\xF4\x90\x80\x80").count()), "2,3,4,", "overlong, surrogate and too large count one per byte")
+check("aé😀".unicodeScalars().joined(separator: " "), "97 233 128512", "code points")
+check(String(unicodeScalars: 72, 233, 128512) .. "|" .. String.unicodeScalars(), "Hé😀|", "from code points")
+check(fails(String.unicodeScalars, 0x110000), "invalid argument #1 to 'unicodeScalars' (value out of range)", "code point range")
+check(all(s.byteOffset(ofCharacter: 3), s.byteOffset(ofCharacter: -1), s.byteOffset(ofCharacter: -3), s.byteOffset(ofCharacter: 100)), "4,19,14,nil,", "offsets")
+check(all("abc".byteOffset(ofCharacter: 4), "abc".byteOffset(ofCharacter: 5)), "4,nil,", "an offset just past the end")
+var n = 0
+for ch in s.matches(of: String.characterPattern) { n += 1 }
+check(n, 14, "characterPattern matches one character")
+check(rawGet(_G, "utf8"), nil, "the old namespace is absent")
+check(String.characterPattern, "[\x00-\x7F\xC2-\xF4][\x80-\xBF]*", "the pattern bytes are unchanged")

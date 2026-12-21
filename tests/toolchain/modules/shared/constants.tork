@@ -1,0 +1,7 @@
+// Read-only exports (docs/language/modules.md, docs/language/variables.md#constant-tables).
+public class Point {
+    var x = 0
+}
+public let table = [a: 1]
+table.b = 2   // its module's top level may still fill it
+public var log = []

@@ -1,0 +1,14 @@
+// The Inspect module (docs/batteries/inspect.md): the writer is native
+// (native/inspect.c, N.describe); dump prints through the global print.
+// Public signatures and documentation live in batteries/inspect/types.tork.
+let (M, N) = ...
+
+let exports = [
+    describe: { (value, ...) in N.describe(value, ...) },
+    dump: { (value, ...) in
+        print(N.describe(value, ...))
+        return value
+    },
+]
+
+for (k, f) in exports { M[k] = f }

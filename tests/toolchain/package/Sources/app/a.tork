@@ -1,0 +1,5 @@
+import "./b" as B
+
+public func a() -> String {
+    return "a" .. B.b()
+}

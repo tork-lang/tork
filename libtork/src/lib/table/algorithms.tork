@@ -1,0 +1,203 @@
+// Standard raw-table algorithms (docs/library/collections.md).
+// Tork callbacks retain their ordinary suspension and error behavior.
+let (M, N) = ...
+let validate = N.validate, lookup = N.lookup, entries = N.entries
+let count = N.count, store = N.store
+
+func map(_ input: Table, _ f: Any) -> Table {
+    validate(input)
+    var out = []
+    for (i, value) in input.enumerated() { out[i] = f(value) }
+    return out
+}
+func compactMap(_ input: Table, _ f: Any) -> Table {
+    validate(input)
+    var out = []
+    for (_, value) in input.enumerated() {
+        let result = f(value)
+        if result != nil { out.append(result) }
+    }
+    return out
+}
+func flatMap(_ input: Table, _ f: Any) -> Table {
+    validate(input)
+    var out = []
+    for (_, value) in input.enumerated() {
+        let result = f(value)
+        validate(result)
+        for (_, item) in result.enumerated() { out.append(item) }
+    }
+    return out
+}
+func filter(_ input: Table, _ f: Any) -> Table {
+    validate(input)
+    var out = []
+    for (_, value) in input.enumerated() {
+        if f(value) { out.append(value) }
+    }
+    return out
+}
+func reduce(_ input: Table, _ initial: Any, _ f: Any) -> Any {
+    validate(input)
+    var result = initial
+    for (_, value) in input.enumerated() { result = f(result, value) }
+    return result
+}
+func forEach(_ input: Table, _ f: Any) {
+    validate(input)
+    for (_, value) in input.enumerated() { f(value) }
+}
+func allSatisfy(_ input: Table, _ f: Any) -> Bool {
+    validate(input)
+    for (_, value) in input.enumerated() {
+        if !f(value) { return false }
+    }
+    return true
+}
+func first(_ input: Table) -> Any? {
+    let value = lookup(input, 1)
+    return value
+}
+func last(_ input: Table) -> Any? {
+    validate(input)
+    var result: Any? = nil
+    for (_, value) in input.enumerated() { result = value }
+    return result
+}
+func lastIndex(_ input: Table, _ item: Any) -> Double? {
+    validate(input)
+    var result: Double? = nil
+    for (i, value) in input.enumerated() {
+        if value == item { result = i }
+    }
+    return result
+}
+func containsWhere(_ input: Table, _ f: Any) -> Bool {
+    validate(input)
+    for (_, value) in input.enumerated() {
+        if f(value) { return true }
+    }
+    return false
+}
+func firstIndexWhere(_ input: Table, _ f: Any) -> Double? {
+    validate(input)
+    for (i, value) in input.enumerated() {
+        if f(value) { return i }
+    }
+    return nil
+}
+func firstWhere(_ input: Table, _ f: Any) -> Any? {
+    validate(input)
+    for (_, value) in input.enumerated() {
+        if f(value) { return value }
+    }
+    return nil
+}
+func lastIndexWhere(_ input: Table, _ f: Any) -> Double? {
+    validate(input)
+    var result: Double? = nil
+    for (i, value) in input.enumerated() {
+        if f(value) { result = i }
+    }
+    return result
+}
+func lastWhere(_ input: Table, _ f: Any) -> Any? {
+    validate(input)
+    var result: Any? = nil
+    for (_, value) in input.enumerated() {
+        if f(value) { result = value }
+    }
+    return result
+}
+func reversed(_ input: Table) -> Table {
+    validate(input)
+    var out = []
+    for (i, value) in input.enumerated() { out[i] = value }
+    let n = #out
+    let half = n ~/ 2
+    if half >= 1 {
+        for i in 1...half {
+            let j = n - i + 1
+            let value = out[i]
+            out[i] = out[j]
+            out[j] = value
+        }
+    }
+    return out
+}
+func keys(_ input: Table) -> Table {
+    var out = []
+    for (key, _) in entries(input) { out.append(key) }
+    return out
+}
+func values(_ input: Table) -> Table {
+    var out = []
+    for (_, value) in entries(input) { out.append(value) }
+    return out
+}
+func mapValues(_ input: Table, _ f: Any) -> Table {
+    var out = [:]
+    for (key, value) in entries(input) { out[key] = f(value) }
+    return out
+}
+func filterEntries(_ input: Table, _ f: Any) -> Table {
+    var out = [:]
+    for (key, value) in entries(input) {
+        if f(key, value) { out[key] = value }
+    }
+    return out
+}
+func forEachEntry(_ input: Table, _ f: Any) {
+    for (key, value) in entries(input) { f(key, value) }
+}
+func merge(_ input: Table, _ other: Table, _ f: Any? = nil) {
+    validate(input, true)
+    for (key, value) in entries(other) {
+        let (old, present) = lookup(input, key)
+        store(input, key, present && f != nil ? f(old, value) : value)
+    }
+}
+func updateValue(_ input: Table, _ value: Any?, _ key: Any) -> Any? {
+    let old = lookup(input, key)
+    store(input, key, value)
+    return old
+}
+func removeValue(_ input: Table, _ key: Any) -> Any? {
+    let old = lookup(input, key)
+    store(input, key, nil)
+    return old
+}
+func contentsEqual(_ input: Table, _ other: Table) -> Bool {
+    if count(input) != count(other) { return false }
+    for (key, value) in entries(input) {
+        let (right, present) = lookup(other, key)
+        if !present || value != right { return false }
+    }
+    return true
+}
+
+M.map = map
+M.compactMap = compactMap
+M.flatMap = flatMap
+M.filter = filter
+M.reduce = reduce
+M.forEach = forEach
+M.allSatisfy = allSatisfy
+M.first = first
+M.last = last
+M.lastIndex = lastIndex
+M.containsWhere = containsWhere
+M.firstIndexWhere = firstIndexWhere
+M.firstWhere = firstWhere
+M.lastIndexWhere = lastIndexWhere
+M.lastWhere = lastWhere
+M.reversed = reversed
+M.keys = keys
+M.values = values
+M.mapValues = mapValues
+M.filterEntries = filterEntries
+M.forEachEntry = forEachEntry
+M.merge = merge
+M.updateValue = updateValue
+M.removeValue = removeValue
+M.contentsEqual = contentsEqual

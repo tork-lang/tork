@@ -1,0 +1,4 @@
+// The nearest .torkrc wins, and "*" sets every rule: only UnusedLocal runs.
+let unread = undefinedGlobal
+let dup = [a: 1, a: 2]
+print(dup)

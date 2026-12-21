@@ -1,0 +1,57 @@
+// Counts the words in files, or in standard input with none, and prints the
+// most frequent ones.
+// Usage: tork run wordcount.tork [--top n] [file...]
+import IO.FileHandle
+import IO.FileManager
+import System
+import System.CommandLine
+
+func fail(_ message: String) -> Never {
+    let _ = try? FileHandle.standardError.write("wordcount: \(message)\n")
+    System.exit(1)
+}
+
+// Arguments: [1] is the script, as Swift's CommandLine.arguments[0].
+let args = CommandLine.arguments
+var top = 5
+var paths: [String] = []
+var i = 2
+while i <= #args {
+    if args[i] == "--top" {
+        top = Double(args[i + 1]) ?? fail("--top needs a number")
+        i += 2
+    } else {
+        paths.append(args[i])
+        i += 1
+    }
+}
+
+var counts: [String: Double] = [:]
+var total = 0
+
+func count(_ text: String) {
+    for word in text.lowercased().matches(of: "%a+") {
+        counts[word] = (counts[word] ?? 0) + 1
+        total += 1
+    }
+}
+
+if #paths == 0 {
+    count(try FileHandle.standardInput.readToEnd())
+}
+for path in paths {
+    count(FileManager.default.contents(atPath: path) ?? fail("cannot read \(path)"))
+}
+
+// Most frequent first; ties in alphabetical order.
+var words: [String] = []
+for (word, _) in counts {
+    words.append(word)
+}
+words.sort() { a, b in (counts[a] ?? 0) > (counts[b] ?? 0) || (counts[a] == counts[b] && a < b) }
+
+print("\(total) words, \(#words) distinct")
+for (rank, word) in words.enumerated() {
+    if rank > top { break }
+    print(String(format: "%3d  %-8s %d", rank, word, counts[word]))
+}

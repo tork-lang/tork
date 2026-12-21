@@ -1,0 +1,5 @@
+import "./a" as A
+let (ok, err) = pcall({ () in A.name })
+public let sawname = ok
+public let message = err
+public func hello() -> String { A.greet() }

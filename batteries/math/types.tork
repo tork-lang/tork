@@ -1,0 +1,1364 @@
+// Native isolated stream type, exposed through Math only.
+effect Random
+
+protocol RandomGenerator {
+    /// Constructs an independent xoshiro stream from the seed Double's bits.
+    ///
+    /// - Parameter seed: The seed.
+    @pure
+    @bounded
+    init(_ seed: Double)
+    /// Returns a whole-valued Double in the inclusive interval.
+    ///
+    /// Bounds must be finite integral Doubles in [-2^63, 2^63), ordered,
+    /// with a difference below 2^53. Invalid bounds raise an argument error.
+    ///
+    /// - Parameters:
+    ///   - lo: The lowest value.
+    ///   - hi: The highest value.
+    /// - Returns: The whole number, as a Double.
+    ///
+    ///     import Math
+    ///     let g = Math.RandomGenerator(42)
+    ///     print(type(of: g.wholeNumber(1, 1)))   // number
+    @bounded
+    @requires(lo <= hi)
+    @ensures(result >= lo && result <= hi)
+    func wholeNumber(_ lo: Double, _ hi: Double) -> Double
+    /// Returns the existing 53-bit uniform draw interpolated between bounds.
+    ///
+    /// - Parameters:
+    ///   - lo: The lower endpoint, default zero.
+    ///   - hi: The upper endpoint, default one.
+    /// - Returns: lo + u * (hi - lo), where 0 <= u < 1; rounding and
+    ///   nonfinite/reversed endpoints retain ordinary floating arithmetic.
+    ///
+    ///     import Math
+    ///     let g = Math.RandomGenerator(42)
+    ///     let x = g.double()
+    ///     print(x >= 0 && x < 1)   // true
+    @bounded
+    func double(_ lo: Double? = nil, _ hi: Double? = nil) -> Double
+    /// Returns a random boolean from the high bit of one draw.
+    ///
+    /// - Returns: The boolean.
+    ///
+    ///     import Math
+    ///     print(type(of: Math.RandomGenerator(42).bool()))   // boolean
+    @bounded
+    func bool() -> Bool
+}
+
+// Native Math userdata types: type metadata, exposed as Math members.
+protocol Vector4 {
+    /// Creates a four-component vector, from four numbers or from a vector and `w`.
+    ///
+    /// - Parameters:
+    ///   - x: The first component, or a vector of the first three.
+    ///   - y: The second component, or `w` after a vector.
+    ///   - z: The third component.
+    ///   - w: The fourth component.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4), Math.Vector4(Vector(1, 2, 3), 4))   // Vector4(1, 2, 3, 4) Vector4(1, 2, 3, 4)
+    @pure
+    @bounded
+    init(_ x: Any, _ y: Double, _ z: Double?, _ w: Double?)
+    /// The vector (0, 0, 0, 0).
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.zero)   // Vector4(0, 0, 0, 0)
+    static let zero: Vector4
+    /// The vector (1, 1, 1, 1).
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.one)   // Vector4(1, 1, 1, 1)
+    static let one: Vector4
+    /// The x component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4).x)   // 1
+    let x: Double
+    /// The y component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4).y)   // 2
+    let y: Double
+    /// The z component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4).z)   // 3
+    let z: Double
+    /// The w component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4).w)   // 4
+    let w: Double
+    /// Returns the dot product with another `Vector4`.
+    ///
+    /// - Parameter q: The other vector.
+    /// - Returns: The dot product.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.one.dot(Math.Vector4(1, 2, 3, 4)))   // 10
+    @pure
+    @bounded
+    func dot(_ q: Vector4) -> Double
+    /// Returns the vector's length.
+    ///
+    /// - Returns: The magnitude.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(2, 0, 0, 0).magnitude())   // 2
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    func magnitude() -> Double
+    /// Returns the square of the vector's length.
+    ///
+    /// - Returns: The squared magnitude.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 1, 1, 1).magnitudeSquared())   // 4
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    func magnitudeSquared() -> Double
+    /// Returns the unit vector of the same direction; the zero vector stays zero.
+    ///
+    /// - Returns: The unit vector.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(0, 0, 0, 3).normalized())   // Vector4(0, 0, 0, 1)
+    @pure
+    @bounded
+    func normalized() -> Vector4
+    /// Interpolates linearly to another `Vector4`.
+    ///
+    /// - Parameters:
+    ///   - to: The vector at `t` 1.
+    ///   - t: The position.
+    /// - Returns: The interpolated vector.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.zero.lerp(Math.Vector4(2, 2, 2, 2), 0.5))   // Vector4(1, 1, 1, 1)
+    @pure
+    @bounded
+    func lerp(_ to: Vector4, _ t: Double) -> Vector4
+    /// Returns the native vector of the first three components.
+    ///
+    /// - Returns: The vector.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(1, 2, 3, 4).xyz())   // 1, 2, 3
+    @pure
+    @bounded
+    func xyz() -> Vector
+    /// Adds two `Vector4`s component-wise.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.one + Math.Vector4.one)   // Vector4(2, 2, 2, 2)
+    @pure
+    @bounded
+    static func + (a: Vector4, b: Vector4) -> Vector4
+    /// Subtracts two `Vector4`s component-wise.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.one - Math.Vector4.one)   // Vector4(0, 0, 0, 0)
+    @pure
+    @bounded
+    static func - (a: Vector4, b: Vector4) -> Vector4
+    /// Multiplies component-wise by a `Vector4` or a number, on either side.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4.one * 3)   // Vector4(3, 3, 3, 3)
+    @pure
+    @bounded
+    static func * (a: Any, b: Any) -> Vector4
+    /// Divides component-wise by a `Vector4` or a number.
+    ///
+    ///     import Math
+    ///     print(Math.Vector4(2, 4, 6, 8) / 2)   // Vector4(1, 2, 3, 4)
+    @pure
+    @bounded
+    static func / (a: Vector4, b: Any) -> Vector4
+    /// Negates every component.
+    ///
+    ///     import Math
+    ///     print(-Math.Vector4.one)   // Vector4(-1, -1, -1, -1)
+    @pure
+    @bounded
+    static prefix func - (a: Vector4) -> Vector4
+}
+
+protocol Quaternion {
+    /// Creates a quaternion from its components, or the rotation by an angle around an axis.
+    ///
+    /// - Parameters:
+    ///   - x: The x component, or the rotation's axis (normalized first).
+    ///   - y: The y component, or the angle in radians after an axis.
+    ///   - z: The z component.
+    ///   - w: The w component.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion(Vector.zAxis, 0))   // Quaternion(0, 0, 0, 1)
+    @pure
+    @bounded
+    init(_ x: Any, _ y: Double, _ z: Double?, _ w: Double?)
+    /// The rotation by nothing, (0, 0, 0, 1).
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity)   // Quaternion(0, 0, 0, 1)
+    static let identity: Quaternion
+    /// Returns the shortest rotation taking one direction to another.
+    ///
+    /// - Parameters:
+    ///   - from: The first direction.
+    ///   - to: The second direction.
+    /// - Returns: The rotation.
+    ///
+    ///     import Math
+    ///     let q = Math.Quaternion.between(Vector.xAxis, Vector.yAxis)
+    ///     print((q * Vector.xAxis).y > 0.999)   // true
+    @pure
+    @bounded
+    static func between(_ from: Vector, _ to: Vector) -> Quaternion
+    /// The x component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.x)   // 0
+    let x: Double
+    /// The y component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.y)   // 0
+    let y: Double
+    /// The z component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.z)   // 0
+    let z: Double
+    /// The w component, read only.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.w)   // 1
+    let w: Double
+    /// Returns the conjugate, the same rotation reversed for a unit quaternion.
+    ///
+    /// - Returns: (-x, -y, -z, w).
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion(1, 2, 3, 4).conjugate())   // Quaternion(-1, -2, -3, 4)
+    @pure
+    @bounded
+    func conjugate() -> Quaternion
+    /// Returns the inverse, which undoes the rotation.
+    ///
+    /// - Returns: The inverse.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.inverse())   // Quaternion(-0, -0, -0, 1)
+    @pure
+    @bounded
+    func inverse() -> Quaternion
+    /// Returns the quaternion scaled to length 1.
+    ///
+    /// - Returns: The unit quaternion.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion(0, 0, 0, 2).normalized())   // Quaternion(0, 0, 0, 1)
+    @pure
+    @bounded
+    func normalized() -> Quaternion
+    /// Returns the quaternion's magnitude.
+    ///
+    /// - Returns: The magnitude.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion(0, 0, 0, 2).magnitude())   // 2
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    func magnitude() -> Double
+    /// Returns the dot product with another quaternion.
+    ///
+    /// - Parameter r: The other quaternion.
+    /// - Returns: The dot product.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.dot(Math.Quaternion.identity))   // 1
+    @pure
+    @bounded
+    func dot(_ r: Quaternion) -> Double
+    /// Interpolates spherically to another rotation, along the shorter arc.
+    ///
+    /// - Parameters:
+    ///   - to: The rotation at `t` 1.
+    ///   - t: The position.
+    /// - Returns: The interpolated rotation.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.slerp(Math.Quaternion.identity, 0.5))   // Quaternion(0, 0, 0, 1)
+    @pure
+    @bounded
+    func slerp(_ to: Quaternion, _ t: Double) -> Quaternion
+    /// Returns the rotation's angle, in radians.
+    ///
+    /// - Returns: The angle.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion(Vector.zAxis, Math.pi).angle() == Math.pi)   // true
+    @pure
+    @bounded
+    func angle() -> Double
+    /// Returns the rotation's unit axis; the x axis for the identity.
+    ///
+    /// - Returns: The axis.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity.axis())   // 1, 0, 0
+    @pure
+    @bounded
+    func axis() -> Vector
+    /// Composes two rotations: `q * r` is `r`'s rotation, then `q`'s.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity * Math.Quaternion.identity)   // Quaternion(0, 0, 0, 1)
+    @pure
+    @bounded
+    static func * (a: Quaternion, b: Quaternion) -> Quaternion
+    /// Rotates a vector, as `q * v`.
+    ///
+    ///     import Math
+    ///     print(Math.Quaternion.identity * Vector(1, 2, 3))   // 1, 2, 3
+    @pure
+    @bounded
+    static func * (a: Quaternion, b: Vector) -> Vector
+}
+
+protocol Matrix {
+    /// Creates a 4×4 matrix from 16 numbers, column by column, or the identity.
+    ///
+    /// - Parameter t: The numbers; the identity when omitted.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix().element(1, 1))   // 1
+    @pure
+    @bounded
+    init(_ t: [Double]? = nil)
+    /// The 4×4 identity matrix.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.identity.determinant())   // 1
+    static let identity: Matrix
+    /// Returns the matrix that moves points by a vector.
+    ///
+    /// - Parameter v: The offset.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.translation(Vector(1, 2, 3)).transform(Vector.zero))   // 1, 2, 3
+    @pure
+    @bounded
+    static func translation(_ v: Vector) -> Matrix
+    /// Returns the matrix that scales by a vector or a number.
+    ///
+    /// - Parameter s: The scale, per axis or for all.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.scale(2).transform(Vector.one))   // 2, 2, 2
+    @pure
+    @bounded
+    static func scale(_ s: Any) -> Matrix
+    /// Returns a rotation matrix, from a `Quaternion` or from an axis and an angle.
+    ///
+    /// - Parameters:
+    ///   - q: The quaternion, or the axis.
+    ///   - angle: The angle in radians after an axis.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.rotation(Math.Quaternion.identity).determinant())   // 1
+    @pure
+    @bounded
+    static func rotation(_ q: Any, _ angle: Double?) -> Matrix
+    /// Returns a right-handed perspective projection, with clip depth -1 through 1.
+    ///
+    /// - Parameters:
+    ///   - fovy: The vertical field of view, in radians.
+    ///   - aspect: Width over height.
+    ///   - near: The near plane's distance.
+    ///   - far: The far plane's distance.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Matrix.perspective(Math.pi / 2, 1, 1, 10).element(1, 1)))   // 1
+    @pure
+    @bounded
+    static func perspective(_ fovy: Double, _ aspect: Double, _ near: Double, _ far: Double) -> Matrix
+    /// Returns an orthographic projection, with the same conventions as `perspective`.
+    ///
+    /// - Parameters:
+    ///   - left: The left plane.
+    ///   - right: The right plane.
+    ///   - bottom: The bottom plane.
+    ///   - top: The top plane.
+    ///   - near: The near plane.
+    ///   - far: The far plane.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.orthographic(-1, 1, -1, 1, -1, 1).element(1, 1))   // 1
+    @pure
+    @bounded
+    static func orthographic(_ left: Double, _ right: Double, _ bottom: Double, _ top: Double, _ near: Double, _ far: Double) -> Matrix
+    /// Returns a view matrix at a point, looking at a target down -z.
+    ///
+    /// - Parameters:
+    ///   - eye: The viewer's position.
+    ///   - target: The point looked at.
+    ///   - up: The up direction.
+    /// - Returns: The matrix.
+    ///
+    ///     import Math
+    ///     let m = Math.Matrix.lookAt(Vector(0, 0, 5), Vector.zero, Vector.yAxis)
+    ///     print(m.transform(Vector.zero))   // 0, 0, -5
+    @pure
+    @bounded
+    static func lookAt(_ eye: Vector, _ target: Vector, _ up: Vector) -> Matrix
+    /// Returns one element, 1-based.
+    ///
+    /// - Parameters:
+    ///   - row: The row, from 1 through 4.
+    ///   - column: The column, from 1 through 4.
+    /// - Returns: The element.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix().element(2, 2), Math.Matrix().element(1, 2))   // 1 0
+    @pure
+    @bounded
+    func element(_ row: Double, _ column: Double) -> Double
+    /// Returns a point transformed, with w = 1, divided by the result's w when that is not 0 or 1.
+    ///
+    /// - Parameter point: The point.
+    /// - Returns: The transformed point.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.translation(Vector.xAxis).transform(Vector.zero))   // 1, 0, 0
+    @pure
+    @bounded
+    func transform(_ point: Vector) -> Vector
+    /// Returns a direction transformed, with w = 0, so translation does not apply.
+    ///
+    /// - Parameter v: The direction.
+    /// - Returns: The transformed direction.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.translation(Vector.xAxis).transformDirection(Vector.yAxis))   // 0, 1, 0
+    @pure
+    @bounded
+    func transformDirection(_ v: Vector) -> Vector
+    /// Returns the transposed matrix.
+    ///
+    /// - Returns: The transpose.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.translation(Vector.xAxis).transposed().element(4, 1))   // 1
+    @pure
+    @bounded
+    func transposed() -> Matrix
+    /// Returns the matrix's determinant.
+    ///
+    /// - Returns: The determinant.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.scale(2).determinant())   // 8
+    @pure
+    @bounded
+    func determinant() -> Double
+    /// Returns the inverse matrix.
+    ///
+    /// - Returns: The inverse, or nil when the matrix is singular.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix.scale(0).inverse())   // nil
+    @pure
+    @bounded
+    func inverse() -> Matrix?
+    /// Returns the 16 numbers, column by column.
+    ///
+    /// - Returns: The array.
+    ///
+    ///     import Math
+    ///     print(#Math.Matrix().toArray())   // 16
+    @pure
+    @bounded
+    func toArray() -> [Double]
+    /// Multiplies two matrices.
+    ///
+    ///     import Math
+    ///     print((Math.Matrix.scale(2) * Math.Matrix.scale(3)).determinant())   // 216
+    @pure
+    @bounded
+    static func * (a: Matrix, b: Matrix) -> Matrix
+    /// Transforms a `Vector4`.
+    ///
+    ///     import Math
+    ///     print(Math.Matrix() * Math.Vector4.one)   // Vector4(1, 1, 1, 1)
+    @pure
+    @bounded
+    static func * (a: Matrix, b: Vector4) -> Vector4
+}
+
+/// Returns the absolute value of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.abs(-3))   // 3
+@pure
+@bounded
+let abs: (Double) -> Double
+/// Returns the arc cosine of a number, in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.acos(1))   // 0
+@pure
+@bounded
+let acos: (Double) -> Double
+/// Returns the arc sine of a number, in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.asin(0))   // 0
+@pure
+@bounded
+let asin: (Double) -> Double
+/// Returns the arc tangent of a number, in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.atan(0))   // 0
+@pure
+@bounded
+let atan: (Double) -> Double
+/// Returns the angle of the point (x, y), in radians, using both signs for the quadrant.
+///
+/// - Parameters:
+///   - y: The y coordinate.
+///   - x: The x coordinate.
+/// - Returns: The angle, from -π through π.
+///
+///     import Math
+///     print(Math.atan2(0, -1) == Math.pi)   // true
+@pure
+@bounded
+let atan2: (Double, Double) -> Double
+/// Returns the cube root of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The cube root.
+///
+///     import Math
+///     print(Math.cbrt(8))   // 2
+@pure
+@bounded
+let cbrt: (Double) -> Double
+/// Returns the smallest whole number not less than a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.ceil(1.2), Math.ceil(-1.2))   // 2 -1
+@pure
+@bounded
+let ceil: (Double) -> Double
+/// Returns a number limited to a range.
+///
+/// - Parameters:
+///   - x: The number.
+///   - min: The lower bound.
+///   - max: The upper bound, not less than `min`.
+/// - Returns: `min` when `x` is below it, `max` when above, and `x` otherwise.
+/// - Throws: An error when `max` is less than `min`.
+///
+///     import Math
+///     print(Math.clamped(5, 0, 3))   // 3
+@pure
+@bounded
+@requires(min <= max)
+let clamped: (Double, min: Double, max: Double) -> Double
+/// Returns the cosine of an angle in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.cos(0))   // 1
+@pure
+@bounded
+let cos: (Double) -> Double
+/// Returns the hyperbolic cosine of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.cosh(0))   // 1
+@pure
+@bounded
+let cosh: (Double) -> Double
+/// Converts an angle from radians to degrees.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.degrees(Math.pi))   // 180
+@pure
+@bounded
+let degrees: (Double) -> Double
+/// Euler's number, the base of natural logarithms.
+///
+///     import Math
+///     print(Math.e > 2.71 && Math.e < 2.72)   // true
+let e: Double
+/// Returns e raised to a power.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.exp(0))   // 1
+@pure
+@bounded
+let exp: (Double) -> Double
+/// Returns the largest whole number not greater than a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.floor(1.8), Math.floor(-1.2))   // 1 -2
+@pure
+@bounded
+let floor: (Double) -> Double
+/// Splits a number into a fraction and a power of two: x = m * 2^e.
+///
+/// - Parameter x: The number.
+/// - Returns: `m`, with an absolute value from 0.5 up to 1 (0 for 0), and `e`.
+///
+///     import Math
+///     print(Math.fractionAndExponent(8))   // 0.5 4
+@pure
+@bounded
+let fractionAndExponent: (Double) -> (Double, Double)
+/// Returns the Euclidean hypotenuse `sqrt(x*x + y*y)` without undue overflow.
+///
+/// - Parameters:
+///   - x: First leg.
+///   - y: Second leg.
+/// - Returns: The hypotenuse.
+///
+///     import Math
+///     print(Math.hypot(3, 4))   // 5
+@pure
+@bounded
+@ensures(result >= 0)
+let hypot: (Double, Double) -> Double
+/// Positive infinity.
+///
+///     import Math
+///     print(Math.infinity > 1e308)   // true
+let infinity: Double
+/// Splits a number into its whole part and its fraction.
+///
+/// - Parameter x: The number.
+/// - Returns: The whole part, toward zero, and the rest, with the sign of `x`.
+///
+///     import Math
+///     print(Math.integerAndFraction(3.25))   // 3 0.25
+@pure
+@bounded
+let integerAndFraction: (Double) -> (Double, Double)
+/// Returns whether two numbers are within `tolerance` of each other (default `1e-9`).
+///
+/// - Parameters:
+///   - a: First number.
+///   - b: Second number.
+///   - tolerance: Maximum allowed difference; `1e-9` when omitted.
+/// - Returns: Whether `abs(a - b) <= tolerance`.
+///
+///     import Math
+///     print(Math.isApproximatelyEqual(0.1 + 0.2, 0.3))   // true
+@pure
+@bounded
+let isApproximatelyEqual: (Double, Double, tolerance: Double?) -> Bool
+/// Returns whether a number is neither infinite nor NaN.
+///
+/// - Parameter x: The number.
+/// - Returns: Whether it is finite.
+///
+///     import Math
+///     print(Math.isFinite(1), Math.isFinite(Math.infinity))   // true false
+@pure
+@bounded
+let isFinite: (Double) -> Bool
+/// Returns whether a number is an infinity.
+///
+/// - Parameter x: The number.
+/// - Returns: Whether it is infinite.
+///
+///     import Math
+///     print(Math.isInfinite(-Math.infinity))   // true
+@pure
+@bounded
+let isInfinite: (Double) -> Bool
+/// Returns whether a number is NaN.
+///
+/// - Parameter x: The number.
+/// - Returns: Whether it is NaN.
+///
+///     import Math
+///     print(Math.isNaN(0 / 0), Math.isNaN(1))   // true false
+@pure
+@bounded
+let isNaN: (Double) -> Bool
+/// Interpolates linearly between two numbers.
+///
+/// - Parameters:
+///   - a: The value at `t` 0.
+///   - b: The value at `t` 1, returned exactly there.
+///   - t: The position.
+/// - Returns: `a + (b - a) * t`.
+///
+///     import Math
+///     print(Math.lerp(10, 20, 0.25))   // 12.5
+@pure
+@bounded
+let lerp: (Double, Double, Double) -> Double
+/// Returns the logarithm of a number.
+///
+/// - Parameters:
+///   - x: The number.
+///   - base: The base; e when omitted.
+/// - Returns: The logarithm.
+///
+///     import Math
+///     print(Math.log(8, 2), Math.log(1))   // 3 0
+@pure
+@bounded
+let log: (Double, Double?) -> Double
+/// Returns the base-10 logarithm of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.log10(1000))   // 3
+@pure
+@bounded
+let log10: (Double) -> Double
+/// Returns the base-2 logarithm of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.log2(8))   // 3
+@pure
+@bounded
+let log2: (Double) -> Double
+/// Maps a number from one range to another, linearly.
+///
+/// - Parameters:
+///   - x: The number.
+///   - inMin: The start of its range.
+///   - inMax: The end of its range.
+///   - outMin: The start of the target range.
+///   - outMax: The end of the target range.
+/// - Returns: The number at the same position in the target range.
+///
+///     import Math
+///     print(Math.map(5, 0, 10, 0, 100))   // 50
+@pure
+@bounded
+let map: (Double, Double, Double, Double, Double) -> Double
+/// Returns the largest of its arguments.
+///
+/// - Parameter values: One or more numbers.
+/// - Returns: The largest.
+///
+///     import Math
+///     print(Math.max(3, 7, 5))   // 7
+@pure
+@bounded
+let max: (Double, Double...) -> Double
+/// Returns the smallest of its arguments.
+///
+/// - Parameter values: One or more numbers.
+/// - Returns: The smallest.
+///
+///     import Math
+///     print(Math.min(3, 7, 5))   // 3
+@pure
+@bounded
+let min: (Double, Double...) -> Double
+/// A NaN, the number that is not equal to itself.
+///
+///     import Math
+///     print(Math.nan == Math.nan)   // false
+let nan: Double
+/// Returns Perlin noise at a point in one, two or three dimensions.
+///
+/// - Parameters:
+///   - x: The first coordinate.
+///   - y: The second coordinate; 0 when omitted.
+///   - z: The third coordinate; 0 when omitted.
+/// - Returns: A value from about -1 through 1, 0 at whole coordinates.
+///
+///     import Math
+///     print(Math.noise(1, 2, 3))   // 0
+@pure
+@bounded
+let noise: (Double, Double?, Double?) -> Double
+/// The golden ratio, (1 + √5) / 2.
+///
+///     import Math
+///     print(Math.floor(Math.phi * 1000))   // 1618
+let phi: Double
+/// The ratio of a circle's circumference to its diameter.
+///
+///     import Math
+///     print(Math.floor(Math.pi * 100))   // 314
+let pi: Double
+/// Converts an angle from degrees to radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.radians(180) == Math.pi)   // true
+@pure
+@bounded
+let radians: (Double) -> Double
+/// Returns a pseudo-random number.
+///
+/// With no argument it is a number from 0 up to 1; `Math.random(upTo: n)` is a
+/// whole number from 1 through `n`; `Math.random(from: a, to: b)` is a whole
+/// number from `a` through `b`.
+///
+/// - Parameters:
+///   - lower: The lowest whole number, or the highest when it is the only one.
+///   - upper: The highest whole number.
+/// - Returns: The number.
+///
+///     import Math
+///     let r = Math.random(from: 1, to: 6)
+///     print(r >= 1 && r <= 6)   // true
+@bounded
+@effect(Random)
+let random: (() -> Double) & ((upTo: Double) -> Double) & ((from: Double, to: Double) -> Double)
+/// Returns the nearest whole number, halves away from zero.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.round(2.5), Math.round(-2.5))   // 3 -3
+@pure
+@bounded
+let round: (Double) -> Double
+/// Returns a number times a power of two, written `Math.scale(m, byPowerOfTwo: e)`.
+///
+/// - Parameters:
+///   - m: The number.
+///   - exponent: The power of two.
+/// - Returns: `m * 2^exponent`.
+///
+///     import Math
+///     print(Math.scale(0.5, byPowerOfTwo: 4))   // 8
+@pure
+@bounded
+let scale: (Double, byPowerOfTwo: Double) -> Double
+/// Seeds `Math.random`'s generator, so the same seed gives the same numbers.
+///
+/// - Parameter seed: The seed.
+///
+///     import Math
+///     Math.seedRandom(7)
+///     let a = Math.random()
+///     Math.seedRandom(7)
+///     print(Math.random() == a)   // true
+@bounded
+@effect(Random)
+let seedRandom: (Double) -> ()
+/// Returns the sign of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: -1, 0 or 1.
+///
+///     import Math
+///     print(Math.sign(-3), Math.sign(0), Math.sign(2))   // -1 0 1
+@pure
+@bounded
+let sign: (Double) -> Double
+/// Returns the sine of an angle in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.sin(0))   // 0
+@pure
+@bounded
+let sin: (Double) -> Double
+/// Returns the hyperbolic sine of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.sinh(0))   // 0
+@pure
+@bounded
+let sinh: (Double) -> Double
+/// Returns the square root of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.sqrt(16))   // 4
+@pure
+@bounded
+let sqrt: (Double) -> Double
+/// The square root of 2.
+///
+///     import Math
+///     print(Math.floor(Math.sqrt2 * 1000))   // 1414
+let sqrt2: Double
+/// Returns the tangent of an angle in radians.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.tan(0))   // 0
+@pure
+@bounded
+let tan: (Double) -> Double
+/// Returns the hyperbolic tangent of a number.
+///
+/// - Parameter x: The number.
+/// - Returns: The result.
+///
+///     import Math
+///     print(Math.tanh(0))   // 0
+@pure
+@bounded
+let tanh: (Double) -> Double
+/// The ratio of a circle's circumference to its radius, 2π.
+///
+///     import Math
+///     print(Math.tau == 2 * Math.pi)   // true
+let tau: Double
+/// Returns the integer part of a number by rounding toward zero.
+///
+/// - Parameter x: The number.
+/// - Returns: The truncated number.
+///
+///     import Math
+///     print(Math.trunc(3.9), Math.trunc(-3.9))   // 3 -3
+@pure
+@bounded
+let trunc: (Double) -> Double
+/// Returns the remainder of a division truncated toward zero, with the dividend's sign.
+///
+/// `%` is the floored remainder, with the divisor's sign.
+///
+/// - Parameters:
+///   - x: The dividend.
+///   - y: The divisor.
+/// - Returns: `x - y * trunc(x / y)`.
+///
+///     import Math
+///     print(Math.truncatingRemainder(-7, 2), -7 % 2)   // -1 1
+@pure
+@bounded
+let truncatingRemainder: (Double, Double) -> Double
+/// Returns the interpolation position, or zero for equal endpoints.
+///
+/// - Returns: The result.
+@pure
+@bounded
+let inverseLerp: (Double, Double, Double) -> Double
+/// Returns a cubic smooth step between two edges.
+///
+/// - Returns: The result.
+@pure
+@bounded
+let smoothstep: (Double, Double, Double) -> Double
+/// Evaluates a cubic Bézier curve through numbers or vectors.
+///
+/// - Returns: The result.
+@pure
+@bounded
+let bezier: ((Double, Double, Double, Double, Double) -> Double) & ((Vector, Vector, Vector, Vector, Double) -> Vector)
+/// Evaluates a Catmull-Rom spline segment.
+///
+/// - Returns: The result.
+@pure
+@bounded
+let catmullRom: ((Double, Double, Double, Double, Double) -> Double) & ((Vector, Vector, Vector, Vector, Double) -> Vector)
+/// Returns where a ray meets a plane, as a distance along the ray.
+///
+/// - Parameters:
+///   - origin: The ray's start.
+///   - direction: The ray's direction; `t` is in its units.
+///   - point: A point of the plane.
+///   - normal: The plane's normal.
+/// - Returns: `t >= 0`, or nil when the ray misses.
+///
+///     import Math
+///     print(Math.rayPlane(Vector.zero, Vector.yAxis, Vector(0, 2, 0), Vector.yAxis))   // 2
+@pure
+@bounded
+let rayPlane: (Vector, Vector, Vector, Vector) -> Double?
+/// Returns the nearest point where a ray meets a sphere, as a distance along the ray.
+///
+/// - Parameters:
+///   - origin: The ray's start.
+///   - direction: The ray's direction.
+///   - center: The sphere's center.
+///   - radius: The sphere's radius.
+/// - Returns: The nearest `t >= 0`, or nil.
+///
+///     import Math
+///     print(Math.raySphere(Vector.zero, Vector.xAxis, Vector(5, 0, 0), 1))   // 4
+@pure
+@bounded
+let raySphere: (Vector, Vector, Vector, Double) -> Double?
+/// Returns the nearest point where a ray meets an axis-aligned box.
+///
+/// - Parameters:
+///   - origin: The ray's start.
+///   - direction: The ray's direction.
+///   - min: The box's lowest corner.
+///   - max: The box's highest corner.
+/// - Returns: The nearest `t >= 0`, or nil.
+///
+///     import Math
+///     print(Math.rayBox(Vector.zero, Vector.xAxis, Vector(2, -1, -1), Vector(3, 1, 1)))   // 2
+@pure
+@bounded
+let rayBox: (Vector, Vector, Vector, Vector) -> Double?
+/// Returns where a ray meets a triangle, as a distance along the ray.
+///
+/// - Parameters:
+///   - origin: The ray's start.
+///   - direction: The ray's direction.
+///   - a: The first corner.
+///   - b: The second corner.
+///   - c: The third corner.
+/// - Returns: `t >= 0`, or nil.
+///
+///     import Math
+///     print(Math.rayTriangle(Vector(0.2, 0.2, -1), Vector.zAxis, Vector.zero, Vector.xAxis, Vector.yAxis))   // 1
+@pure
+@bounded
+let rayTriangle: (Vector, Vector, Vector, Vector, Vector) -> Double?
+/// Returns the point of a segment closest to a point.
+///
+/// - Parameters:
+///   - p: The point.
+///   - a: The segment's start.
+///   - b: The segment's end.
+/// - Returns: The closest point.
+///
+///     import Math
+///     print(Math.closestPointOnSegment(Vector(1, 5, 0), Vector.zero, Vector(2, 0, 0)))   // 1, 0, 0
+@pure
+@bounded
+let closestPointOnSegment: (Vector, Vector, Vector) -> Vector
+
+/// Easing curves on zero through one.
+let Easing: {
+    /// Returns `t` unchanged.
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.linear(0)), Math.round(Math.Easing.linear(1)))   // 0 1
+    linear: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quad curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inQuad(0)), Math.round(Math.Easing.inQuad(1)))   // 0 1
+    inQuad: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quad curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outQuad(0)), Math.round(Math.Easing.outQuad(1)))   // 0 1
+    outQuad: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quad curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutQuad(0)), Math.round(Math.Easing.inOutQuad(1)))   // 0 1
+    inOutQuad: @pure @bounded (Any, Double) -> Double,
+    /// Returns the cubic curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inCubic(0)), Math.round(Math.Easing.inCubic(1)))   // 0 1
+    inCubic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the cubic curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outCubic(0)), Math.round(Math.Easing.outCubic(1)))   // 0 1
+    outCubic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the cubic curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutCubic(0)), Math.round(Math.Easing.inOutCubic(1)))   // 0 1
+    inOutCubic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quart curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inQuart(0)), Math.round(Math.Easing.inQuart(1)))   // 0 1
+    inQuart: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quart curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outQuart(0)), Math.round(Math.Easing.outQuart(1)))   // 0 1
+    outQuart: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quart curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutQuart(0)), Math.round(Math.Easing.inOutQuart(1)))   // 0 1
+    inOutQuart: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quint curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inQuint(0)), Math.round(Math.Easing.inQuint(1)))   // 0 1
+    inQuint: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quint curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outQuint(0)), Math.round(Math.Easing.outQuint(1)))   // 0 1
+    outQuint: @pure @bounded (Any, Double) -> Double,
+    /// Returns the quint curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutQuint(0)), Math.round(Math.Easing.inOutQuint(1)))   // 0 1
+    inOutQuint: @pure @bounded (Any, Double) -> Double,
+    /// Returns the sine curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inSine(0)), Math.round(Math.Easing.inSine(1)))   // 0 1
+    inSine: @pure @bounded (Any, Double) -> Double,
+    /// Returns the sine curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outSine(0)), Math.round(Math.Easing.outSine(1)))   // 0 1
+    outSine: @pure @bounded (Any, Double) -> Double,
+    /// Returns the sine curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutSine(0)), Math.round(Math.Easing.inOutSine(1)))   // 0 1
+    inOutSine: @pure @bounded (Any, Double) -> Double,
+    /// Returns the expo curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inExpo(0)), Math.round(Math.Easing.inExpo(1)))   // 0 1
+    inExpo: @pure @bounded (Any, Double) -> Double,
+    /// Returns the expo curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outExpo(0)), Math.round(Math.Easing.outExpo(1)))   // 0 1
+    outExpo: @pure @bounded (Any, Double) -> Double,
+    /// Returns the expo curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutExpo(0)), Math.round(Math.Easing.inOutExpo(1)))   // 0 1
+    inOutExpo: @pure @bounded (Any, Double) -> Double,
+    /// Returns the circ curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inCirc(0)), Math.round(Math.Easing.inCirc(1)))   // 0 1
+    inCirc: @pure @bounded (Any, Double) -> Double,
+    /// Returns the circ curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outCirc(0)), Math.round(Math.Easing.outCirc(1)))   // 0 1
+    outCirc: @pure @bounded (Any, Double) -> Double,
+    /// Returns the circ curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutCirc(0)), Math.round(Math.Easing.inOutCirc(1)))   // 0 1
+    inOutCirc: @pure @bounded (Any, Double) -> Double,
+    /// Returns the back curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inBack(0)), Math.round(Math.Easing.inBack(1)))   // 0 1
+    inBack: @pure @bounded (Any, Double) -> Double,
+    /// Returns the back curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outBack(0)), Math.round(Math.Easing.outBack(1)))   // 0 1
+    outBack: @pure @bounded (Any, Double) -> Double,
+    /// Returns the back curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutBack(0)), Math.round(Math.Easing.inOutBack(1)))   // 0 1
+    inOutBack: @pure @bounded (Any, Double) -> Double,
+    /// Returns the elastic curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inElastic(0)), Math.round(Math.Easing.inElastic(1)))   // 0 1
+    inElastic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the elastic curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outElastic(0)), Math.round(Math.Easing.outElastic(1)))   // 0 1
+    outElastic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the elastic curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutElastic(0)), Math.round(Math.Easing.inOutElastic(1)))   // 0 1
+    inOutElastic: @pure @bounded (Any, Double) -> Double,
+    /// Returns the bounce curve, easing in (slow at the start).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inBounce(0)), Math.round(Math.Easing.inBounce(1)))   // 0 1
+    inBounce: @pure @bounded (Any, Double) -> Double,
+    /// Returns the bounce curve, easing out (slow at the end).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.outBounce(0)), Math.round(Math.Easing.outBounce(1)))   // 0 1
+    outBounce: @pure @bounded (Any, Double) -> Double,
+    /// Returns the bounce curve, easing in and out (slow at both ends).
+    ///
+    /// - Parameter t: The position, from 0 through 1.
+    /// - Returns: The eased position; 0 at 0 and 1 at 1.
+    ///
+    ///     import Math
+    ///     print(Math.round(Math.Easing.inOutBounce(0)), Math.round(Math.Easing.inOutBounce(1)))   // 0 1
+    inOutBounce: @pure @bounded (Any, Double) -> Double,
+}
+
+/// Shuffles the contiguous sequence in place, respecting readonly tables.
+///
+/// - Parameter generator: An isolated generator; omitted or nil uses Math's default stream.
+@bounded
+@effect(Random)
+let shuffle: <T>([T], RandomGenerator?) -> ()
+/// Returns a fresh shuffled array of the contiguous sequence, without hash entries or a metatable.
+///
+/// - Returns: The shuffled copy.
+@bounded
+@effect(Random)
+let shuffled: <T>([T], RandomGenerator?) -> [T]
+/// Returns one element of the contiguous sequence, or nil when empty.
+///
+/// - Returns: The element, or nil.
+@bounded
+@effect(Random)
+let randomElement: <T>([T], RandomGenerator?) -> T?

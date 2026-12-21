@@ -1,0 +1,39 @@
+// The Bit32 library (docs/library/README.md): 32-bit unsigned results, the
+// conversions of negative, fractional and out-of-range numbers, and its
+// field errors. Calls in a loop also run the BUILTIN versions.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e
+}
+
+check(Bit32.bitAnd(0xFF, 0x0F, 0x3) .. Bit32.bitAnd() .. Bit32.bitOr() .. Bit32.bitXor(5, 3), "342949672950" .. "6", "and, or, xor and their empty cases")
+check(Bit32.bitNot(0), 4294967295, "results are unsigned")
+check(Bit32.bitAnd(-1) .. "," .. Bit32.bitAnd(2 ^ 32 + 5) .. "," .. Bit32.bitAnd(-1.5) .. "," .. Bit32.bitAnd(0 / 0), "4294967295,5,4294967295,0", "conversions wrap")
+check(Bit32.shiftedLeft(1, 31) .. "," .. Bit32.shiftedLeft(1, 32) .. "," .. Bit32.shiftedLeft(4, -1) .. "," .. Bit32.shiftedRight(1, -3), "2147483648,0,2,8", "shifts both ways")
+check(Bit32.arithmeticShiftedRight(0x80000000, 1) .. "," .. Bit32.arithmeticShiftedRight(0x80000000, 40) .. "," .. Bit32.arithmeticShiftedRight(8, 1), "3221225472,4294967295,4", "arithmetic shift")
+check(Bit32.rotatedLeft(0x80000001, 1) .. "," .. Bit32.rotatedRight(0x80000001, 1) .. "," .. Bit32.rotatedLeft(1, 33), "3,3221225472,2", "rotations")
+check(Bit32.bits(0xF0, 4, 4) .. "," .. Bit32.bits(0xFFFFFFFF, 0, 32) .. "," .. Bit32.replacingBits(0, 0xF, 4, 4), "15,4294967295,240", "fields")
+check(String(Bit32.hasCommonBits(1, 2)) .. Bit32.leadingZeroBitCount(1) .. "," .. Bit32.leadingZeroBitCount(0) .. "," .. Bit32.trailingZeroBitCount(8) .. "," .. Bit32.nonzeroBitCount(0xF0F0) .. "," .. Bit32.byteSwapped(0x01020304), "false31,32,3,8,67305985", "tests and counts")
+check(fails(Bit32.bits, 1, -1), "invalid argument #2 to 'bits' (field cannot be negative)", "a negative field")
+check(fails(Bit32.bits, 1, 0, 0), "invalid argument #3 to 'bits' (width must be positive)", "a zero width")
+check(fails(Bit32.bits, 1, 30, 4), "trying to access non-existent bits", "past bit 31")
+check(fails(Bit32.bits, 1, 2147483647, 1), "trying to access non-existent bits", "field + width overflow")
+check(fails(Bit32.bitAnd, "x"), "invalid argument #1 to 'bitAnd' (number expected, got string)", "not a number")
+var a = 0
+for i in 1...100 { a = Bit32.bitXor(a, Bit32.shiftedLeft(i, i % 7)) }
+check(a, 6649, "a loop of builtin calls")
+check(rawGet(_G, "bit32"), nil, "the old namespace is absent")
+let bits = Bit32.bitAnd
+for i in 1...100 { check(Bit32.bitAnd(i, 15), bits(i, 15), "builtin and first-class calls agree") }
+do {
+    let Bit32 = [bitAnd: { (_self: Any, x: Double, y: Double) in x + y }]
+    check(Bit32.bitAnd(3, 1), 4, "a local shadows the builtin namespace")
+}

@@ -1,0 +1,829 @@
+// Optional Set, Deque and OrderedDictionary (docs/batteries/foundation.md).
+let (M, _N) = ...
+
+@pure @bounded
+func quote(_ v: Any) -> String {
+    if type(of: v) == "string" { return String(format: "%q", v) }
+    return String(v)
+}
+
+// Elements of a Set or a raw table.
+@bounded
+func items(_ o: Any) -> Any {
+    if o is Set {
+        var t: [Any] = []
+        for (x, _) in o.storage { t.append(x) }
+        return t
+    }
+    return o
+}
+
+// ---- Set. ----
+
+/// A set of distinct values.
+///
+///     import Foundation
+///     let s = Foundation.Set([1, 2, 3])
+///     print(s.count(), s.contains(2))   // 3 true
+class Set<Element> {
+    private var storage: [Any: Bool] = [:]
+    private var size = 0
+
+    /// Creates a set of a table's elements `1...#t`.
+    ///
+    /// - Parameter t: The table or `Set`; empty when omitted.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Set([1, 1, 2]).count())   // 2
+    @bounded
+    init(_ t: Any? = nil) {
+        storage = [:]
+        size = 0
+        if t != nil {
+            for x in items(t) { insert(x) }
+        }
+    }
+
+    /// Returns the number of elements; `#s` gives the same.
+    ///
+    /// - Returns: The count.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.count())   // 3
+    @pure @bounded
+    func count() -> Double { size }
+
+    /// Returns whether the set has no elements.
+    ///
+    /// - Returns: Whether it is empty.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Set().isEmpty())   // true
+    @pure @bounded
+    func isEmpty() -> Bool { size == 0 }
+
+    /// Returns whether a value is in the set.
+    ///
+    /// - Parameter x: The value.
+    /// - Returns: Whether it is there.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.contains(4))   // false
+    @pure @bounded
+    func contains(_ x: Element) -> Bool { storage[x] != nil }
+
+    /// Adds a value.
+    ///
+    /// - Parameter x: The value.
+    /// - Returns: Whether it was new.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.insert(4), s.insert(4))   // true false
+    @discardableResult
+    @bounded
+    func insert(_ x: Element) -> Bool {
+        if storage[x] != nil { return false }
+        storage[x] = true
+        size += 1
+        return true
+    }
+
+    /// Removes a value.
+    ///
+    /// - Parameter x: The value.
+    /// - Returns: Whether it was there.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.remove(1), s.remove(1))   // true false
+    @discardableResult
+    @bounded
+    func remove(_ x: Element) -> Bool {
+        if storage[x] == nil { return false }
+        storage[x] = nil
+        size -= 1
+        return true
+    }
+
+    /// Removes every element from the set.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2])
+    ///     s.removeAll()
+    ///     print(s.isEmpty())   // true
+    @nothrow @bounded
+    func removeAll() {
+        storage = [:]
+        size = 0
+    }
+
+    /// Returns a new set of the elements in either.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    /// - Returns: The new `Set`.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.union([3, 4]).count())   // 4
+    @bounded
+    func union(_ o: Any) -> Set<Element> {
+        let out = Set(self)
+        out.formUnion(o)
+        return out
+    }
+
+    /// Returns a new set of the elements in both.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    /// - Returns: The new `Set`.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.intersection([2, 3, 4]).count())   // 2
+    @bounded
+    func intersection(_ o: Any) -> Set<Element> {
+        let other = o is Set ? o : Set(o)
+        let out = Set()
+        for (x, _) in storage {
+            if other.storage[x] != nil { out.insert(x) }
+        }
+        return out
+    }
+
+    /// Returns a new set of the elements not in another.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    /// - Returns: The new `Set`.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.subtracting([1]).count())   // 2
+    @bounded
+    func subtracting(_ o: Any) -> Set<Element> {
+        let out = Set(self)
+        out.subtract(o)
+        return out
+    }
+
+    /// Returns a new set of the elements in exactly one of the two.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    /// - Returns: The new `Set`.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.symmetricDifference([3, 4]).count())   // 3
+    @bounded
+    func symmetricDifference(_ o: Any) -> Set<Element> {
+        let other = o is Set ? o : Set(o)
+        let out = Set()
+        for (x, _) in storage {
+            if other.storage[x] == nil { out.insert(x) }
+        }
+        for (x, _) in other.storage {
+            if storage[x] == nil { out.insert(x) }
+        }
+        return out
+    }
+
+    /// Adds the elements of another, in place.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     s.formUnion([4])
+    ///     print(s.count())   // 4
+    @bounded
+    func formUnion(_ o: Any) {
+        for x in items(o) { insert(x) }
+    }
+
+    /// Keeps only the elements also in another, in place.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     s.formIntersection([1, 9])
+    ///     print(s.count())   // 1
+    @bounded
+    func formIntersection(_ o: Any) {
+        let other = o is Set ? o : Set(o)
+        for x in items(self) {
+            if other.storage[x] == nil { remove(x) }
+        }
+    }
+
+    /// Removes the elements of another, in place.
+    ///
+    /// - Parameter o: A `Set` or a table of elements.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     s.subtract([1, 2])
+    ///     print(s.count())   // 1
+    @bounded
+    func subtract(_ o: Any) {
+        for x in items(o) { remove(x) }
+    }
+
+    /// Returns whether every element is in another, written `s.isSubset(of: o)`.
+    ///
+    /// - Parameter other: A `Set` or a table of elements.
+    /// - Returns: Whether it is a subset.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.isSubset(of: [1, 2, 3, 4]))   // true
+    @bounded
+    func isSubset(of other: Any) -> Bool {
+        let o = other is Set ? other : Set(other)
+        for (x, _) in storage {
+            if o.storage[x] == nil { return false }
+        }
+        return true
+    }
+
+    /// Returns whether every element of another is in this set, written `s.isSuperset(of: o)`.
+    ///
+    /// - Parameter other: A `Set` or a table of elements.
+    /// - Returns: Whether it is a superset.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.isSuperset(of: [1, 2]))   // true
+    @bounded
+    func isSuperset(of other: Any) -> Bool {
+        for x in items(other) {
+            if storage[x] == nil { return false }
+        }
+        return true
+    }
+
+    /// Returns whether no element is in another, written `s.isDisjoint(with: o)`.
+    ///
+    /// - Parameter other: A `Set` or a table of elements.
+    /// - Returns: Whether they share none.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.isDisjoint(with: [7, 8]))   // true
+    @bounded
+    func isDisjoint(with other: Any) -> Bool {
+        for x in items(other) {
+            if storage[x] != nil { return false }
+        }
+        return true
+    }
+
+    /// Returns an array of the results of a function on each element.
+    ///
+    /// - Parameter f: The transform.
+    /// - Returns: A new raw array.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.map({ (x) in x * 2 }).count())   // 3
+    func map(_ f: Any) -> [Any] {
+        var out: [Any] = []
+        for (x, _) in storage { out[#out + 1] = f(x) }
+        return out
+    }
+
+    /// Returns a new set of the elements a predicate accepts.
+    ///
+    /// - Parameter f: The predicate.
+    /// - Returns: The new `Set`.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.filter({ (x) in x > 1 }).count())   // 2
+    func filter(_ f: Any) -> Set<Element> {
+        let out = Set()
+        for (x, _) in storage {
+            if f(x) { out.insert(x) }
+        }
+        return out
+    }
+
+    /// Returns the elements sorted, written `s.sorted(by: before)`.
+    ///
+    /// - Parameter before: Whether its first argument goes first; `<` when omitted.
+    /// - Returns: A new raw array.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(s.sorted().joined(separator: ","))   // 1,2,3
+    func sorted(by before: Any? = nil) -> [Element] {
+        var out: [Element] = []
+        for (x, _) in storage { out.append(x) }
+        out.sort(by: before)
+        return out
+    }
+
+    /// Calls a function with each element.
+    ///
+    /// - Parameter f: The function.
+    ///
+    ///     import Foundation
+    ///     var n = 0
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     s.forEach({ (x) in n += x })
+    ///     print(n)   // 6
+    func forEach(_ f: Any) {
+        for (x, _) in storage { f(x) }
+    }
+
+    /// Returns an iterator over the elements, so `for x in s` works.
+    ///
+    /// - Returns: The iterator.
+    ///
+    ///     import Foundation
+    ///     var n = 0
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     for x in s { n += x }
+    ///     print(n)   // 6
+    @pure @bounded
+    func makeIterator() -> Any { return next, storage, nil }
+
+    /// Returns the text `String(s)` gives.
+    ///
+    /// - Returns: The elements as a set literal.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Set([1])))   // Set([1])
+    @bounded
+    func description() -> String {
+        var parts: [String] = []
+        for (x, _) in storage { parts.append(quote(x)) }
+        return "Set([" .. parts.joined(separator: ", ") .. "])"
+    }
+
+    /// The number of elements.
+    ///
+    ///     import Foundation
+    ///     let s = Foundation.Set([1, 2, 3])
+    ///     print(#s)   // 3
+    @pure @bounded
+    static prefix func # (s: Set) -> Double { s.size }
+
+    /// Whether two sets have the same elements.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Set([1, 2]) == Foundation.Set([2, 1]))   // true
+    @bounded
+    static func == (a: Set, b: Set) -> Bool {
+        return a.size == b.size && a.isSubset(of: b)
+    }
+
+    /// The value `JSON.encode` writes for it: its elements, as an array.
+    static let __jsonvalue = { (s) in items(s) }
+}
+
+// ---- Deque: storage[head ... head + size - 1]. ----
+
+/// A double-ended queue, O(1) at both ends; `q[i]` reads and writes from the front, 1-based.
+///
+///     import Foundation
+///     let q = Foundation.Deque([1, 2])
+///     q.prepend(0)
+///     print(q[1], q.count())   // 0 3
+class Deque<Element> {
+    private var storage = [:]
+    private var head = 1
+    private var size = 0
+
+    /// Creates a deque, optionally populated from an array or iterable table.
+    ///
+    /// - Parameter elements: Initial elements in front-to-back order; empty when omitted.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Deque([1, 2]).count())   // 2
+    init(_ elements: Any? = nil) {
+        storage = [:]
+        head = 1
+        size = 0
+        if elements != nil {
+            for x in elements { append(x) }
+        }
+    }
+
+    /// Reads or writes the element at a position from the front, 1-based: `q[i]`.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     q.append(5)
+    ///     print(q[1])   // 5
+    subscript(i) {
+        get {
+            if type(of: i) != "number" || i < 1 || i > size { return nil }
+            return storage[head + i - 1]
+        }
+        set {
+            assert(type(of: i) == "number" && i >= 1 && i <= size, "Deque index out of range")
+            storage[head + i - 1] = newValue
+        }
+    }
+
+    /// Returns the number of elements; `#q` gives the same.
+    ///
+    /// - Returns: The count.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     print(q.count())   // 0
+    @pure @bounded
+    func count() -> Double { size }
+
+    /// Returns whether the deque has no elements.
+    ///
+    /// - Returns: Whether it is empty.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     print(q.isEmpty())   // true
+    @pure @bounded
+    func isEmpty() -> Bool { size == 0 }
+
+    /// Returns the first element.
+    ///
+    /// - Returns: It, or nil when empty.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1, 2])
+    ///     print(q.first())   // 1
+    @pure @bounded
+    func first() -> Element? { size > 0 ? storage[head] : nil }
+
+    /// Returns the last element.
+    ///
+    /// - Returns: It, or nil when empty.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1, 2])
+    ///     print(q.last())   // 2
+    @pure @bounded
+    func last() -> Element? { size > 0 ? storage[head + size - 1] : nil }
+
+    /// Adds an element at the back.
+    ///
+    /// - Parameter x: The element.
+    /// - Complexity: O(1).
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     q.append(1)
+    ///     print(q.last())   // 1
+    @bounded
+    func append(_ x: Element) {
+        storage[head + size] = x
+        size += 1
+    }
+
+    /// Adds an element at the front.
+    ///
+    /// - Parameter x: The element.
+    /// - Complexity: O(1).
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     q.prepend(1)
+    ///     print(q.first())   // 1
+    @bounded
+    func prepend(_ x: Element) {
+        head -= 1
+        storage[head] = x
+        size += 1
+    }
+
+    /// Removes and returns the first element.
+    ///
+    /// - Returns: It, or nil when empty.
+    /// - Complexity: O(1).
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1])
+    ///     print(q.popFirst(), q.popFirst())   // 1 nil
+    @discardableResult
+    @bounded
+    func popFirst() -> Element? {
+        if size == 0 { return nil }
+        let x = storage[head]
+        storage[head] = nil
+        head += 1
+        size -= 1
+        return x
+    }
+
+    /// Removes and returns the last element.
+    ///
+    /// - Returns: It, or nil when empty.
+    /// - Complexity: O(1).
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1, 2])
+    ///     print(q.popLast())   // 2
+    @discardableResult
+    @bounded
+    func popLast() -> Element? {
+        if size == 0 { return nil }
+        let at = head + size - 1
+        let x = storage[at]
+        storage[at] = nil
+        size -= 1
+        return x
+    }
+
+    /// Removes every element.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1])
+    ///     q.removeAll()
+    ///     print(q.isEmpty())   // true
+    @nothrow @bounded
+    func removeAll() {
+        storage = [:]
+        head = 1
+        size = 0
+    }
+
+    /// Returns a new array containing the elements from front to back.
+    ///
+    /// - Returns: The elements as a raw array.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Deque([1, 2]).toArray().joined(separator: ","))   // 1,2
+    @bounded
+    func toArray() -> [Element] {
+        var out: [Element] = []
+        for i in 1...size { out[i] = storage[head + i - 1] }
+        return out
+    }
+
+    /// Returns an iterator from the front, so `for x in q` works.
+    ///
+    /// - Returns: The iterator.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque([1, 2])
+    ///     var n = 0
+    ///     for x in q { n += x }
+    ///     print(n)   // 3
+    @pure @bounded
+    func makeIterator() -> Any {
+        var i = 0
+        return { () in
+            if i >= size { return nil }
+            i += 1
+            return storage[head + i - 1]
+        }
+    }
+
+    /// Returns the text `String(q)` gives.
+    ///
+    /// - Returns: The elements from the front.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Deque([1])))   // Deque([1])
+    @bounded
+    func description() -> String {
+        var parts: [String] = []
+        for i in 1...size { parts[i] = quote(storage[head + i - 1]) }
+        return "Deque([" .. parts.joined(separator: ", ") .. "])"
+    }
+
+    /// The number of elements.
+    ///
+    ///     import Foundation
+    ///     let q = Foundation.Deque()
+    ///     print(#q)   // 0
+    @pure @bounded
+    static prefix func # (d: Deque) -> Double { d.size }
+
+    /// The value `JSON.encode` writes for it: its elements from the front, as an array.
+    static let __jsonvalue = { (d) in
+        var t: [Any] = []
+        for i in 1...d.size { t[i] = d.storage[d.head + i - 1] }
+        return t
+    }
+}
+
+// ---- OrderedDictionary: keys in order, their positions, and values. ----
+
+/// A dictionary that iterates in insertion order; a store to an existing key keeps its place, and a removal is O(n).
+///
+///     import Foundation
+///     let o = Foundation.OrderedDictionary()
+///     o["b"] = 1
+///     o["a"] = 2
+///     print(o.keys().joined(separator: ","))   // b,a
+class OrderedDictionary<Key, Value> {
+    private var order = []
+    private var positions = [:]
+    private var storage = [:]
+
+    /// Reads, stores or removes (with nil) the value of a key: `o[k]`.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["x"] = 1
+    ///     print(o["x"])   // 1
+    subscript(k) {
+        get { storage[k] }
+        set { updateValue(newValue, forKey: k) }
+    }
+
+    /// Returns the number of keys; `#o` gives the same.
+    ///
+    /// - Returns: The count.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["x"] = 1
+    ///     print(o.count())   // 1
+    @pure @bounded
+    func count() -> Double { #order }
+
+    /// Returns whether it has no keys.
+    ///
+    /// - Returns: Whether it is empty.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     print(o.isEmpty())   // true
+    @pure @bounded
+    func isEmpty() -> Bool { #order == 0 }
+
+    /// Returns whether a key is present.
+    ///
+    /// - Parameter key: The key to look up.
+    /// - Returns: Whether the dictionary contains `key`.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["x"] = 1
+    ///     print(o.contains(key: "x"), o.contains(key: "y"))   // true false
+    @pure @bounded
+    func contains(key: Key) -> Bool { storage[key] != nil }
+
+    /// Stores a value for a key, written `o.updateValue(v, forKey: k)`.
+    ///
+    /// - Parameters:
+    ///   - v: The value; nil removes the key.
+    ///   - key: The key.
+    /// - Returns: The old value, or nil.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     print(o.updateValue(1, forKey: "x"), o.updateValue(2, forKey: "x"))   // nil 1
+    @discardableResult
+    @bounded
+    func updateValue(_ v: Value?, forKey key: Key) -> Value? {
+        let old = storage[key]
+        if v == nil {
+            if old != nil {
+                let at = positions[key]
+                order.remove(at: at)
+                positions[key] = nil
+                for i in at...#order { positions[order[i]] = i }
+            }
+        } else if old == nil {
+            order[#order + 1] = key
+            positions[key] = #order
+        }
+        storage[key] = v
+        return old
+    }
+
+    /// Removes a key, written `o.removeValue(forKey: k)`.
+    ///
+    /// - Parameter key: The key.
+    /// - Returns: The old value, or nil.
+    /// - Complexity: O(n).
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["x"] = 1
+    ///     print(o.removeValue(forKey: "x"), o.count())   // 1 0
+    @discardableResult
+    @bounded
+    func removeValue(forKey key: Key) -> Value? { updateValue(nil, forKey: key) }
+
+    /// Removes every key and value.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["x"] = 1
+    ///     o.removeAll()
+    ///     print(o.isEmpty())   // true
+    @nothrow @bounded
+    func removeAll() {
+        order = []
+        positions = [:]
+        storage = [:]
+    }
+
+    /// Returns the keys, in insertion order.
+    ///
+    /// - Returns: A new raw array.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["b"] = 1
+    ///     o["a"] = 2
+    ///     print(o.keys().joined(separator: ","))   // b,a
+    @bounded
+    func keys() -> [Key] {
+        var out: [Key] = []
+        for (i, key) in order.enumerated() { out[i] = key }
+        return out
+    }
+
+    /// Returns the values, in insertion order.
+    ///
+    /// - Returns: A new raw array.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["b"] = 1
+    ///     o["a"] = 2
+    ///     print(o.values().joined(separator: ","))   // 1,2
+    @bounded
+    func values() -> [Value] {
+        var out: [Value] = []
+        for (i, k) in order.enumerated() { out[i] = storage[k] }
+        return out
+    }
+
+    /// Calls a function with each key and value, in order.
+    ///
+    /// - Parameter f: The function, `f(k, v)`.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["b"] = 1
+    ///     o["a"] = 2
+    ///     var s = ""
+    ///     o.forEach({ (k, v) in s = s .. k })
+    ///     print(s)   // ba
+    func forEach(_ f: Any) {
+        for k in order { f(k, storage[k]) }
+    }
+
+    /// Returns an iterator over the pairs in order, so `for (k, v) in o` works.
+    ///
+    /// - Returns: The iterator.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["b"] = 1
+    ///     o["a"] = 2
+    ///     var s = ""
+    ///     for (k, v) in o { s = s .. k }
+    ///     print(s)   // ba
+    @pure @bounded
+    func makeIterator() -> Any {
+        var i = 0
+        return { () in
+            i += 1
+            let k = order[i]
+            if k == nil { return nil }
+            return k, storage[k]
+        }
+    }
+
+    /// Returns the text `String(o)` gives.
+    ///
+    /// - Returns: The pairs in order.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     o["a"] = 1
+    ///     print(String(o))   // ["a": 1]
+    @bounded
+    func description() -> String {
+        var parts: [String] = []
+        for k in order { parts.append(quote(k) .. ": " .. quote(storage[k])) }
+        if #parts == 0 { return "[:]" }
+        return "[" .. parts.joined(separator: ", ") .. "]"
+    }
+
+    /// The number of keys.
+    ///
+    ///     import Foundation
+    ///     let o = Foundation.OrderedDictionary()
+    ///     print(#o)   // 0
+    @pure @bounded
+    static prefix func # (d: OrderedDictionary) -> Double { #d.order }
+
+    /// The value `JSON.encode` writes for it: its pairs in insertion order.
+    static let __jsonvalue = { (d) in return d.storage, d.order }
+}
+
+M.Set = Set
+M.Deque = Deque
+M.OrderedDictionary = OrderedDictionary

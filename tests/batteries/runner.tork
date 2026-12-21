@@ -1,0 +1,55 @@
+// Runs the conformance suite through the Testing battery (docs/batteries/testing.md):
+//
+//   tork run runner.tork scripts <dir> <host> [host args...]
+//
+// Every .tork script in dir is a test at levels 1 and 2, passing when
+// `host [host args...] <script> <level>` exits 0 (`vm_test --run` is the
+// host). Test files run with `tork test` (docs/toolchain/test.md). Exits 1 when a
+// test fails.
+import IO
+import System
+import Foundation
+import Testing
+
+let fm = IO.FileManager.default
+let args = System.CommandLine.arguments
+
+func torkFiles(_ dir: String) throws -> [String] {
+    var files: [String] = []
+    for name in try fm.contentsOfDirectory(dir) {
+        if name.substring(from: -5) == ".tork" {
+            files.append(Foundation.Path(dir).appending(name).string)
+        }
+    }
+    return files
+}
+
+func scripts(_ dir: String, _ host: [String]) throws {
+    for path in try torkFiles(dir) {
+        for level in 1...2 {
+            Testing.test(Foundation.Path(path).lastComponent()! .. " at level " .. String(level)) {
+                let pipe = try System.Pipe()
+                let p = System.Process()
+                p.executablePath = host[1]
+                p.arguments = host.dropFirst()
+                p.arguments.append(path)
+                p.arguments.append(String(level))
+                p.standardOutput = pipe
+                p.standardError = pipe
+                try p.run()
+                let output = try pipe.fileHandleForReading.readToEnd()
+                p.waitUntilExit()
+                if p.terminationStatus != 0 || p.terminationReason != "exit" {
+                    Testing.fail(output.replacingMatches(of: "%s+$", with: ""))
+                }
+            }
+        }
+    }
+}
+
+if args[2] == "scripts" && #args >= 4 {
+    try scripts(args[3], args.dropFirst(3))
+    System.exit(Testing.run().failed > 0 ? 1 : 0)
+}
+print("usage: tork run runner.tork scripts <dir> <host> [args...]")
+System.exit(2)

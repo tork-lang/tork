@@ -1,0 +1,11 @@
+// MultilineStatement: a continued line not indented deeper. This file is
+// the one lint input that `tork fmt` would change, as it must.
+let total = 1 +
+2
+print(total)
+// An import group lists its names at one level, as `[` does: not reported.
+import Foundation.{
+    JSON,
+    Set,
+}
+print(JSON, Set)

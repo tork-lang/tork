@@ -1,0 +1,242 @@
+import Math
+import Math.sqrt
+// Standard Math (docs/library/math.md): native Vector operations, Vector4, Quaternion,
+// Matrix, interpolation, easing and the ray tests.
+
+func check(_ got: Any, _ want: Any) {
+    assert(got == want, "got \(String(got)), want \(String(want))")
+}
+func throws(_ f: Any, _ message: String) {
+    let (ok, e) = pcall(f)
+    assert(!ok && String(e).firstRange(of: message) != nil)
+}
+assert(rawGet(_G, "math") == nil && rawGet(_G, "vector") == nil)
+for name in ["pow", "remap", "Vector2", "Vector3"] {
+    assert(rawGet(Math, name) == nil)
+}
+let V = Vector
+
+func near(_ a: Double, _ b: Double) -> Bool { Math.abs(a - b) < 1e-5 }
+
+func nearv(_ a: Vector, _ b: Vector) -> Bool { Vector.magnitude(a - b) < 1e-5 }
+
+// vectors
+do {
+    let a = V(3, 4, 0)
+    check(a, Vector(3, 4, 0))
+    check(Vector(1, 2), Vector(1, 2, 0))
+    check(Vector.magnitude(a), 5)
+    check(Vector.magnitudeSquared(a), 25)
+    assert(nearv(Vector.normalized(a), V(0.6, 0.8, 0)))
+    assert(Math.isNaN(Vector.normalized(Vector.zero).x))
+    check(Vector.cross(V.xAxis, V.yAxis), V.zAxis)
+    check(Vector.dot(a, V(1, 1, 1)), 7)
+    check(Vector.distance(a, Vector.zero), 5)
+    check(Vector.lerp(a, Vector.zero, 0.5), V(1.5, 2, 0))
+    assert(near(Vector.angle(V.xAxis, V.yAxis), Math.pi / 2))
+    check(Vector.angle(V.xAxis, Vector.zero), 0)
+    check(Vector.projected(a, V.xAxis), V(3, 0, 0))
+    check(Vector.reflected(V(1, -1, 0), V.yAxis), V(1, 1, 0))
+    check(Vector.floor(Vector.abs(V(-1.5, 2.5, 0))), V(1, 2, 0))
+    check(Vector.clamped(a, V(0, 0, 1), V(1, 9, 9)), V(1, 4, 1))
+    check(Vector.min(a, V(5, 1, 5)), V(3, 1, 0))
+    // Names that are not methods keep the vector's error; components stay fields.
+    throws({ a.nothing }, "attempt to index vector with 'nothing'")
+    check(a.y, 4)
+}
+
+// Vector4
+do {
+    let p: Math.Vector4 = Math.Vector4(1, 2, 3, 4)
+    check(p.w, 4)
+    assert(p + p == p * 2 && 2 * p == p * 2)
+    assert(p - p == Math.Vector4.zero && -p == Math.Vector4(-1, -2, -3, -4))
+    assert(Math.Vector4(V(1, 2, 3), 4) == p)
+    check(p.dot(Math.Vector4.one), 10)
+    check(p.xyz(), V(1, 2, 3))
+    check(String(p / 2), "Vector4(0.5, 1, 1.5, 2)")
+    throws({ (p as Any).q }, "q is not a valid member of Vector4")
+}
+
+// Quaternion
+do {
+    let q = Math.Quaternion(V(0, 2, 0), Math.pi / 2)
+    assert(nearv(q * V.xAxis, V(0, 0, -1)))
+    assert(near(q.angle(), Math.pi / 2) && nearv(q.axis(), V.yAxis))
+    // Composition applies the right operand first.
+    let r = Math.Quaternion(V.zAxis, Math.pi / 2)
+    assert(nearv(((q * r) * V.xAxis), (q * (r * V.xAxis))))
+    assert(nearv(((q * q.inverse()) * V(1, 2, 3)), V(1, 2, 3)))
+    assert(nearv((Math.Quaternion.between(V.xAxis, V.yAxis) * V.xAxis), V.yAxis))
+    assert(nearv((Math.Quaternion.between(V.xAxis, -V.xAxis) * V.xAxis), -V.xAxis))
+    let half = Math.Quaternion.identity.slerp(q, 0.5)
+    assert(near(half.angle(), Math.pi / 4) && near(half.magnitude(), 1))
+}
+
+assert(Math.Matrix.identity == Math.Matrix())
+throws({ (Math.Quaternion.identity as Any).rotate(Vector.one) }, "rotate is not a valid member of Quaternion")
+
+// Matrix
+do {
+    let q = Math.Quaternion(V.yAxis, 0.7)
+    let m = Math.Matrix.translation(V(1, 2, 3)) * Math.Matrix.rotation(q) * Math.Matrix.scale(2)
+    let p = V(1, -1, 0.5)
+    assert(nearv(m.transform(p), (q * (p * 2)) + V(1, 2, 3)))
+    assert(nearv(m.transformDirection(p), (q * (p * 2))))
+    assert(nearv(m.inverse()!.transform(m.transform(p)), p))
+    assert(near(m.determinant(), 8))
+    check(Math.Matrix.scale(0).inverse(), nil)
+    check(m.element(1, 4), 1)
+    assert(m.transposed().transposed() == m)
+    assert(Math.Matrix(m.toArray()) == m && Math.Matrix() == Math.Matrix())
+    assert(Math.Matrix.rotation(V.yAxis, 0.7) == Math.Matrix.rotation(q))
+    let v4 = m * Math.Vector4(p, 1)
+    assert(nearv(v4.xyz(), m.transform(p)) && v4.w == 1)
+    // A point in front of the camera lands inside the clip volume.
+    let view = Math.Matrix.lookAt(V(0, 0, 5), Vector.zero, V.yAxis)
+    let clip = Math.Matrix.perspective(Math.pi / 3, 1.5, 0.1, 100) * view
+    let c = clip.transform(V(0.5, 0.5, 0))
+    assert(Math.abs(c.x) < 1 && Math.abs(c.y) < 1 && c.z > -1 && c.z < 1)
+    assert(nearv(Math.Matrix.orthographic(-2, 2, -1, 1, 0, 10).transform(V(2, 1, -10)), V(1, 1, 1)))
+    check(String(Math.Matrix()), "Matrix([1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1])")
+}
+
+// Core scalar endpoints and exceptional values survive advanced initialization.
+do {
+    let lerp = Math.lerp, clamped = Math.clamped, map = Math.map
+    check(Math.lerp(1e308, 1, 1), 1)
+    check(lerp(1e308, 1, 1), 1)
+    assert(Math.isNaN(Math.map(2, 2, 2, 1, 3)))
+    assert(Math.isNaN(map(2, 2, 2, 1, 3)))
+    assert(Math.isInfinite(Math.map(3, 2, 2, 1, 3)))
+    let badClamped: Any = Math.clamped
+    throws({ badClamped(1, 3, 2) }, "max must be greater than or equal to min")
+    throws({ badClamped(1, 3, 2) }, "max must be greater than or equal to min")
+    assert(Math.isNaN(Math.clamped(Math.nan, 0, 1)))
+    assert(near(Math.cbrt(27), 3) && near(Math.hypot(3, 4), 5) && near(Math.log2(8), 3))
+    check(Math.trunc(-3.9), -3)
+    assert(Math.isApproximatelyEqual(0.1 + 0.2, 0.3))
+}
+
+// interpolation and easing
+do {
+    check(Math.lerp(2, 4, 0.25), 2.5)
+    check(Math.inverseLerp(2, 4, 3), 0.5)
+    check(Math.inverseLerp(2, 2, 3), 0)
+    check(Math.map(5, 0, 10, 100, 200), 150)
+    check(Math.smoothstep(0, 1, 0.5), 0.5)
+    check(Math.smoothstep(0, 1, 2), 1)
+    assert(near(Math.degrees(Math.radians(90)), 90))
+    check(Math.bezier(0, 1, 2, 3, 0.5), 1.5)
+    check(Math.catmullRom(V(0, 0, 0), V(1, 0, 0), V(2, 0, 0), V(3, 0, 0), 0.5), V(1.5, 0, 0))
+    let E = Math.Easing
+    for name in ["Quad", "Cubic", "Quart", "Quint", "Sine", "Expo", "Circ", "Back", "Elastic", "Bounce"] {
+        for form in ["in", "out", "inOut"] {
+            let f = E[form .. name]
+            assert(near(f(E, 0), 0) && near(f(E, 1), 1), form .. name)
+        }
+        assert(near(E["inOut" .. name](E, 0.5), 0.5), name)
+    }
+    check(E.inQuad(0.5), 0.25)
+    check(E.outQuad(0.5), 0.75)
+    check(E.linear(0.3), 0.3)
+}
+
+// rays
+do {
+    let o = Vector.zero, z = V.zAxis
+    check(Math.rayPlane(o, z, V(0, 0, 4), z), 4)
+    check(Math.rayPlane(o, z, V(0, 0, -4), z), nil)
+    check(Math.rayPlane(o, V.xAxis, V(0, 0, 4), z), nil)
+    check(Math.raySphere(o, z, V(0, 0, 5), 1), 4)
+    check(Math.raySphere(o, z, o, 1), 1)
+    check(Math.raySphere(o, z, V(0, 3, 5), 1), nil)
+    check(Math.rayBox(o, z, V(-1, -1, 2), V(1, 1, 3)), 2)
+    check(Math.rayBox(o, z, V(2, 2, 2), V(3, 3, 3)), nil)
+    check(Math.rayTriangle(o, z, V(-1, -1, 2), V(1, -1, 2), V(0, 1, 2)), 2)
+    check(Math.rayTriangle(o, z, V(1, 1, 2), V(2, 1, 2), V(1, 2, 2)), nil)
+    check(Math.closestPointOnSegment(V(5, 1, 0), o, V(2, 0, 0)), V(2, 0, 0))
+}
+
+// Isolated xoshiro streams and canonical PCG collection draws.
+do {
+    // Recorded from the pre-move implementation: algorithms and draw order stay stable.
+    Math.seedRandom(7)
+    check(Math.random(), 0.8737085924861333)
+    check(Math.random(1000000), 12917)
+    check(Math.random(-1000000, 1000000), -135686)
+    let golden: Math.RandomGenerator = Math.RandomGenerator(42)
+    check(golden.double(), 0.8587981413313663)
+    check(golden.wholeNumber(1, 1000000), 195680)
+    check(golden.bool(), true)
+    Math.seedRandom(7)
+    check(Math.shuffled([1, 2, 3, 4, 5]).joined(separator: ","), "2,3,1,4,5")
+    let g = Math.RandomGenerator(42), h = Math.RandomGenerator(42)
+    for _ in 1...100 {
+        check(g.wholeNumber(1, 1000000), h.wholeNumber(1, 1000000))
+        check(g.double(), h.double())
+        check(g.bool(), h.bool())
+    }
+    check(type(of: g.wholeNumber(1, 1)), "number")
+    check(g.wholeNumber(-9223372036854775808, -9223372036854775808), -9223372036854775808)
+    check(g.wholeNumber(9223372036854774784, 9223372036854774784), 9223372036854774784)
+    for bound in [Math.nan, Math.infinity, -Math.infinity, 9223372036854775808, -9223372036854777856, 1.5] {
+        throws({ g.wholeNumber(bound, bound) }, "representable whole number expected")
+    }
+    let badG: Any = g
+    throws({ badG.wholeNumber(2, 1) }, "interval is empty")
+    throws({ g.wholeNumber(0, 9007199254740992) }, "interval too large")
+    check((g as Any).int, nil)
+    check((g as Any).element, nil)
+    check((g as Any).shuffle, nil)
+
+    Math.seedRandom(7)
+    let untouched = Math.random()
+    Math.seedRandom(7)
+    check(Math.randomElement([]), nil)
+    var singleton = [1]
+    Math.shuffle(singleton)
+    var copy = Math.shuffled([1, 2, 3], g)
+    copy.append(4)
+    check(Math.random(), untouched)
+
+    Math.seedRandom(7)
+    let position = Math.random(3), after = Math.random()
+    Math.seedRandom(7)
+    check(Math.randomElement([10, 20, 30]), [10, 20, 30][position])
+    check(Math.random(), after)
+    Math.seedRandom(7)
+    let _draw3 = Math.random(3), _draw2 = Math.random(2)
+    let afterShuffle = Math.random()
+    Math.seedRandom(7)
+    let _ = Math.shuffled([1, 2, 3])
+    check(Math.random(), afterShuffle)
+
+    let a = Math.shuffled([1, 2, 3, 4], Math.RandomGenerator(9))
+    let b = Math.shuffled([1, 2, 3, 4], Math.RandomGenerator(9))
+    check(a.joined(separator: ","), b.joined(separator: ","))
+    let sparse = [1, nil, 3]
+    check(Math.shuffled(sparse).count(), 1)
+    check(Math.randomElement(sparse), 1)
+    let frozen = [1, 2, 3]
+    throws({ Math.shuffle(frozen) }, "readonly")
+}
+
+// Imports and first-class calls use ordinary dispatch through shadowing and reassignment.
+check(sqrt(81), 9)
+do {
+    let savedSqrt = Math.sqrt
+    check(savedSqrt(81), 9)
+    var selected = Math.sqrt
+    selected = { x in x + 1 }
+    check(selected(81), 82)
+    do {
+        let Math = [sqrt: { (_namespace, x) in x * 3 }]
+        check(Math.sqrt(7), 21)
+    }
+    check(savedSqrt(81), 9)
+    let methods = [1, 2, 3] as Any
+    check(methods.shuffle, nil)
+    check(methods.shuffled, nil)
+    check(methods.randomElement, nil)
+}

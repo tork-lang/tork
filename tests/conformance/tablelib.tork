@@ -1,0 +1,223 @@
+// The table methods (docs/language/values.md#table-methods): what a method
+// call on a table falls back to, with 1-based positions, Array, and the
+// read-only tables of let (docs/language/variables.md#constant-tables).
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e
+}
+
+// The lookup: a stored key, then __index, then the table methods; plain
+// reads never reach them.
+let d = [insert: { _, x in "own " .. x }, n: 1]
+check(d.insert(2), "own 2", "a stored key wins over a table method")
+check(String(d.sort) .. String(d["append"]) .. String(getMetatable(d)), "nilnilnil", "plain reads stay nil")
+class Stack {
+    var items: [Double] = []
+    func push(_ x: Double) { items.append(x) }
+    func append(_ x: Double) { items.append(x * 10) }
+}
+let st = Stack()
+st.push(1)
+st.append(2)
+check(st.items.joined(separator: ","), "1,20", "a class method wins")
+check(st.copy().items == st.items && getMetatable(st.copy()) == Stack, true, "a method the class lacks is a table method")
+let proxy = setMetatable([:], [__index: { t, k in k == "hidden" ? "found" : nil }])
+check(proxy.hidden .. proxy.count(), "found0", "an __index function that finds nothing falls back")
+check(fails({ [:].nothing() }), "tablelib.tork:34: attempt to call a nil value", "an unknown method")
+
+// insert and remove shift the elements after the position.
+var t = [10, 20, 30]
+t.append(40)
+t.insert(5, at: 1)
+t.insert(15, at: 3)
+check(t.joined(separator: ","), "5,10,15,20,30,40", "append, and insert at the front and the middle")
+check(t.removeLast(), 40, "removeLast")
+check(t.removeFirst(), 5, "removeFirst")
+check(t.remove(at: 2), 15, "remove in the middle")
+check(t.joined(separator: ","), "10,20,30", "after removes")
+check(fails({ t.insert(1, at: 5) }), "tablelib.tork:46: invalid argument #3 to 'insert' (position out of bounds)", "insert past the end")
+check(fails({ t.remove(at: 0) }), "tablelib.tork:47: invalid argument #2 to 'remove' (position out of bounds)", "remove at 0")
+check(fails({ [:].removeLast() }), "tablelib.tork:48: 'removeLast' on an empty table", "removeLast when empty")
+let big = [:]
+for i in 1...300 { big.insert(i, at: 1) }
+check(big[1] + big[300] * 1000 + #big * 1000000, 300001300, "inserting at the front of a growing table")
+let both = [1, 2]
+both.appendContents(of: both)
+both.appendContents(of: [:])
+check(both.joined(separator: ","), "1,2,1,2", "appendContents of itself and of an empty table")
+
+// joined, unpack, dropFirst, dropLast.
+check([1, 2.5, "x"].joined(separator: "-") .. "|" .. [:].joined(separator: ","), "1-2.5-x|", "joined")
+check(fails({ [1, [:], 3].joined() }), "tablelib.tork:59: invalid value (table) at index 2 in table for 'joined'", "joined of a table")
+let (a, b, c) = [1, 2, 3].unpack(2)
+check(String(a) .. String(b) .. String(c), "23nil", "unpack from a position")
+check(select("#", [1, 2].unpack(0, 3)), 4, "unpack over a range past the ends")
+check(select("#", [:].unpack()), 0, "an empty unpack")
+check([1, 2, 3, 4].dropFirst(2).joined() .. [1, 2, 3].dropLast().joined() .. #[1].dropFirst(5), "34120", "drop")
+
+// sort and sorted: numbers, strings, an order function, errors.
+let nums = [5, 2, 8, 1, 9, 3, 7, 4, 6, 0]
+let down = nums.sorted(by: { x, y in x > y })
+nums.sort()
+check(nums.joined(separator: ",") .. "|" .. down.joined(separator: ","), "0,1,2,3,4,5,6,7,8,9|9,8,7,6,5,4,3,2,1,0", "sort, and sorted with an order function")
+let words = ["pear", "apple", "fig", "banana"]
+words.sort()
+check(words.joined(separator: ","), "apple,banana,fig,pear", "sort strings")
+let many = [:]
+for i in 1...2000 { many[i] = (i * 7919) % 2003 }
+many.sort()
+var inorder = true
+for i in 2...2000 { if many[i - 1] > many[i] { inorder = false } }
+check(inorder, true, "sort a large array")
+check(fails({ [1, "x", 2].sort() }), "attempt to compare string < number", "sort of mixed values")
+check(fails({ [3, 2, 1, 5, 4, 7, 6, 9, 8, 10, 12, 11].sort(by: { x, y in true }) }), "tablelib.tork:81: invalid order function for sorting", "a bad order function")
+
+// firstIndex, contains, count, isEmpty, copy, removeAll.
+check(String([1, 2, 3, 2].firstIndex(of: 2)) .. String([1, 2].firstIndex(of: 9)), "2nil", "firstIndex")
+check([1, 2].contains(2) && ![1, 2].contains(3), true, "contains")
+check([1, 2, 3].count() .. [x: 1, y: 2, z: 3].count() .. [:].count(), "330", "count")
+check([:].isEmpty() && ![x: 1].isEmpty(), true, "isEmpty")
+let src = [1, 2]
+src.x = 3
+let copy = setMetatable(src, [__index: [y: 4]]).copy()
+copy[1] = 100
+check(src[1] .. copy[2] .. copy.x .. copy.y, "1234", "copy copies entries and the metatable")
+src.removeAll()
+check(#src .. String(src.x) .. String(next(src)) .. src.y, "0nilnil4", "removeAll keeps the metatable")
+
+// Array.
+let filled = Array(repeating: "x", count: 3)
+check(#filled .. filled[3] .. #Array(repeating: nil, count: 8), "3x0", "Array")
+check(fails({ Array(repeating: 0, count: -1) }), "tablelib.tork:99: invalid argument #2 to 'Array' (count out of range)", "a negative count")
+
+// A let's table literal is read-only, the literals inside it too; var, and a
+// let bound to anything else, stay mutable.
+func readonly(_ f: Any) -> Bool { fails(f).firstRange(of: "attempt to modify a readonly table") != nil }
+func lets(_ n: Double) -> [Any] {
+    let list = [1, 2]
+    let keyed = [n: n, tags: ["a"]]
+    let empty = [:]
+    let shape = [a: 1, b: "b"]
+    var open = [1]
+    open.append(2)
+    let made = Array(repeating: 0, count: 2)
+    made[1] = 5
+    // `as Any` hides the writes from tork check, which reports them (E1168).
+    let l = list as Any, k = keyed as Any, e = empty as Any, s = shape as Any
+    check(readonly({ l.append(3) }) && readonly({ l.sort() }) && readonly({ l[1] = 0 }), true,
+        "a let array refuses changes")
+    check(readonly({ k.n = 0 }) && readonly({ k.tags.append("b") }) && readonly({ e["k"] = 1 }) &&
+            readonly({ s.a = 2 }), true, "a let table and the literals inside it")
+    check(#open .. made[1] .. list.sorted().joined(separator: ","), "251,2", "var, a call's table, and reads")
+    return [list, keyed]
+}
+// A store in the function that built the literal: native code knows the
+// table's shape there, and must still refuse it.
+func storecomputed(_ n: Double) -> Double {
+    let p = [a: n, b: 2]
+    (p as Any).a = 9
+    return p.a
+}
+func storeconstant() -> Double {
+    let p = [a: 1, b: 2]
+    (p as Any).b = 9
+    return p.b
+}
+check(pcall(storecomputed, 1) || pcall(storeconstant), false, "a store beside the literal is refused")
+let first = lets(1), second = lets(2)
+check(first[1] != second[1] && first[2].n .. second[2].n, "12", "each run of a let literal is a new table")
+class Deck {
+    let suits = ["a", "b"]
+    static let order = [first: 1]
+}
+check(readonly({ Deck().suits.append("c") }) && readonly({ Deck.order.first = 2 }), true,
+    "a let property's and a static let's literal")
+check(String(table) .. String(unpack) .. String(gcinfo) .. String(newproxy), "nilnilnilnil", "no table library or legacy globals")
+
+// Canonical sequence algorithms keep function values separate from predicates.
+do {
+    var called = 0
+    let item = { () in called += 1 }
+    let source = [item, item, print]
+    check(source.contains(item), true, "functions are searched as values")
+    check(source.firstIndex(item), 1, "a function's first position")
+    check(source.lastIndex(item), 2, "a function's last position")
+    check(called, 0, "value search never calls an element")
+    check(source.containsWhere({ x in x == print }), true, "an explicit predicate")
+    let sparse = [1, nil, 3]
+    check(sparse.map({ x in x * 2 }).count(), 1, "sequence stops at its first nil")
+    let mapped = [1, 2, 3].map({ x in x == 1 ? nil : x })
+    check(rawGet(mapped, 1), nil, "map retains nil holes")
+    check(rawGet(mapped, 3), 3, "map retains indices after a hole")
+    check(mapped.count(), 2, "count includes all stored keys")
+    check([1, 2, 3].compactMap({ x in x == 1 ? nil : x }).joined(separator: ","), "2,3", "compactMap packs")
+    check([1, 2].flatMap({ x in [x, x] }).joined(separator: ","), "1,1,2,2", "flatMap concatenates")
+    check([].first(), nil, "empty first")
+    check([].last(), nil, "empty last")
+    check([].allSatisfy({ _ in false }), true, "empty allSatisfy")
+    var indices = []
+    for (i, _) in [4, 5].enumerated() { indices.append(i) }
+    check(indices.joined(separator: ","), "1,2", "the language enumerated form")
+}
+
+// Raw dictionary traversal, nil removal, and shallow equality.
+do {
+    var dictionary = [a: 1, b: 2]
+    dictionary.merge([b: 3, c: 4], { _, _ in nil })
+    check(dictionary.count(), 2, "merge nil removes the key without a stale count")
+    check(dictionary.contentsEqual([a: 1, c: 4]), true, "all stored contents")
+    check(dictionary.mapValues({ _ in nil }).count(), 0, "mapValues nil removes entries")
+    let ints = [(1i): "value"], numbers = [(1): "value"]
+    check(ints.contentsEqual(numbers), false, "Int and Double keys remain distinct")
+    let nested = [:]
+    check([nested].contentsEqual([nested]), true, "shared nested reference")
+    check([[:]].contentsEqual([[:]]), false, "no deep comparison")
+    var cycle = [:], other = [:]
+    cycle.me = cycle
+    other.me = other
+    check(cycle.contentsEqual(cycle), true, "a cycle has no recursive walk")
+    check(cycle.contentsEqual(other), false, "different cycles remain different values")
+    let nan = [0 / 0]
+    check(nan.contentsEqual(nan), false, "no same-object shortcut for stored NaN")
+    check(pcall({ dictionary.contentsEqual(1 as Any) }), false, "both operands must be tables")
+
+    var topEquality = 0
+    let meta = [
+        __eq: { _, _ in topEquality += 1; return true },
+        __iter: { _ in error("custom iteration must be bypassed") },
+        __index: { _, key in
+            if key == "contentsEqual" { return nil }
+            error("custom indexing must be bypassed")
+        },
+    ]
+    let left = setMetatable([a: 1], meta), right = setMetatable([a: 2], meta)
+    check(left.contentsEqual(right), false, "comparison uses raw traversal and lookups")
+    check(topEquality, 0, "comparison bypasses top-level equality")
+    var target = setMetatable([:], [__newindex: { _, _, _ in error("custom stores must be bypassed") }])
+    check(target.updateValue(9, forKey: "x"), nil, "raw update")
+    check(rawGet(target, "x"), 9, "raw update stores the key")
+}
+
+class OrderedEquality {
+    var rank = 0
+    init(_ rank: Double) { self.rank = rank }
+    static func == (a: OrderedEquality, b: OrderedEquality) -> Bool { a.rank <= b.rank }
+}
+do {
+    let a = OrderedEquality(1), b = OrderedEquality(2)
+    check([a].contentsEqual([b]), a == b, "stored equality keeps operand order")
+    check([b].contentsEqual([a]), b == a, "reverse stored equality keeps operand order")
+}
+
+// joined() accepts 64-bit Ints, and lastIndexWhere / lastWhere find the last match.
+check([1i, 2i, 3i].joined(separator: ","), "1,2,3", "joined accepts Int values")
+check([10, 20, 30, 20].lastIndexWhere({ (x) in x == 20 }), 4, "lastIndexWhere finds last match")
+check([10, 25, 30, 5].lastWhere({ (x) in x > 15 }), 30, "lastWhere finds last match")

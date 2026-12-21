@@ -1,0 +1,122 @@
+// String methods and the String type value (docs/library/README.md#string-methods):
+// 1-based, inclusive positions; Tork's own pattern matcher; format, split and
+// Buffer's packing.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func all(...) -> String {
+    var s = ""
+    for i in 1...select("#", ...) { s = s .. String(select(i, ...)) .. "," }
+    return s
+}
+
+func fails(_ f: Any, ...) -> String {
+    let (ok, e) = pcall(f, ...)
+    check(ok, false, "an error was expected")
+    return e
+}
+
+// Positions: 1-based, inclusive, negative from the end.
+check(all("hello".substring(from: 2, to: 4), "hello".substring(from: -3), "hello".substring(from: 0), "hello".substring(from: 10), "hello".substring(from: -100, to: 2)), "ell,llo,hello,,he,", "sub")
+check(all("ABC".bytes(from: 1, to: -1)), "65,66,67,", "byte over a range")
+check(select("#", "ABC".bytes(from: 4)), 0, "byte past the end")
+check(all("hello world".rangeOfFirstMatch(of: "l+", from: -3)), "10,10,", "find from a negative position")
+check(all("hello".firstRange(of: "", from: 6)), "6,5,", "an empty match just past the end")
+check("hello".firstRange(of: "", from: 7), nil, "a start beyond the end")
+check(all("a.b".firstRange(of: ".")), "2,2,", "plain find")
+check(all("hello".rangeOfFirstMatch(of: "()ll()")), "3,4,3,5,", "position captures")
+
+// The matcher: classes, sets, repetitions, anchors, captures.
+check(all("key = value".firstMatch(of: "(%w+)%s*=%s*(%w+)")), "key,value,", "captures")
+check("  trim  ".firstMatch(of: "^%s*(.-)%s*$"), "trim", "lazy repetition and anchors")
+check("hello".firstMatch(of: ".-"), "", "a lazy match may be empty")
+check("f(a(b)c)d".firstMatch(of: "%b()"), "(a(b)c)", "balanced")
+check("THE (quick) fox".firstMatch(of: "%f[%a]%a+"), "THE", "frontier")
+check("abcabc".firstMatch(of: "(abc)%1"), "abc", "back-reference")
+check("a]b".firstMatch(of: "[]]")! .. "a-b".firstMatch(of: "[a%-]+")! .. "x9y".firstMatch(of: "[^%a]")!, "]a-9", "sets")
+check(("\0ab").firstMatch(of: "%z"), "\0", "embedded zeros")
+check("x^y".firstMatch(of: "^y"), nil, "^ anchors only at the start")
+var words = ""
+for (k, v) in "a=1, b=2".matches(of: "(%w+)=(%w+)") { words = words .. k .. v }
+check(words, "a1b2", "gmatch with captures")
+var empties = 0
+for w in "abc".matches(of: "") { empties += 1 }
+check(empties, 4, "gmatch moves past empty matches")
+
+// An error's text without its position.
+func plain(_ f: Any) -> String { return fails(f).replacingMatches(of: "^.-:%d+: ", with: "") }
+
+// gsub with strings, tables, functions and limits.
+check(all("hello world".replacingMatches(of: "(%w+)", with: "<%1>")), "<hello> <world>,2,", "gsub with a template")
+check(all("hello world".replacingMatches(of: "%w+", with: "%0 %0", limit: 1)), "hello hello world,1,", "gsub with a limit")
+check(all("abc".replacingMatches(of: "", with: "-")), "-a-b-c-,4,", "gsub with empty matches")
+check("$name is $age".replacingMatches(of: "%$(%w+)", with: [name: "bob", age: 3]), "bob is 3", "gsub with a table")
+check("a b".replacingMatches(of: "%w", with: { c in c == "a" ? "A" : nil }), "A b", "gsub with a function; nil keeps the text")
+check("abc".replacingMatches(of: "^a", with: "X"), "Xbc", "an anchored gsub")
+check(plain({ "x".replacingMatches(of: "x", with: "%2") }), "invalid capture index", "a bad template index")
+check(plain({ "x".replacingMatches(of: "x", with: "%y") }), "invalid use of '%' in replacement string", "a bad template escape")
+check(plain({ "x".replacingMatches(of: "x", with: { c in true }) }), "invalid replacement value (a boolean)", "a bad replacement")
+
+// Malformed patterns.
+check(plain({ "x".rangeOfFirstMatch(of: "%") }), "malformed pattern (ends with '%')", "trailing %")
+check(plain({ "x".rangeOfFirstMatch(of: "[a") }), "malformed pattern (missing ']')", "open set")
+check(plain({ "x".rangeOfFirstMatch(of: "(x") }), "unfinished capture", "open capture")
+check(plain({ "x".firstMatch(of: "x)") }), "invalid pattern capture", "stray close")
+check(plain({ "x".rangeOfFirstMatch(of: "%1") }), "invalid capture index %1", "back-reference to nothing")
+check(plain({ String(repeating: "a", count: 300).rangeOfFirstMatch(of: String(repeating: "a?", count: 300) .. String(repeating: "a", count: 300)) }), "pattern too complex", "the recursion limit")
+check(String("a+b".firstRange(of: "+")) .. "|" .. String("a+b".rangeOfFirstMatch(of: "%+")), "2|2", "firstRange takes plain text, rangeOfFirstMatch a pattern")
+
+// format.
+check(String(format: "%d %5d %-5d| %05d %+d", 42, 42, 42, 42, 42), "42    42 42   | 00042 +42", "integers")
+check(String(format: "%x %X %o %d %d", 255, 255, 8, 3.99, -3.99), "ff FF 10 3 -3", "conversions truncate")
+check(String(format: "%d %d %d %x", 1e300, -1e300, 0 / 0, 1e300), "9223372036854775807 -9223372036854775808 0 ffffffffffffffff", "conversions past int64 saturate")
+check(String(format: "%.2f %e %g", 3.14159, 12345.678, 1e20), "3.14 1.234568e+04 1e+20", "floats")
+check(String(format: "%5.1s|%s", "abc", 12), "    a|12", "strings")
+check(String(format: "%q", "a\nb\"c\0"), "\"a\\\nb\\\"c\\000\"", "%q")
+check(String(format: "%c%c %% %*", 76, 117, nil), "Lu % nil", "%c, %% and %*")
+check(String(format: "%c", 2 ^ 40).bytes(), 255, "%c of a number past int")
+check(fails(String.format, "%d"), "missing argument #2", "a missing argument")
+check(fails(String.format, "%y", 1), "invalid option '%y' to 'format'", "an unknown option")
+
+// rep, split, case, reverse.
+check(String(repeating: "ab", count: 3) .. String(repeating: "x", count: 0) .. String(repeating: "ab", count: 3, separator: ", "), "abababab, ab, ab", "repeating")
+check(fails(String.repeating, "x", 2000000000), "resulting string too large", "repeating too large")
+let parts = "a,b,,c".split()
+check(#parts .. parts[3] .. "|" .. #("abc".split(separator: "")) .. "a--b--c".split(separator: "--")[2], "4|3b", "split")
+check("Hello".uppercased() .. "HeLLo".lowercased() .. "abc".reversed() .. "héllo".reversed(), "HELLOhellocbaolléh", "case and reverse by characters")
+check(all((_G as Any).string, ("x" as Any).upper, ("x" as Any).sub), "nil,nil,nil,", "the Lua-style names are gone")
+
+// By characters: a character is a UTF-8 scalar, or one byte when invalid.
+let chars = "añ€😀b"
+check(chars.count() .. "|" .. chars.unicodeScalars().joined(separator: " ") .. "|" .. chars.reversed(), "5|97 241 8364 128512 98|b😀€ña", "count, scalars and reversed")
+check(("a,b,,c,").split(separator: ",").joined(separator: "|") .. ";" .. ("abc").split(separator: "x")[1], "a|b||c|;abc", "split keeps empty pieces")
+let bad = "\x80x\xE2\x82\xC0\xAF"
+check(bad.count() .. String(bad.reversed().reversed() == bad), "6true", "invalid UTF-8 counts one per byte")
+
+// Basic text helpers are available without an optional battery.
+check(all("tork.c".hasPrefix("tork"), "tork".hasPrefix("torks"), "tork.c".hasSuffix(".c"), "tork".hasSuffix("")), "true,false,true,true,", "prefix and suffix tests")
+check(all("a.b".contains("."), "ab".contains("."), "".contains(""), "".isEmpty(), " ".isEmpty()), "true,false,true,true,false,", "plain contains and emptiness")
+check(" \t\n x y \r\n".trimmed() .. "|" .. "   ".trimmed(), "x y|", "ASCII white space")
+check("1.2.3".replacing(".", with: "%") .. "|" .. "aaa".replacing("aa", with: "b") .. "|" .. "abc".replacing("", with: "x"), "1%2%3|ba|abc", "plain replacement, nonoverlap and empty search")
+check("a\0a".replacing("a", with: "\0"), "\0\0\0", "plain replacement keeps embedded zero bytes")
+check("hello wörld o'neil".capitalized(), "Hello Wörld O'neil", "ASCII case with non-ASCII bytes preserved")
+check(all(chars.prefix(3), chars.suffix(2), chars.dropFirst(), chars.dropLast(2), chars.dropFirst(9)), "añ€,😀b,ñ€😀b,añ€,,", "scalar selection and removal")
+check(chars.characters().joined(separator: "|"), "a|ñ|€|😀|b", "scalar strings")
+check(all(chars.padding(toLength: 7, withPad: "-="), chars.padding(toLength: 6, withPad: "€"), chars.padding(toLength: 2)), "añ€😀b-=,añ€😀b€,añ,", "padding and truncation by scalars")
+check(all("".prefix(1), "".suffix(1), "".dropFirst(), "".dropLast(), "".characters().count()), ",,,,0,", "empty scalar operations")
+check(bad.characters().joined() == bad && bad.prefix(3) == "\x80x\xE2" && bad.suffix(3) == "\x82\xC0\xAF", true, "invalid bytes are individual characters")
+check(plain({ "x".padding(toLength: 2, withPad: "") }), "invalid argument #3 to 'padding' (the pad must not be empty)", "empty padding is rejected when needed")
+check("x".padding(toLength: 1, withPad: ""), "x", "truncation needs no pad")
+
+// Packing, on Buffer (docs/library/README.md#buffer-methods).
+check(all(Buffer(packing: "<h>h", 258, 258).unpacked(format: "<h>h")), "258,258,4,", "byte order")
+check(all(Buffer(packing: "z s1 c3", "hi", "abc", "xy").unpacked(format: "z s1 c3")), "hi,abc,xy\0,10,", "strings")
+check(all(Buffer(packing: "d f", 1.5, 0.25).unpacked(format: "d f")), "1.5,0.25,12,", "floats")
+check(Buffer.packedSize(format: "!8i1i8"), 16, "alignment")
+check(all(Buffer("abcd").unpacked(format: "i2", at: 2)), "25699,4,", "a start offset")
+check(fails(Buffer.packing, "i1", 200), "invalid argument #2 to 'packing' (integer overflow)", "overflow")
+check(plain({ Buffer("ab").unpacked(format: "i4") }), "invalid argument #2 to 'unpacked' (data string too short)", "short data")

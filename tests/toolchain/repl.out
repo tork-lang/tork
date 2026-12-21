@@ -1,0 +1,30 @@
+3
+"a\tb\u{1}", nil, true
+[3, [7: "s", "b c": 2, x: 1, (true): 0], [:], ["if": 1]]
+42
+5
+2
+4
+"again"
+[k: 1, me: <cycle>]
+[a: [b: [c: [d: [...]]]]]
+stdin:1: boom
+stdin:1:5: expected an expression, found the end of the file
+2
+Point
+String
+error[E1009]: 'Point' has no member 'z'
+  --> stdin:1:16
+  |
+1 | Point.origin().z
+  |                ^
+
+Any
+function <anonymous> (line 1, 1 params, 2 regs, 0 upvalues)
+     0 [1] ADDK 1 0 1
+     1     RET 1 2
+:disasm needs a Tork function, not a C function
+"[1,2]"
+true
+"b.tork"
+unknown command :nope (:help lists them)

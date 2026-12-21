@@ -1,0 +1,76 @@
+import Math
+// The sandbox (docs/embedding/sandbox.md): vm_test runs this script after tk_sandbox, in
+// a thread given its own environment by tk_sandboxthread. Libraries are
+// frozen; the script's globals are its own; cached import paths and
+// builtin calls give the same results as plain lookups and calls, and stop
+// being used once a name is shadowed.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+func fails(_ f: Any) -> String {
+    let (ok, e) = pcall(f)
+    check(ok, false, "an error was expected")
+    return e
+}
+
+// Frozen libraries and globals.
+check(fails({ Bit32.bitNot = nil as Any }), "sandbox.tork:21: attempt to modify a readonly table", "a library is frozen")
+check(fails({ rawSet(String, "x", 1) }), "attempt to modify a readonly table", "rawset on a library")
+check(fails({ setMetatable(Bit32, [:]) }), "attempt to modify a readonly table", "a library's metatable")
+check(fails({ _G.print = nil }), "sandbox.tork:24: attempt to modify a readonly table", "the shared globals")
+if CancellationError != nil { check(fails({ getMetatable(CancellationError).__call = nil }), "sandbox.tork:25: attempt to modify a readonly table", "a library table's metatable is frozen too") }
+
+// Environments belong to the host; table methods still work.
+check(getfenv == nil && setfenv == nil, true, "a script cannot reach environments")
+func sorted() -> String {
+    let fixed = [3, 1, 2]
+    let any = fixed as Any
+    check(fails({ any.append(4) }), "sandbox.tork:32: attempt to modify a readonly table", "a let table refuses changes")
+    return fixed.sorted().joined(separator: ",")
+}
+check(sorted(), "1,2,3", "methods on a let table in a sandbox")
+
+// The script's own globals.
+counter = 1
+counter += 1
+check(counter, 2, "a script creates and updates its globals")
+
+// Builtins give the C functions' results, errors included.
+check(Math.max(3, 9, 4) + Math.min(3, 9, 4) + Math.floor(-2.5) + Math.abs(-7), 16, "ordinary Math calls")
+check(Math.clamped(5, 1, 3) .. Math.sign(-2) .. Math.round(2.5), "3-13", "more Math calls")
+let (ip, fp) = Math.integerAndFraction(-3.25)
+check(ip + fp, -3.25, "two results")
+check("hey".bytes(from: 2) .. String(bytes: 104, 105) .. #("four"), "101hi4", "string builtins")
+check(select("#", "hey".bytes(from: 4)) .. "hey".bytes(from: -1), "0121", "nothing past the end; -1 is the last byte")
+check(fails({ Math.floor("x" as Any) }), "sandbox.tork:49: invalid argument #1 to 'floor' (number expected, got string)", "a builtin's error")
+check(Math.floor(("2.5" as Any) + 0), 2, "a converted argument")
+
+// A cached path follows a global table the script changes.
+config = [level: 1]
+func level() { return config.level }
+check(level(), 1, "a script table read through a path")
+config.level = 2
+check(level(), 2, "is read again, not cached")
+
+// Ordinary Math functions remain first-class and can be reassigned.
+var floor = Math.floor
+check(floor(2.5), 2, "before reassignment")
+floor = { _ in 99 }
+check(floor(2.5), 99, "after reassignment")
+
+// Callable Vector paths also stop using the builtin after reassignment.
+let savedVector = Vector
+func makePoint() -> Vector { return Vector(1, 2, 3) }
+check(makePoint(), savedVector(1, 2, 3), "a cached callable Vector")
+Vector = { (_x, _y, _z) in savedVector(9, 8, 7) }
+check(makePoint(), savedVector(9, 8, 7), "a reassigned callable Vector")
+
+// Shared type metatables (String, Buffer) and their __index method tables are frozen.
+check(fails({ getMetatable("").__index.evil = 1 }).firstRange(of: "attempt to modify a readonly table") != nil, true, "String metatable __index is frozen")
+if Buffer != nil {
+    check(fails({ getMetatable(Buffer(count: 1)).__index.evil = 1 }).firstRange(of: "attempt to modify a readonly table") != nil, true, "Buffer metatable __index is frozen")
+}

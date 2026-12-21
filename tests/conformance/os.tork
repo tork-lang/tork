@@ -1,0 +1,24 @@
+// The OS library (docs/library/README.md): three functions only; dates read as
+// UTC by OS.time, the calendar fields, and its format checks.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+check(type(of: OS.clock()) .. type(of: OS.time()) .. (10 - 4), "numbernumber6", "clock, time and subtraction")
+check(OS.time([year: 2024, month: 10, day: 14, hour: 0]), 1728864000, "a UTC date")
+check(OS.time([year: 2024, month: 14, day: 1, hour: 0]), 1738368000, "a month past December")
+check(OS.time([year: 1969, month: 12, day: 31]), nil, "before 1970")
+check(select(2, pcall(OS.time, [year: 2024])), "field 'day' missing in date table", "a missing field")
+// Numbers past int and time_t saturate rather than overflow.
+check(type(of: OS.time([year: 1e300, month: -1e300, day: 0 / 0])), "number", "fields past int")
+check(OS.date("!*t", 1e300), nil, "a time past time_t")
+check((1e300 - -1e300) > 0, true, "time subtraction past time_t")
+let t = OS.date("!*t", 1728864000)
+check(t.year * 10000 + t.month * 100 + t.day, 20241014, "a date table")
+check(t.wday .. "," .. t.yday .. "," .. t.hour, "2,288,0", "Sunday is 1 and January 1 is day 1")
+check(OS.date("!%Y-%m-%d %H:%M:%S %j %%", 1728864000), "2024-10-14 00:00:00 288 %", "formats")
+check(select(2, pcall(OS.date, "%Q")), "invalid argument #1 to 'date' (invalid conversion specifier)", "an unknown conversion")
+check(OS.time(OS.date("!*t", 1700000000)), 1700000000, "a round trip")

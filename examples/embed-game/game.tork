@@ -1,0 +1,22 @@
+// Run by game.c: Game is the host's module, entities are its userdata.
+import Game
+
+let player = Game.spawn("player", 0, 0)
+let enemy = Game.spawn("enemy", 10, 0)
+
+// A task that runs beside the frames, on the host's game time.
+Task {
+    for wave in 1...3 {
+        await Task.sleep(0.5)
+        print("frame \(Game.frame()): wave \(wave), \(enemy.name) at \(String(format: "%.1f", enemy.x))")
+    }
+    print("\(player.name) reached \(String(format: "%.1f", player.x))")
+}
+
+/// Moves the player and the enemy; the host calls it every frame.
+///
+/// - Parameter dt: The seconds since the last frame.
+public func update(_ dt: Double) {
+    player.move(dt * 4, 0)
+    enemy.move(-dt * 2, 0)
+}

@@ -1,0 +1,177 @@
+Lexical cases (docs/internals/compiler.md, docs/language/lexical.md). Each output line holds the tokens
+that start on one source line. Names print bare, keywords and operators by
+their spelling, numbers as #value, strings quoted; an interpolated string
+prints as "text( ... )text( ... )text".
+
+=== statements and newlines
+let a = 1; var b = a
+b += 2
+f(x)
+--- tokens
+let a = #1 ; var b = a
+b += #2
+f ( x )
+
+=== comments nest and count newlines
+a /* one /* two */ still
+comment */ b // line
+/// doc
+c
+--- tokens
+a
+b
+c
+
+=== unfinished nested comment
+a /* /* */
+--- tokens
+a
+error 1:3: unfinished comment
+
+=== shebang only on the first line
+#!/usr/bin/env tork
+x
+--- tokens
+x
+
+=== numbers
+42 0x2A 0b101010 1_000_000 3.25 1e-9 0x1p4 .5 0x_ff 1E+3
+42i 0xFFi 0b1010i 1_000i 0xFFFFFFFFFFFFFFFFi 9223372036854775807i
+0.1 123456789012345678901234567890 1e400 0x10000000000000000
+--- tokens
+#42 #42 #42 #1000000 #3.25 #1.0000000000000001e-09 #16 #0.5 #255 #1000
+#42i #255i #10i #1000i #-1i #9223372036854775807i
+#0.10000000000000001 #1.2345678901234568e+29 #inf #1.8446744073709552e+19
+
+=== ranges are not fractions
+1...10 0..<n 1..2 x.0
+--- tokens
+#1 ... #10 #0 ..< n #1 .. #2 x #0
+
+=== integer literal too large
+9223372036854775808i
+--- tokens
+error 1:1: integer literal is too large
+
+=== malformed number
+x = 12abc
+--- tokens
+x =
+error 1:5: malformed number
+
+=== exponent needs digits
+1e+
+--- tokens
+error 1:1: malformed number
+
+=== escapes
+"\0\\\t\n\r\"\'\u{41}\u{1F600}\a\b\f\v\x41\065\z
+     end"
+--- tokens
+"\x00\\\x09\n\x0D\"'A\xF0\x9F\x98\x80\x07\x08\x0C\x0BAAend"
+
+=== invalid escape
+"a\qb"
+--- tokens
+error 1:3: invalid escape sequence
+
+=== decimal escape too large
+"\256"
+--- tokens
+error 1:2: decimal escape is too large
+
+=== newline in a one-line string
+"abc
+"
+--- tokens
+error 1:5: unfinished string
+
+=== interpolation with nested parentheses and strings
+"a\(f(1, (2)))b\("c\(d)e")f"
+--- tokens
+"a( f ( #1 , ( #2 ) ) )b( "c( d )e" )f"
+
+=== empty pieces
+"\(x)\(y)"
+--- tokens
+"( x )( y )"
+
+=== multi-line string strips the closing indentation
+let s = """
+    one
+      two
+
+    three \
+    joined
+    \(x) end
+    """
+--- tokens
+let s = "one\n  two\n\nthree joined\n( x ) end"
+
+=== multi-line string, line indented too little
+"""
+    a
+  b
+    """
+--- tokens
+error 3:3: line in multi-line string is indented less than its closing delimiter
+
+=== multi-line string content on the opening line
+"""text
+"""
+--- tokens
+error 1:1: multi-line string content must begin on a new line
+
+=== empty multi-line string
+"""
+"""
+--- tokens
+""
+
+=== raw strings
+#"raw \n "quoted" \(x)"# ##"a"#b"## #"""
+  line \t
+  """#
+--- tokens
+"raw \\n \"quoted\" \\(x)" "a\"#b" "line \\t"
+
+=== length is not a raw string
+#xs ##"a"## # x
+--- tokens
+# xs "a" # x
+
+=== operators
+a ~/= b ??= c ?? d ?.e?.f ..= g ..< h ... i -> j && k || !l != m
+x ^= 2 %= 3 c ?.5 : 1
+--- tokens
+a ~/= b ??= c ?? d ?. e ?. f ..= g ..< h ... i -> j && k || ! l != m
+x ^= #2 %= #3 c ? #0.5 : #1
+
+=== closure arguments and contextual keywords
+$0 $12 get set type each throws stride
+--- tokens
+$0 $12 get set type each throws stride
+
+=== tilde alone
+a ~ b
+--- tokens
+a
+error 1:3: unexpected '~' (floor division is '~/')
+
+=== unexpected character
+a `b
+--- tokens
+a
+error 1:3: unexpected character
+
+=== an attribute needs a name
+a @ b
+--- tokens
+a
+error 1:3: expected an attribute name after '@'
+
+=== unfinished interpolation
+"a\(b
+--- tokens
+"a( b
+error 1:6: unfinished string

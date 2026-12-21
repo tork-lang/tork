@@ -1,0 +1,280 @@
+// The System module (docs/batteries/system.md), over the native table N
+// (native/tork_system.c).
+let (M, N) = ...
+
+// ---- Capability effects (docs/batteries/system.md). ----
+
+/// Capability effect for spawning, signaling, or waiting on child processes and creating pipes.
+public effect ProcessSpawn
+
+/// Capability effect for reading environment variables, arguments, or process metadata.
+public effect EnvRead
+
+/// Capability effect for modifying environment variables.
+public effect EnvWrite
+
+/// Capability effect for terminating the host process via `System.exit`.
+public effect ProcessExit
+
+// ---- Errors (docs/batteries/system.md). ----
+
+/// The error System raises on failure: an instance with `code` (the C `errno`), `message` and `path`.
+///
+/// `String(e)` gives `message`, and `catch let e as System.SystemError` matches it.
+///
+///     import System
+///     do {
+///         let _ = try System.Process.launch("/no/such/program", [])
+///     } catch let e as System.SystemError {
+///         print(e.path)   // /no/such/program
+///     }
+class SystemError {
+    /// The C `errno` value.
+    let code = 0
+    /// The system's description, followed by `: path` when there is one.
+    let message = ""
+    /// The path involved, or nil.
+    let path: String? = nil
+
+    /// Returns `message`, which `String(e)` gives.
+    ///
+    /// - Returns: The message.
+    @pure @bounded
+    func description() -> String { message }
+}
+
+N.seterror { (code, message, path) in
+    SystemError(code: code, message: message, path: path)
+}
+
+@pure @bounded
+func text(_ p: Any) -> String {
+    if type(of: p) == "table" { return p.string }
+    return p
+}
+
+// ---- Process and Pipe. ----
+
+/// A pipe between processes, with its two ends as `IO.FileHandle` instances.
+///
+///     import System
+///     let p = try System.Pipe()
+///     print(typeName(of: p.fileHandleForReading))   // FileHandle
+class Pipe {
+    /// The end to read from.
+    var fileHandleForReading: Any
+    /// The end to write to.
+    var fileHandleForWriting: Any
+
+    /// Creates a pipe.
+    ///
+    /// - Throws: A `SystemError` when the OS pipe cannot be created.
+    @effect(ProcessSpawn)
+    init() throws {
+        let (r, w) = N.pipe()
+        fileHandleForReading = r
+        fileHandleForWriting = w
+    }
+}
+
+// The handle the child gets for a stream: a FileHandle, or the end of a
+// Pipe it uses.
+@pure @bounded
+func childEnd(_ s: Any?, _ reading: Bool) -> Any? {
+    if s is Pipe {
+        return reading ? s.fileHandleForReading : s.fileHandleForWriting
+    }
+    return s
+}
+
+/// A process to configure, run and wait for.
+///
+/// When a `Pipe` is given to a process, the parent's copy of the end the child uses is closed by `run`; read a pipe before `waitUntilExit`, since a full pipe blocks the child.
+///
+///     import System
+///     let p = System.Process()
+///     p.executablePath = "true"
+///     try p.run()
+///     p.waitUntilExit()
+///     print(p.terminationStatus, p.terminationReason)   // 0 exit
+class Process {
+    /// The program; a name without `/` is searched in `PATH`.
+    var executablePath: String? = nil
+    /// The arguments, a table of strings; empty by default.
+    var arguments: [String] = []
+    /// The environment, a table of strings, or nil to inherit.
+    var environment: [String: String]? = nil
+    /// The working directory, or nil to inherit.
+    var currentDirectoryPath: String? = nil
+    /// A `FileHandle`, a `Pipe`, or nil to inherit.
+    var standardInput: Any? = nil
+    /// A `FileHandle`, a `Pipe`, or nil to inherit.
+    var standardOutput: Any? = nil
+    /// A `FileHandle`, a `Pipe`, or nil to inherit.
+    var standardError: Any? = nil
+    /// The process id, after `run`.
+    var processIdentifier: Double? = nil
+    /// The exit status, or the signal number, after it ended.
+    var terminationStatus: Double? = nil
+    /// `"exit"` or `"uncaughtSignal"`, after it ended.
+    var terminationReason: String? = nil
+
+    /// Starts the configured process.
+    ///
+    /// - Throws: A `SystemError` when it is already running or cannot start.
+    @effect(ProcessSpawn)
+    func run() throws {
+        if processIdentifier != nil && terminationReason == nil {
+            throw SystemError(code: 16, message: "process already running", path: nil)
+        }
+        terminationStatus = nil
+        terminationReason = nil
+        var env: [String]? = nil
+        if environment != nil {
+            env = []
+            for (k, v) in environment {
+                if k.contains("=") {
+                    throw SystemError(code: 22, message: "invalid environment variable name", path: nil)
+                }
+                env.append(k .. "=" .. v)
+            }
+        }
+        processIdentifier = N.spawn(executablePath, arguments, env, currentDirectoryPath,
+            childEnd(standardInput, true), childEnd(standardOutput, false), childEnd(standardError, false))
+        // The parent's copies of the ends the child uses.
+        if standardInput is Pipe { standardInput.fileHandleForReading.close() }
+        if standardOutput is Pipe { standardOutput.fileHandleForWriting.close() }
+        if standardError is Pipe && standardError != standardOutput {
+            standardError.fileHandleForWriting.close()
+        }
+    }
+
+    /// Waits synchronously for the process to end.
+    @effect(ProcessSpawn)
+    func waitUntilExit() {
+        if terminationReason == nil && processIdentifier != nil {
+            let (reason, status) = N.wait(processIdentifier, true)
+            terminationReason = reason
+            terminationStatus = status
+        }
+    }
+
+    /// Waits cooperatively for the process to end without blocking the task scheduler.
+    ///
+    /// - Throws: A `SystemError` on wait failure.
+    @effect(ProcessSpawn, Task, Clock)
+    async func waitUntilExitAsync() throws {
+        while isRunning() {
+            await Task.sleep(0.005)
+        }
+    }
+
+    /// Returns whether the process has started and not yet ended.
+    ///
+    /// - Returns: Whether it is running.
+    @effect(ProcessSpawn)
+    func isRunning() -> Bool {
+        if terminationReason != nil || processIdentifier == nil { return false }
+        let (reason, status) = N.wait(processIdentifier, false)
+        if reason == nil { return true }
+        terminationReason = reason
+        terminationStatus = status
+        return false
+    }
+
+    /// Sends the process `SIGTERM`.
+    @nothrow
+    @effect(ProcessSpawn)
+    func terminate() {
+        if processIdentifier != nil && terminationReason == nil {
+            N.kill(processIdentifier)
+        }
+    }
+}
+
+/// Configures and starts a new process, written `System.Process.launch(path, arguments)`.
+///
+/// - Parameters:
+///   - path: The program name or path (a string or `Foundation.Path`).
+///   - arguments: Its arguments; empty when omitted.
+/// - Returns: The started process.
+/// - Throws: A `SystemError` when it cannot start.
+///
+///     import System
+///     let p = try System.Process.launch("true", [])
+///     p.waitUntilExit()
+///     print(p.terminationStatus)   // 0
+@effect(ProcessSpawn)
+func Process.launch(_, _ path: Any, _ arguments: [String] = []) throws -> Process {
+    let p = Process()
+    p.executablePath = text(path)
+    p.arguments = arguments
+    try p.run()
+    return p
+}
+
+/// Runs a command asynchronously and captures its exit status, stdout, and stderr, written `System.Process.output(path, arguments)`.
+///
+/// - Parameters:
+///   - path: The program name or path (a string or `Foundation.Path`).
+///   - arguments: Its arguments; empty when omitted.
+/// - Returns: A table `[status, stdout, stderr]`.
+/// - Throws: A `SystemError` when the process cannot start.
+///
+///     import System
+///     Task { () async in
+///         let res = try await System.Process.output("echo", ["hello"])
+///         print(res.status, res.stdout.trimmed())   // 0 hello
+///     }
+@effect(ProcessSpawn, Task, Clock)
+async func Process.output(_, _ path: Any, _ arguments: [String] = []) throws -> { status: Double, stdout: String, stderr: String } {
+    let outPipe = try Pipe()
+    let errPipe = try Pipe()
+    do {
+        let p = Process()
+        p.executablePath = text(path)
+        p.arguments = arguments
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        try p.run()
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        let outTask = Task { () async in try await outHandle.readToEndAsync() }
+        let errTask = Task { () async in try await errHandle.readToEndAsync() }
+        let stdout: String = try await outTask
+        let stderr: String = try await errTask
+        try await p.waitUntilExitAsync()
+        outPipe.fileHandleForReading.close()
+        errPipe.fileHandleForReading.close()
+        return [status: p.terminationStatus ?? 0, stdout: stdout, stderr: stderr]
+    } catch let e {
+        outPipe.fileHandleForReading.close()
+        outPipe.fileHandleForWriting.close()
+        errPipe.fileHandleForReading.close()
+        errPipe.fileHandleForWriting.close()
+        throw e
+    }
+}
+
+// ---- Environment, arguments, exit (documented in batteries/system/types.tork). ----
+
+let envTable = setMetatable([:], [
+    __index: { (t, name) in N.getenv(name) },
+    __newindex: { (t, name, value) in N.setenv(name, value) },
+])
+
+let cmdLine = setMetatable([:], [
+    __index: { (t, key) in key == "arguments" ? N.arguments() : nil },
+])
+
+M.SystemError = SystemError
+M.Pipe = Pipe
+M.Process = Process
+let sysExports = [
+    Environment: envTable,
+    CommandLine: cmdLine,
+    environment: { () in N.environment() },
+    processIdentifier: { () in N.pid() },
+    exit: { (code) in N.exit(code) },
+]
+for (k, v) in sysExports { M[k] = v }

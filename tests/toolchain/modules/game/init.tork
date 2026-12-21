@@ -1,0 +1,23 @@
+public class Body {
+    var mass = 1.0
+    var speed = 0.0
+    func weight() -> Double { mass * 9.8 }
+}
+public let BodyFactory = {
+    class Base { var mass = 3.0 }
+    class Record: Base { var speed = 4.0 }
+    return Record
+}()
+public class Enemy {
+    var hp: Double
+    var name = "enemy"
+    var loot = []
+    init(hp: Double) { self.hp = hp }
+    func hit(_ d: Double) { hp -= d }
+    func description() -> String { "\(name) \(hp)" }
+}
+public enum Tile {
+    case wall, floor
+    case door(locked: Bool, key: String)
+}
+public enum Key: Double { case escape = 27 }

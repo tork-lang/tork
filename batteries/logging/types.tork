@@ -1,0 +1,116 @@
+// Logging's capability effect and typed Logger interface for the type checker
+// (docs/toolchain/check.md) and reference (docs/batteries/logging.md).
+effect Log
+
+/// A structured log event passed to a `LogHandler`.
+typealias LogRecord = {
+    level: Any,
+    label: String,
+    message: String,
+    metadata: [String: Any],
+    time: Double?,
+    file: String?,
+    line: Double?,
+}
+
+/// A function that consumes a `LogRecord`.
+typealias LogHandler = (LogRecord) -> ()
+
+/// A named logger with a minimum `logLevel`, default `metadata`, and level methods.
+///
+/// A message is a string, or a zero-argument function returning one (evaluated only when the level is enabled); a disabled level costs only the call.
+///
+///     import Logging
+///     let log = Logging.Logger("app")
+///     log.handler = { (r) in print(r.level, r.label, r.message) }   // info app ready
+///     log.info("ready")
+///     log.debug("not written")
+protocol Logger {
+    /// The logger's label.
+    let label: String
+    /// The lowest `LogLevel` written; `.info` by default.
+    var logLevel: Any
+    /// Metadata fields merged into every record.
+    var metadata: [String: Any]
+    /// The active `LogHandler` function.
+    var handler: Any
+
+    /// Writes a record at `.trace` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func trace(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.debug` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func debug(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.info` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func info(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.notice` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func notice(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.warning` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func warning(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.error` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func error(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at `.critical` level when enabled.
+    ///
+    /// - Parameters:
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    @effect(Log)
+    func critical(_ message: Any, _ metadata: [String: Any]?)
+
+    /// Writes a record at an explicit `LogLevel` when enabled.
+    ///
+    /// - Parameters:
+    ///   - level: The `LogLevel` to record under.
+    ///   - message: A string or zero-argument closure producing one.
+    ///   - metadata: Optional per-record metadata fields.
+    /// - Throws: If `level` is not a valid `LogLevel`.
+    @effect(Log)
+    func log(_ level: Any, _ message: Any, _ metadata: [String: Any]?) throws
+}
+
+/// Creates a logger with the handler produced by the active `LoggingSystem` factory.
+///
+/// - Parameter label: The logger's label.
+/// - Returns: A configured `Logger`.
+///
+///     import Logging
+///     let log = Logging.Logger("app")
+///     log.handler = { (r) in print(r.level, r.label, r.message) }   // info app ready
+///     log.info("ready")
+///     log.debug("not written")
+@bounded
+let Logger: (String) -> Logger

@@ -1,0 +1,149 @@
+import Math
+// Foundation's Data, UUID, Path, standard random streams and Result (docs/batteries/foundation.md).
+import Foundation
+
+test("Data") {
+    let d = Foundation.Data("hi")
+    d.append(33)
+    d.append(Foundation.Data([0, 255]))
+    d.append(String(repeating: "x", count: 100))
+    expectEqual(#d, 105)
+    expectEqual(d[2], 33)
+    expectEqual(d[4], 255)
+    expectEqual(d[105], nil)
+    d[0] = 72
+    expectEqual(d.subdata(from: 0, count: 3).toString(), "Hi!")
+    expectEqual(d.subdata(from: 3, count: 2).hexEncodedString(), "00ff")
+    expectEqual(String(d), "105 bytes")
+    expect(d.subdata(from: 0, count: 2) == Foundation.Data("Hi"))
+    // Buffer interop and removeAll.
+    let rawBuf = Buffer("buf")
+    let fromBuf = Foundation.Data(rawBuf)
+    expectEqual(fromBuf.toString(), "buf")
+    expectEqual(fromBuf.toBuffer().readString(at: 0, count: 3), "buf")
+    fromBuf.removeAll()
+    expect(fromBuf.isEmpty())
+    for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let e = Foundation.Data(s).base64EncodedString()
+        expectEqual(Foundation.Data.fromBase64(e)!.toString(), s)
+    }
+    expectEqual(Foundation.Data("foob").base64EncodedString(), "Zm9vYg==")
+    expectEqual(Foundation.Data.fromBase64("Zm9v!g=="), nil)
+    expectEqual(Foundation.Data.fromBase64("Zm9"), nil)
+    expectEqual(Foundation.Data.fromHex("00FFa0")!.hexEncodedString(), "00ffa0")
+    expectEqual(Foundation.Data.fromHex("0g"), nil)
+    expectThrows({ d[200] = 1 })
+}
+
+test("UUID") {
+    let u = Foundation.UUID()
+    expect(u.uuidString.firstMatch(of: "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-4%x%x%x%-[89AB]%x%x%x%-%x+$") != nil, u.uuidString)
+    expectEqual(#u.uuidString, 36)
+    expect(u != Foundation.UUID())
+    let p = Foundation.UUID.fromString(u.uuidString.lowercased())!
+    expect(p == u)
+    let p2 = try Foundation.UUID.parse(u.uuidString.lowercased())
+    expect(p2 == u)
+    for bad in ["", "not-a-uuid", "E621E1F8C36C495A93FC0C247A3E6E5F", "E621E1F8-C36C-495A-93FC-0C247A3E6E5G"] {
+        expectNil(Foundation.UUID.fromString(bad))
+        expectThrows({ try Foundation.UUID.parse(bad) }, Foundation.UUIDError)
+    }
+    let unrestricted = try Foundation.UUID.parse("00000000-0000-0000-0000-000000000000")
+    expectEqual(unrestricted.uuidString, "00000000-0000-0000-0000-000000000000")
+    expectEqual(String(p), u.uuidString)
+}
+
+test("Random") {
+    let a = Math.RandomGenerator(42), b = Math.RandomGenerator(42)
+    expectEqual(typeName(of: a), "RandomGenerator")
+    var same = true
+    for _ in 1...100 {
+        if a.wholeNumber(1, 1000000) != b.wholeNumber(1, 1000000) { same = false }
+    }
+    expect(same, "a seed gives one sequence")
+    var counts = [0, 0, 0]
+    var lo = 1, hi = 0
+    for _ in 1...3000 {
+        let k = Math.random(1, 3)
+        counts[k] += 1
+        let x = a.double()
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+    }
+    expect(counts[1] > 800 && counts[2] > 800 && counts[3] > 800, "uniform over 1...3")
+    expect(lo >= 0 && hi < 1)
+    expectEqual(a.wholeNumber(-5, -5), -5)
+    let badRng: Any = a
+    expectThrows({ badRng.wholeNumber(2, 1) })
+    expectThrows({ a.wholeNumber(1.5, 2) })
+    var t = [1, 2, 3, 4, 5]
+    Math.shuffle(t, a)
+    t.sort()
+    expectEqual(t, [1, 2, 3, 4, 5])
+    expectEqual(Math.randomElement([], a), nil)
+    expectEqual(Math.randomElement([7], a), 7)
+    expect(type(of: Math.RandomGenerator(7).bool()) == "boolean")
+}
+
+test("Result") {
+    let ok = Foundation.Result.success(2)
+    let bad = Foundation.Result.catching({ () in throw "nope" })
+    expect(ok.isSuccess() && !ok.isFailure() && !bad.isSuccess() && bad.isFailure())
+    expectEqual(ok.value(), 2)
+    expectNil(ok.error())
+    expectNil(bad.value())
+    expectEqual(bad.error(), "nope")
+    expectEqual(ok.getOrElse(0), 2)
+    expectEqual(bad.getOrElse(9), 9)
+    expectEqual(try ok.map({ (x) in x * 5 }).get(), 10)
+    expectEqual(bad.mapError({ (e) in e .. "!" })[2], "nope!")
+    expectEqual(ok.flatMap({ (x) in Foundation.Result.failure(x) })[1], "failure")
+    expectEqual(try bad.flatMapError({ (_) in Foundation.Result.success(42) }).get(), 42)
+    expectEqual(expectThrows({ try bad.get() }), "nope")
+    expectEqual(try Foundation.Result.catching({ () in 3 }).get(), 3)
+    var seen = ""
+    switch bad {
+    case .success(let v): seen = "success " .. String(v)
+    case .failure(let e): seen = "failure " .. e
+    }
+    expectEqual(seen, "failure nope")
+    expectEqual(String(ok), "success(2)")
+}
+
+test("default stream ownership") {
+    Math.seedRandom(7)
+    let first = Foundation.UUID().uuidString
+    let afterUUID = Math.random()
+    Math.seedRandom(7)
+    expectEqual(Foundation.UUID().uuidString, first)
+    expectEqual(Math.random(), afterUUID)
+    Math.seedRandom(7)
+    for _ in 1...16 { let _ = Math.random(0, 255) }
+    expectEqual(Math.random(), afterUUID)
+    expectEqual(rawGet(Foundation, "Random"), nil)
+    Math.seedRandom(9)
+    let beforeImport = Math.random()
+    Math.seedRandom(9)
+    let _ = require("Foundation")
+    expectEqual(Math.random(), beforeImport)
+}
+
+test("paths without System") {
+    let Path = Foundation.Path
+    let p = Path("/usr//lib/libtork.a/")
+    expectEqual(p.string, "/usr/lib/libtork.a")
+    expectEqual(p.components(), ["usr", "lib", "libtork.a"])
+    expectEqual(p.lastComponent(), "libtork.a")
+    expectEqual(p.pathExtension(), "a")
+    expectEqual(p.stem(), "libtork")
+    expectEqual(Path(".hidden").pathExtension(), nil)
+    expectEqual(Path("/").lastComponent(), nil)
+    expectEqual(p.removingLastComponent().string, "/usr/lib")
+    expectEqual(Path("/x").removingLastComponent().string, "/")
+    expectEqual(Path("x").removingLastComponent().string, ".")
+    expectEqual(Path("a/./b/../../../c").lexicallyNormalized().string, "../c")
+    expectEqual(Path("/a/../../b").lexicallyNormalized().string, "/b")
+    expect(Path("a/b") == Path("a//b/"))
+    expect(p.isAbsolute() && !Path("a").isAbsolute())
+    expectEqual(String(Path("q")) .. "!", "q!")
+}

@@ -1,0 +1,64 @@
+// The rules of docs/toolchain/lint.md that this folder's .torkrc turns on,
+// each with a line that is reported and one that is not.
+
+public func area(w: Double, h: Double) -> Double { w * h }   // no comment
+
+/// Returns the area.
+///
+/// - Parameter w: The width.
+/// - Returns: The area.
+public func narrow(w: Double, h: Double) -> Double { w * h }   // h is not described
+
+/// Saves a name.
+///
+/// - Parameters:
+///   - name: The name.
+///   - force: Not a parameter.
+public func save(_ name: String) throws { print(name) }   // force, and no Throws
+
+/// Returns its argument.
+///
+/// - Parameter x: The value.
+public func same(_ x: Double) -> Double { x }   // no Returns
+
+/// Adds two points: an operator needs only its summary.
+public class Point {
+    /// The x coordinate.
+    var x = 0
+    /// Returns the sum of two points.
+    static func + (a: Point, b: Point) -> Point { a }
+}
+
+class Hidden {
+    func notChecked(_ v: Double) -> Double { v }   // not public: not checked
+}
+
+func read_file() { }
+class shape { }
+let MAX_SIZE = 10
+let Logger = require("logger")   // a module: UpperCamelCase is a value's name too
+let JSON = Logger.JSON   // all caps, but a module reference
+var _unused = 1
+let M = [:]
+let DAYS = ["Sun", "Mon"]   // exported, but an array: still reported
+let INFO = [null: 0]   // exported namespace table: its API name stays
+M.DAYS = DAYS
+M.INFO = INFO
+
+func greet(_ name: String, _ loud: Bool) { print("hi \(name)") }   // loud is never read
+
+func run() {
+    do { try save("x") } catch { }
+    do { try save("y") } catch { /* best effort */ }
+}
+
+let items = [1, 2, 3]
+for i in 1...#items { print(items[i]) }
+for i in 1...#items { items[i] = 0 }   // writes items
+for i in 1...#items { print(items[i + 1]) }   // i is not only an index
+for i in 1...#items { if items[i] > 1 { break } }   // stops early
+
+read_file()
+print(shape, MAX_SIZE, JSON, area(w: 1, h: 2), narrow(w: 1, h: 2), same(1), Hidden())
+greet("a", true)
+run()

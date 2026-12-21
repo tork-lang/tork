@@ -1,0 +1,6 @@
+-std=c99
+-I../libtork/include
+-Isystem/include
+-Itesting/include
+-Ifoundation/include
+-Ifoundation/native

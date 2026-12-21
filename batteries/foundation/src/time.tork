@@ -1,0 +1,598 @@
+// Duration, Date and the formatters (docs/batteries/foundation.md). Dates are
+// seconds since 1970-01-01 UTC; UTC calendar fields use pure proleptic Gregorian arithmetic.
+let (M, _N) = ...
+
+@pure @bounded
+func fabs(_ x: Double) -> Double { x < 0 ? -x : x }
+
+@pure @bounded
+func isLeapYear(_ y: Double) -> Bool {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+@pure @bounded
+func daysInMonth(_ y: Double, _ m: Double) -> Double {
+    if m == 2 { return isLeapYear(y) ? 29 : 28 }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    return 31
+}
+
+// ---- Duration. ----
+
+/// A length of time, in seconds; durations add, subtract, scale by numbers, divide and compare.
+///
+///     import Foundation
+///     let D = Foundation.Duration
+///     print(String(D.seconds(1) + D.milliseconds(500)))   // 1.5 seconds
+class Duration {
+    /// The length, in seconds, a stored field.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Duration.milliseconds(250).seconds)   // 0.25
+    let seconds = 0.0
+
+    /// The sum of two durations.
+    @pure @bounded
+    static func + (a: Duration, b: Duration) -> Duration { Duration(seconds: a.seconds + b.seconds) }
+
+    /// The difference of two durations.
+    @pure @bounded
+    static func - (a: Duration, b: Duration) -> Duration { Duration(seconds: a.seconds - b.seconds) }
+
+    /// The duration negated.
+    ///
+    ///     import Foundation
+    ///     print(String(-Foundation.Duration.seconds(2)))   // -2 seconds
+    @pure @bounded
+    static prefix func - (a: Duration) -> Duration { Duration(seconds: -a.seconds) }
+
+    /// A duration scaled by a number, on either side.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Duration.seconds(2) * 3))   // 6 seconds
+    @pure @bounded
+    static func * (a: Any, b: Any) -> Duration {
+        if type(of: a) == "number" { return Duration(seconds: a * b.seconds) }
+        return Duration(seconds: a.seconds * b)
+    }
+
+    /// A duration divided by a number, which is a duration, or by a duration, which is a number.
+    ///
+    ///     import Foundation
+    ///     let D = Foundation.Duration
+    ///     print(D.seconds(6) / D.seconds(2), String(D.seconds(6) / 4))   // 3 1.5 seconds
+    @pure @bounded
+    static func / (a: Duration, b: Any) -> Any {
+        if type(of: b) == "number" { return Duration(seconds: a.seconds / b) }
+        return a.seconds / b.seconds
+    }
+
+    /// Whether two durations are the same length.
+    @pure @bounded
+    static func == (a: Duration, b: Duration) -> Bool { a.seconds == b.seconds }
+
+    /// Whether a duration is shorter than another.
+    ///
+    ///     import Foundation
+    ///     let D = Foundation.Duration
+    ///     print(D.milliseconds(1) < D.seconds(1))   // true
+    @pure @bounded
+    static func < (a: Duration, b: Duration) -> Bool { a.seconds < b.seconds }
+
+    /// Whether a duration is at most as long as another.
+    @pure @bounded
+    static func <= (a: Duration, b: Duration) -> Bool { a.seconds <= b.seconds }
+
+    /// Returns the text `String(d)` gives.
+    ///
+    /// - Returns: The seconds, or milliseconds below one second, as `"1.5 seconds"` or `"250.0 milliseconds"`.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Duration.milliseconds(250)))   // 250.0 milliseconds
+    @pure @bounded
+    func description() -> String {
+        if fabs(seconds) >= 1 || seconds == 0 { return String(format: "%g seconds", seconds) }
+        return String(format: "%.1f milliseconds", seconds * 1000)
+    }
+}
+
+/// Makes a duration of seconds, written `Duration.seconds(n)`.
+///
+/// - Parameter n: The seconds.
+/// - Returns: The duration.
+@pure @bounded
+func Duration.seconds(_, _ n: Double) -> Duration { Duration(seconds: n) }
+
+/// Makes a duration of milliseconds, written `Duration.milliseconds(n)`.
+///
+/// - Parameter n: The milliseconds.
+/// - Returns: The duration.
+@pure @bounded
+func Duration.milliseconds(_, _ n: Double) -> Duration { Duration(seconds: n / 1e3) }
+
+/// Makes a duration of microseconds, written `Duration.microseconds(n)`.
+///
+/// - Parameter n: The microseconds.
+/// - Returns: The duration.
+///
+///     import Foundation
+///     print(Foundation.Duration.microseconds(2000).seconds)   // 0.002
+@pure @bounded
+func Duration.microseconds(_, _ n: Double) -> Duration { Duration(seconds: n / 1e6) }
+
+/// Makes a duration of nanoseconds, written `Duration.nanoseconds(n)`.
+///
+/// - Parameter n: The nanoseconds.
+/// - Returns: The duration.
+///
+///     import Foundation
+///     print(Foundation.Duration.nanoseconds(1e9).seconds)   // 1
+@pure @bounded
+func Duration.nanoseconds(_, _ n: Double) -> Duration { Duration(seconds: n / 1e9) }
+
+/// Runs a function and returns the elapsed time it took, from `OS.clock`, written `Duration.measure(body)`.
+///
+/// - Parameter body: The function.
+/// - Returns: The duration.
+///
+///     import Foundation
+///     print(Foundation.Duration.measure({ }).seconds >= 0)   // true
+@effect(Clock)
+func Duration.measure(_, _ body: Any) -> Duration {
+    let t0 = OS.clock()
+    body()
+    return Duration(seconds: OS.clock() - t0)
+}
+
+// ---- Date. ----
+
+// Days from 1970-01-01 to a civil date (proleptic Gregorian).
+@pure @bounded
+func daysFromCivil(_ y: Double, _ m: Double, _ d: Double) -> Double {
+    let yy = m <= 2 ? y - 1 : y
+    let era = yy ~/ 400
+    let yoe = yy - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) ~/ 5 + d - 1
+    let doe = yoe * 365 + yoe ~/ 4 - yoe ~/ 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// Civil date (year, month, day, weekday 1=Sun..7=Sat) from days since 1970-01-01.
+@pure @bounded
+func civilFromDays(_ z: Double) -> (Double, Double, Double, Double) {
+    let zz = z + 719468
+    let era = (zz >= 0 ? zz : zz - 146096) ~/ 146097
+    let doe = zz - era * 146097
+    let yoe = (doe - doe ~/ 1460 + doe ~/ 36524 - doe ~/ 146096) ~/ 365
+    let y0 = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe ~/ 4 - yoe ~/ 100)
+    let mp = (5 * doy + 2) ~/ 153
+    let d = doy - (153 * mp + 2) ~/ 5 + 1
+    let m = mp < 10 ? mp + 3 : mp - 9
+    let y = y0 + (m <= 2 ? 1 : 0)
+    let wday = ((z + 4) % 7 + 7) % 7 + 1
+    return y, m, d, wday
+}
+
+@pure @bounded
+func utcTime(_ y: Double, _ mo: Double, _ d: Double, _ h: Double, _ mi: Double, _ s: Double) -> Double {
+    return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
+}
+
+// Inside the formatters, a bare `string` is their string(from:) method, so
+// String's members are bound here.
+let format = String.format
+let rep = String.repeating
+
+/// A point in time: seconds since 1970-01-01 UTC. A date plus a `Duration` is a date; a date minus a date is a `Duration`.
+///
+///     import Foundation
+///     let d = Foundation.Date(0)
+///     print(String(d + Foundation.Duration.seconds(60)))   // 1970-01-01T00:01:00Z
+class Date {
+    /// The seconds since 1970-01-01 UTC, a stored field.
+    let timeIntervalSince1970 = 0.0
+
+    /// Creates a date from seconds since 1970-01-01 UTC.
+    ///
+    /// - Parameter timeIntervalSince1970: The seconds since 1970-01-01 UTC.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Date(86400).components()!.day)   // 2
+    @pure @bounded
+    init(_ timeIntervalSince1970: Double) {
+        self.timeIntervalSince1970 = timeIntervalSince1970
+    }
+
+    /// Returns the seconds from another date to this one.
+    ///
+    /// - Parameter other: The other date.
+    /// - Returns: The seconds, negative when `other` is later.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Date(10).timeIntervalSince(Foundation.Date(4)))   // 6
+    @pure @bounded
+    func timeIntervalSince(_ other: Date) -> Double { timeIntervalSince1970 - other.timeIntervalSince1970 }
+
+    /// Returns a date some seconds later.
+    ///
+    /// - Parameter s: The seconds; negative for earlier.
+    /// - Returns: The new `Date`.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Date(0).addingTimeInterval(5).timeIntervalSince1970)   // 5
+    @pure @bounded
+    func addingTimeInterval(_ s: Double) -> Date { Date(timeIntervalSince1970 + s) }
+
+    /// Returns the calendar fields of the date in UTC.
+    ///
+    /// - Returns: A table `[year, month, day, hour, minute, second, weekday]`, `weekday` 1 for Sunday, or nil for non-finite timestamps.
+    ///
+    ///     import Foundation
+    ///     let c = Foundation.Date(0).components()!
+    ///     print(c.year, c.month, c.weekday)   // 1970 1 5
+    @pure @bounded
+    func components() -> { year: Double, month: Double, day: Double, hour: Double, minute: Double, second: Double, weekday: Double }? {
+        let t = timeIntervalSince1970
+        if t != t || t == 1 / 0 || t == -1 / 0 { return nil }
+        let s = t ~/ 1
+        let d = s ~/ 86400
+        let rem = s - d * 86400
+        let (y, mo, da, wday) = civilFromDays(d)
+        return [
+            year: y,
+            month: mo,
+            day: da,
+            hour: rem ~/ 3600,
+            minute: (rem % 3600) ~/ 60,
+            second: rem % 60,
+            weekday: wday,
+        ]
+    }
+
+    /// Returns the date in ISO 8601, UTC, which `String(d)` gives.
+    ///
+    /// - Returns: The text, as `"1970-01-01T00:00:00Z"`.
+    ///
+    ///     import Foundation
+    ///     print(String(Foundation.Date(0)))   // 1970-01-01T00:00:00Z
+    @pure @bounded
+    func description() -> String {
+        let c = components()
+        if c == nil { return "Invalid Date" }
+        return format("%04d-%02d-%02dT%02d:%02d:%02dZ", c.year, c.month, c.day, c.hour, c.minute, c.second)
+    }
+
+    /// A date plus a `Duration`.
+    @pure @bounded
+    static func + (a: Date, b: Duration) -> Date { Date(a.timeIntervalSince1970 + b.seconds) }
+
+    /// A date minus a date, which is a `Duration`, or minus a `Duration`, which is a date.
+    ///
+    ///     import Foundation
+    ///     let DT = Foundation.Date
+    ///     print(String(DT(90) - DT(30)))   // 60 seconds
+    @pure @bounded
+    static func - (a: Date, b: Any) -> Any {
+        if b is Date { return Duration(seconds: a.timeIntervalSince1970 - b.timeIntervalSince1970) }
+        return Date(a.timeIntervalSince1970 - b.seconds)
+    }
+
+    /// Whether two dates are the same time.
+    @pure @bounded
+    static func == (a: Date, b: Date) -> Bool { a.timeIntervalSince1970 == b.timeIntervalSince1970 }
+
+    /// Whether a date is earlier than another.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Date(1) < Foundation.Date(2))   // true
+    @pure @bounded
+    static func < (a: Date, b: Date) -> Bool { a.timeIntervalSince1970 < b.timeIntervalSince1970 }
+
+    /// Whether a date is not later than another.
+    @pure @bounded
+    static func <= (a: Date, b: Date) -> Bool { a.timeIntervalSince1970 <= b.timeIntervalSince1970 }
+}
+
+/// Returns the current wall-clock date from `OS.time()`, written `Date.now()`.
+///
+/// - Returns: The current `Date`.
+///
+///     import Foundation
+///     print(Foundation.Date.now().timeIntervalSince1970 > 0)   // true
+@bounded
+@effect(Clock)
+func Date.now(_) -> Date {
+    return Date(OS.time() ?? 0)
+}
+
+// ---- Formatters. ----
+
+let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/// Formats numbers with a set number of fraction digits, grouping and a percent style; set its fields, then call `string(from:)`.
+///
+///     import Foundation
+///     let f = Foundation.NumberFormatter()
+///     f.usesGroupingSeparator = true
+///     print(f.string(from: 1234567.891))   // 1,234,567.891
+class NumberFormatter {
+    /// The fewest fraction digits written; 0 by default.
+    var minimumFractionDigits = 0
+    /// The most fraction digits written, rounding; 3 by default.
+    var maximumFractionDigits = 3
+    /// Whether the whole part is grouped by thousands; false by default.
+    var usesGroupingSeparator = false
+    /// The text between groups; `","` by default.
+    var groupingSeparator = ","
+    /// The text before the fraction; `"."` by default.
+    var decimalSeparator = "."
+    /// `"decimal"` (the default) or `"percent"`, which multiplies by 100 and adds `%`.
+    var numberStyle = "decimal"
+
+    /// Returns a number formatted, written `f.string(from: x)`.
+    ///
+    /// - Parameter value: The number.
+    /// - Returns: The text.
+    ///
+    ///     import Foundation
+    ///     let f = Foundation.NumberFormatter()
+    ///     f.numberStyle = "percent"
+    ///     f.maximumFractionDigits = 1
+    ///     print(f.string(from: 0.125))   // 12.5%
+    @bounded
+    func string(from value: Double) -> String {
+        var x = value
+        if x != x || x == 1 / 0 || x == -1 / 0 { return String(x) }
+        if numberStyle == "percent" { x = x * 100 }
+        let minF = minimumFractionDigits ~/ 1
+        let minD = minF > 0 ? minF : 0
+        let maxF = maximumFractionDigits ~/ 1
+        let maxD = maxF > 0 ? maxF : 0
+        let digits = maxD > minD ? maxD : minD
+        let text = format("%." .. String(digits) .. "f", x)
+        let (sign, whole, frac) = text.firstMatch(of: "^(%-?)(%d+)%.?(%d*)$")
+        if whole == nil { return text }
+        var f: String = frac ?? ""
+        let fLen = #f
+        if fLen > minD {
+            for _ in 1...(fLen - minD) {
+                if f.substring(from: -1) != "0" { break }
+                f = f.substring(from: 1, to: -2)
+            }
+        }
+        var w: String = whole
+        if usesGroupingSeparator && #w > 3 {
+            var groups: [String] = []
+            let count = (#w - 1) ~/ 3
+            for _ in 1...count {
+                groups.insert(w.substring(from: -3), at: 1)
+                w = w.substring(from: 1, to: -4)
+            }
+            groups.insert(w, at: 1)
+            w = groups.joined(separator: groupingSeparator)
+        }
+        let zero = !text.rangeOfFirstMatch(of: "[1-9]")
+        var out = (zero ? "" : (sign ?? "")) .. w
+        if f != "" { out = out .. decimalSeparator .. f }
+        if numberStyle == "percent" { out = out .. "%" }
+        return out
+    }
+}
+
+// The tokens of a date format: [kind, text], kind "field" or "literal".
+func tokens(_ fmt: String) -> [[String]] {
+    var out: [[String]] = []
+    var i = 1
+    let n = #fmt
+    while i <= n {
+        let c = fmt.substring(from: i, to: i)
+        if c == "'" {
+            let j = fmt.firstRange(of: "'", from: i + 1) ?? n + 1
+            let lit = j == i + 1 ? "'" : fmt.substring(from: i + 1, to: j - 1)
+            out.append(["literal", lit])
+            i = j + 1
+        } else if c.firstMatch(of: "%a") {
+            var j = i
+            while j < n && fmt.substring(from: j + 1, to: j + 1) == c { j += 1 }
+            out.append(["field", fmt.substring(from: i, to: j)])
+            i = j + 1
+        } else {
+            out.append(["literal", c])
+            i += 1
+        }
+    }
+    return out
+}
+
+let fieldWidths = [yyyy: 4, yy: 2, MM: 2, dd: 2, HH: 2, mm: 2, ss: 2, M: -2, d: -2, H: -2]
+
+/// Formats and parses dates with a pattern: `yyyy`, `yy`, `MM`, `M`, `MMM` (Jan), `dd`, `d`, `HH`, `H`, `mm`, `ss` and `EEE` (Mon); text in `'...'` is literal.
+///
+///     import Foundation
+///     let f = Foundation.DateFormatter()
+///     f.dateFormat = "EEE, d MMM yyyy"
+///     print(f.string(from: Foundation.Date(0)))   // Thu, 1 Jan 1970
+class DateFormatter {
+    /// The pattern; `"yyyy-MM-dd HH:mm:ss"` by default.
+    var dateFormat = "yyyy-MM-dd HH:mm:ss"
+    /// `"UTC"` (the default) or `"local"` for formatting and parsing.
+    var timeZone = "UTC"
+
+    /// Returns a date formatted with the pattern, written `f.string(from: date)`.
+    ///
+    /// - Parameter date: The date.
+    /// - Returns: The text.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.DateFormatter().string(from: Foundation.Date(0)))   // 1970-01-01 00:00:00
+    @effect(Clock)
+    func string(from date: Date) -> String {
+        var year = 1970, month = 1, day = 1, hour = 0, minute = 0, second = 0, wday = 5
+        if timeZone == "UTC" {
+            let c = date.components()
+            if c == nil { return "Invalid Date" }
+            year = c.year; month = c.month; day = c.day
+            hour = c.hour; minute = c.minute; second = c.second; wday = c.weekday
+        } else {
+            let t = OS.date(format: "*t", time: date.timeIntervalSince1970 ~/ 1)
+            if t == nil { return "Invalid Date" }
+            year = t.year; month = t.month; day = t.day
+            hour = t.hour; minute = t.min; second = t.sec; wday = t.wday
+        }
+        var out: [String] = []
+        for tok in tokens(dateFormat) {
+            let f = tok[2]
+            var piece = f
+            if tok[1] == "field" {
+                if f == "yyyy" { piece = format("%04d", year) }
+                else if f == "yy" { piece = format("%02d", year % 100) }
+                else if f == "MMM" { piece = months[month] }
+                else if f == "MM" { piece = format("%02d", month) }
+                else if f == "M" { piece = String(month) }
+                else if f == "dd" { piece = format("%02d", day) }
+                else if f == "d" { piece = String(day) }
+                else if f == "HH" { piece = format("%02d", hour) }
+                else if f == "H" { piece = String(hour) }
+                else if f == "mm" { piece = format("%02d", minute) }
+                else if f == "ss" { piece = format("%02d", second) }
+                else if f == "EEE" { piece = days[wday] }
+            }
+            out.append(piece)
+        }
+        return out.joined()
+    }
+
+    /// Parses text with the pattern, written `f.date(from: text)`.
+    ///
+    /// Validates calendar fields (including month lengths and leap years).
+    ///
+    /// - Parameter text: The text.
+    /// - Returns: The date, or nil when the text does not match the pattern or represents an invalid calendar date.
+    ///
+    ///     import Foundation
+    ///     let f = Foundation.DateFormatter()
+    ///     f.dateFormat = "yyyy-MM-dd"
+    ///     print(f.date(from: "1970-01-02")!.timeIntervalSince1970, f.date(from: "x"))   // 86400 nil
+    @effect(Clock)
+    func date(from text: String) -> Date? {
+        var v = [yyyy: 1970, MM: 1, dd: 1, HH: 0, mm: 0, ss: 0]
+        var at = 1
+        for tok in tokens(dateFormat) {
+            let f = tok[2]
+            let width = tok[1] == "field" ? fieldWidths[f] : nil
+            if width != nil {
+                let digits = text.firstMatch(of: width > 0 ? "^" .. rep("%d", width) : "^%d%d?", from: at)
+                if digits == nil { return nil }
+                at += #digits
+                let key = f == "yy" ? "yyyy" : f == "M" ? "MM" : f == "d" ? "dd" : f == "H" ? "HH" : f
+                v[key] = f == "yy" ? 2000 + Double(digits)! : Double(digits)!
+            } else if tok[1] == "field" && (f == "MMM" || f == "EEE") {
+                let word = text.substring(from: at, to: at + 2).lowercased()
+                var found: Double? = nil
+                for (i, name) in (f == "MMM" ? months : days).enumerated() {
+                    if name.lowercased() == word { found = i }
+                }
+                if found == nil { return nil }
+                if f == "MMM" { v.MM = found }
+                at += 3
+            } else {
+                if text.substring(from: at, to: at + #f - 1) != f { return nil }
+                at += #f
+            }
+        }
+        if at != #text + 1 || v.MM < 1 || v.MM > 12 || v.dd < 1 || v.dd > daysInMonth(v.yyyy, v.MM) || v.HH > 23 || v.mm > 59 || v.ss > 60 {
+            return nil
+        }
+        if timeZone == "UTC" { return Date(utcTime(v.yyyy, v.MM, v.dd, v.HH, v.mm, v.ss)) }
+        let ts = OS.time([year: v.yyyy, month: v.MM, day: v.dd, hour: v.HH, min: v.mm, sec: v.ss])
+        return ts != nil ? Date(ts) : nil
+    }
+}
+
+/// Formats and parses ISO 8601 dates, as `2026-10-19T12:00:00Z`.
+///
+///     import Foundation
+///     print(Foundation.ISO8601DateFormatter().date(from: "1970-01-01T01:00:00+01:00")!.timeIntervalSince1970)   // 0
+class ISO8601DateFormatter {
+    /// Returns a date in ISO 8601, UTC, written `f.string(from: date)`.
+    ///
+    /// - Parameter date: The date.
+    /// - Returns: The text.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.ISO8601DateFormatter().string(from: Foundation.Date(0)))   // 1970-01-01T00:00:00Z
+    @pure @bounded
+    func string(from date: Date) -> String { date.description() }
+
+    /// Parses ISO 8601 text, written `f.date(from: text)`; accepts `Z` or an offset (`+02:00`, `+0200`) and fractional seconds.
+    ///
+    /// Validates calendar fields (month lengths, leap years) and numeric timezone offset ranges.
+    ///
+    /// - Parameter text: The text.
+    /// - Returns: The date, or nil when the text is malformed or out of range.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.ISO8601DateFormatter().date(from: "1970-01-01T00:00:01.5Z")!.timeIntervalSince1970)   // 1.5
+    @pure @bounded
+    func date(from text: String) -> Date? {
+        let (y, mo, d, h, mi, s, frac, zone) = text.firstMatch(of: "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(%.?%d*)(.*)$")
+        if y == nil { return nil }
+        let yn = Double(y)!, mon = Double(mo)!, dn = Double(d)!
+        let hn = Double(h)!, min = Double(mi)!, sn = Double(s)!
+        if mon < 1 || mon > 12 || dn < 1 || dn > daysInMonth(yn, mon) || hn > 23 || min > 59 || sn > 60 {
+            return nil
+        }
+        var offset = 0
+        if zone != "Z" {
+            let (sign, oh, om) = zone.firstMatch(of: "^([+-])(%d%d):?(%d%d)$")
+            if sign == nil { return nil }
+            let ohn = Double(oh)!, omn = Double(om)!
+            if ohn > 23 || omn > 59 { return nil }
+            offset = (ohn * 3600 + omn * 60) * (sign == "-" ? -1 : 1)
+        }
+        if frac != "" && (!frac.hasPrefix(".") || #frac == 1) { return nil }
+        let t = utcTime(yn, mon, dn, hn, min, sn)
+        return Date(t + (frac == "" ? 0 : Double("0" .. frac)!) - offset)
+    }
+}
+
+/// Formats byte counts in decimal units: `999 bytes`, `1.2 KB`, `3.4 MB`, `1 GB`.
+///
+///     import Foundation
+///     print(Foundation.ByteCountFormatter().string(fromByteCount: 1200))   // 1.2 KB
+class ByteCountFormatter {
+    /// Returns a byte count formatted, written `f.string(fromByteCount: n)`.
+    ///
+    /// - Parameter count: The bytes.
+    /// - Returns: The text, with one fraction digit at most.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.ByteCountFormatter().string(fromByteCount: 1))   // 1 byte
+    @pure @bounded
+    func string(fromByteCount count: Double) -> String {
+        let b = count
+        if b != b || b == 1 / 0 || b == -1 / 0 { return String(b) .. " bytes" }
+        if fabs(b) < 1000 { return format("%d %s", b, fabs(b) == 1 ? "byte" : "bytes") }
+        let units = ["KB", "MB", "GB", "TB", "PB"]
+        var v = b / 1000
+        var i = 1
+        for _ in 1..<#units {
+            if fabs(v) < 999.95 { break }
+            v = v / 1000
+            i += 1
+        }
+        var text: String = format("%.1f", v)
+        if text.substring(from: -2) == ".0" { text = text.substring(from: 1, to: -3) }
+        return text .. " " .. units[i]
+    }
+}
+
+M.Duration = Duration
+M.Date = Date
+M.NumberFormatter = NumberFormatter
+M.DateFormatter = DateFormatter
+M.ISO8601DateFormatter = ISO8601DateFormatter
+M.ByteCountFormatter = ByteCountFormatter

@@ -1,0 +1,16 @@
+// Writes to a let's table literal (docs/language/variables.md#constant-tables).
+let names = ["a", "b"]
+names[3] = "c"   // the module's top level may still fill it
+func rename() {
+    names[1] = "x"   // error: from a function
+    let local = [1, 2]
+    local.append(3)   // error: a method that changes it
+    let config = [size: 10, tags: ["t"]]
+    config.size += 1   // error: a compound assignment
+    config.tags.append("u")   // error: a literal inside it
+    var open = [1]
+    open.append(2)
+    let made = Array(repeating: 0, count: 2)
+    made[1] = 5
+}
+rename()

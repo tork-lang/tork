@@ -1,0 +1,20 @@
+import Math
+import "@util/twice" as Twice
+
+/// The library's name.
+public let name = "shapes"
+public let twiceSeen = Twice
+
+/// A point in the plane.
+public class Point {
+    /// Its x coordinate.
+    var x = 0.0
+    var y = 0.0
+
+    /// The distance to the origin.
+    func length() -> Double { Math.sqrt(x * x + y * y) }
+    static func + (a: Point, b: Point) -> Point { Point(x: a.x + b.x, y: a.y + b.y) }
+}
+
+/// Kinds of shapes.
+public enum Kind { case square, circle(radius: Double) }

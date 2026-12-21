@@ -1,0 +1,4 @@
+public func twice(_ x: Double) -> Double {
+    let r = x * 2
+    return r
+}

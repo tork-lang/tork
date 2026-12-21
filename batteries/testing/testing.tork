@@ -1,0 +1,439 @@
+// The Testing module (docs/batteries/testing.md).
+let (M, N) = ...
+let max = N.Math.max, floor = N.Math.floor
+
+// ---- Declarations. ----
+
+@bounded
+func newSuite(_ name: String) -> Any {
+    return [name: name, items: [], before: [], after: []]
+}
+
+var root = newSuite("")
+var current = root
+var benchmarks = []
+var quiet = false
+var running: Any? = nil     // the test being run: [failures: [...]]
+
+// Signals that end a test early; never seen outside run.
+let Stop = [:]
+
+class SkipReason {
+    let reason = ""
+}
+
+func test(_ name: String, _ body: Any) {
+    current.items.append([name: name, body: body, line: callerline()])
+}
+
+func suite(_ name: String, _ body: Any) throws {
+    let s = newSuite(name)
+    current.items.append([suite: s])
+    let saved = current
+    current = s
+    do {
+        body()
+    } catch {
+        current = saved
+        throw error
+    }
+    current = saved
+}
+
+func beforeEach(_ body: Any) { current.before.append(body) }
+func afterEach(_ body: Any) { current.after.append(body) }
+
+func benchmark(_ name: String, _ body: Any, _ iterations: Double? = nil) {
+    benchmarks.append([name: name, body: body, iterations: iterations])
+}
+
+// ---- Expectations. ----
+
+// The source and line of the code that called into this chunk: the first
+// Tork frame outside it (levels are not fixed, since level 2 inlines).
+func caller() -> (String?, Double?) {
+    if Debug == nil || type(of: Debug) != "table" || Debug.info == nil { return nil, nil }
+    let own = Debug.info(1, "s")
+    var level = 2
+    while true {
+        let (src, line) = Debug.info(level, "sl")
+        if src == nil { return nil, nil }
+        if src != own && line != nil && line > 0 { return src, line }
+        level += 1
+    }
+}
+
+// "file:line" of the code that called the expectation.
+func location() -> String {
+    let (src, line) = caller()
+    if src == nil { return "?" }
+    return (src.firstMatch(of: "([^/]+)$") ?? src) .. ":" .. String(line)
+}
+
+func callerline() -> Double? {
+    let (_, line) = caller()
+    return line
+}
+
+func record(_ message: String) {
+    let text = message .. " (" .. location() .. ")"
+    if running == nil {
+        error(text, 0)                      // outside run: an ordinary error
+    }
+    running.failures.append(text)
+}
+
+func show(_ v: Any, _ depth: Double = 0) -> String {
+    if type(of: v) == "string" { return String(format: "%q", v) }
+    if type(of: v) != "table" || depth > 2 { return String(v) }
+    let mt = getMetatable(v)
+    if mt != nil && type(of: mt) == "table" && rawGet(mt, "__tostring") != nil { return String(v) }
+    var parts = []
+    let n = #v
+    for i in 1...n {
+        parts.append(show(v[i], depth + 1))
+    }
+    for (k, x) in pairs(v) {
+        if type(of: k) != "number" || k < 1 || k > n || k % 1 != 0 {
+            parts.append(String(k) .. ": " .. show(x, depth + 1))
+        }
+    }
+    if #parts == 0 && n == 0 { return "[]" }
+    return "[" .. parts.joined(separator: ", ") .. "]"
+}
+
+// == or, for two tables with one metatable, equal keys and values.
+func equal(_ a: Any, _ b: Any, _ seen: Any) -> Bool {
+    if a == b { return true }
+    if type(of: a) != "table" || type(of: b) != "table" || getMetatable(a) != getMetatable(b) { return false }
+    var row = seen[a]
+    if row != nil && row[b] { return true }
+    if row == nil {
+        row = setMetatable([:], [__mode: "k"])
+        seen[a] = row
+    }
+    row[b] = true
+    for (k, v) in pairs(a) {
+        if !equal(v, rawGet(b, k), seen) { return false }
+    }
+    for (k, v) in pairs(b) {
+        if rawGet(a, k) == nil { return false }
+    }
+    return true
+}
+
+func expect(_ condition: Any, _ message: String? = nil) -> Bool {
+    if condition == nil || condition == false {
+        record(message ?? "expectation failed")
+        return false
+    }
+    return true
+}
+
+func expectEqual(_ actual: Any, _ expected: Any, _ message: String? = nil) -> Bool {
+    if equal(actual, expected, setMetatable([:], [__mode: "k"])) { return true }
+    let what = "expected " .. show(expected) .. ", got " .. show(actual)
+    record(message != nil ? message .. ": " .. what : what)
+    return false
+}
+
+func expectNotEqual(_ actual: Any, _ unexpected: Any, _ message: String? = nil) -> Bool {
+    if !equal(actual, unexpected, setMetatable([:], [__mode: "k"])) { return true }
+    let what = "expected value not equal to " .. show(unexpected)
+    record(message != nil ? message .. ": " .. what : what)
+    return false
+}
+
+func expectNil(_ value: Any?, _ message: String? = nil) -> Bool {
+    if value == nil { return true }
+    let what = "expected nil, got " .. show(value)
+    record(message != nil ? message .. ": " .. what : what)
+    return false
+}
+
+func expectNotNil(_ value: Any?, _ message: String? = nil) -> Bool {
+    if value != nil { return true }
+    record(message ?? "expected non-nil value, got nil")
+    return false
+}
+
+func expectApproximatelyEqual(_ actual: Double, _ expected: Double, _ tolerance: Double = 1e-9, _ message: String? = nil) -> Bool {
+    let diff = actual - expected
+    let adiff = diff < 0 ? -diff : diff
+    if adiff <= tolerance { return true }
+    let what = "expected " .. String(expected) .. " (±" .. String(tolerance) .. "), got " .. String(actual)
+    record(message != nil ? message .. ": " .. what : what)
+    return false
+}
+
+func checkThrown(_ threw: Bool, _ err: Any?, _ matching: Any?) -> Any? {
+    if !threw {
+        record("expected an error")
+    } else if type(of: matching) == "string" {
+        if !String(err).firstRange(of: matching) {
+            record("expected an error containing " .. show(matching) .. ", got " .. show(err))
+        }
+    } else if matching != nil && !(err is matching) {
+        record("expected an error of the given type, got " .. show(err))
+    }
+    return err
+}
+
+func expectThrows(_ body: Any, _ matching: Any? = nil) -> Any? {
+    var threw = false
+    var err: Any? = nil
+    do {
+        body()
+    } catch {
+        threw = true
+        err = error
+    }
+    return checkThrown(threw, err, matching)
+}
+
+async func expectThrowsAsync(_ body: Any, _ matching: Any? = nil) -> Any? {
+    var threw = false
+    var err: Any? = nil
+    do {
+        await body()
+    } catch {
+        threw = true
+        err = error
+    }
+    return checkThrown(threw, err, matching)
+}
+
+func expectNoThrow(_ body: Any, _ message: String? = nil) -> Any? {
+    do {
+        return body()
+    } catch {
+        let what = "unexpected error: " .. String(error)
+        record(message != nil ? message .. ": " .. what : what)
+        return nil
+    }
+}
+
+func fail(_ message: String? = nil) throws {
+    record(message ?? "failed")
+    throw Stop
+}
+
+func skip(_ reason: String? = nil) throws {
+    throw SkipReason(reason: reason ?? "")
+}
+
+// ---- Running. ----
+
+func join(_ path: String, _ name: String) -> String {
+    return path == "" ? name : path .. " / " .. name
+}
+
+func say(_ line: String) {
+    if !quiet { print(line) }
+}
+
+func runTest(_ t: Any, _ full: String, _ befores: Any, _ afters: Any, _ results: Any) {
+    var me = [failures: []]
+    let t0 = OS.clock()
+    running = me
+    var skipped: String? = nil
+    do {
+        for b in befores { b() }
+        (t.body)()
+    } catch {
+        if error is SkipReason {
+            skipped = error.reason
+        } else if error != Stop {
+            me.failures.append("error: " .. String(error))
+        }
+    }
+    for a in afters {
+        do {
+            a()
+        } catch {
+            me.failures.append("afterEach: " .. String(error))
+        }
+    }
+    running = nil
+    var status = "passed"
+    var message: String? = nil
+    if #me.failures > 0 {
+        status = "failed"
+        message = me.failures.joined(separator: "\n")
+    } else if skipped != nil {
+        status = "skipped"
+        message = skipped
+    }
+    let report = results.report
+    if report != nil {
+        report([name: full, line: t.line, status: status, seconds: OS.clock() - t0, message: message])
+    }
+    if #me.failures > 0 {
+        results.failed += 1
+        for f in me.failures {
+            results.failures.append([name: full, message: f])
+            say("✘ " .. full .. ": " .. f)
+        }
+    } else if skipped != nil {
+        results.skipped += 1
+        say("- " .. full .. ": skipped" .. (skipped == "" ? "" : " (" .. skipped .. ")"))
+    } else {
+        results.passed += 1
+        say("✔ " .. full)
+    }
+}
+
+func runSuite(_ s: Any, _ path: String, _ befores: Any, _ afters: Any, _ filter: String?, _ results: Any) {
+    var bs = befores.copy()
+    for b in s.before { bs.append(b) }
+    var afs = s.after.copy()
+    for a in afters { afs.append(a) }
+    for item in s.items {
+        if item.suite != nil {
+            runSuite(item.suite, join(path, item.suite.name), bs, afs, filter, results)
+        } else {
+            let full = join(path, item.name)
+            if filter == nil || full.firstRange(of: filter) {
+                runTest(item, full, bs, afs, results)
+            }
+        }
+    }
+}
+
+func runBenchmark(_ b: Any) -> Any {
+    var n = b.iterations
+    if n == nil {
+        let t0 = OS.clock()
+        (b.body)()
+        let once = max(OS.clock() - t0, 1e-7)
+        n = max(1, floor(0.2 / once))
+    } else {
+        assert(type(of: n) == "number" && n >= 1, "iterations must be at least 1")
+    }
+    var samples = []
+    for _ in 1...5 {
+        let t0 = OS.clock()
+        for _ in 1...n { (b.body)() }
+        samples.append((OS.clock() - t0) / n)
+    }
+    samples.sort()
+    // Allocations, from one more batch the host counts (it would slow the
+    // timed ones).
+    var bytes: Double? = nil
+    if N.countstart() {
+        do {
+            for _ in 1...n { (b.body)() }
+            bytes = N.countstop() / n
+        } catch let err {
+            let _ = N.countstop()
+            error(err, 0)
+        }
+    }
+    return [name: b.name, iterations: n, seconds: samples[3], bytes: bytes]
+}
+
+@pure @bounded
+func units(_ s: Double) -> String {
+    if s >= 1 { return String(format: "%.3f s", s) }
+    if s >= 1e-3 { return String(format: "%.3f ms", s * 1e3) }
+    if s >= 1e-6 { return String(format: "%.3f µs", s * 1e6) }
+    return String(format: "%.1f ns", s * 1e9)
+}
+
+/// Runs every declared test, then the benchmarks, printing a line per test and a summary.
+///
+/// - Parameters:
+///   - filter: Runs only the tests whose full name contains it.
+///   - options: `quiet` (print nothing) and `report`, a function called after each test with `[name, line, status, seconds, message]`.
+/// - Returns: `[passed, failed, skipped, failures, benchmarks]`, where `failures` lists `[name, message]` and `benchmarks` lists `[name, iterations, seconds, bytes]`.
+///
+///     import Testing
+///     Testing.test("a") { }
+///     print(Testing.run(nil, [quiet: true]).passed)   // 1
+@discardableResult
+func run(_ filter: String? = nil, _ options: { quiet: Bool?, report: Any? }? = nil) -> { passed: Double, failed: Double, skipped: Double, failures: [{ name: String, message: String }], benchmarks: [{ name: String, iterations: Double, seconds: Double, bytes: Double? }] } {
+    quiet = options != nil && options.quiet == true
+    var results: Any = [passed: 0, failed: 0, skipped: 0, failures: [], benchmarks: []]
+    results.report = options != nil ? options.report : nil
+    runSuite(root, "", [], [], filter, results)
+    results.report = nil
+    for b in benchmarks {
+        if filter == nil || b.name.firstRange(of: filter) {
+            let r = runBenchmark(b)
+            results.benchmarks.append(r)
+            let mem = r.bytes != nil ? String(format: ", %.0f bytes allocated", r.bytes) : ""
+            say("⏱ " .. r.name .. ": " .. units(r.seconds) .. " per iteration (" .. String(r.iterations) .. " iterations" .. mem .. ")")
+        }
+    }
+    let total = results.passed + results.failed + results.skipped
+    say(String(format: "%d tests, %d passed, %d failed, %d skipped", total, results.passed, results.failed, results.skipped))
+    return results
+}
+
+func listSuite(_ s: Any, _ path: String, _ filter: String?, _ out: Any) {
+    for item in s.items {
+        if item.suite != nil {
+            listSuite(item.suite, join(path, item.suite.name), filter, out)
+        } else {
+            let full = join(path, item.name)
+            if filter == nil || full.firstRange(of: filter) {
+                out.append([name: full, line: item.line])
+            }
+        }
+    }
+}
+
+/// Returns the declared tests, without running them.
+///
+/// - Parameter filter: Lists only the tests whose full name contains it.
+/// - Returns: A table of `[name, line]` per test, in declaration order, `name` being the full name.
+///
+///     import Testing
+///     Testing.suite("s") { Testing.test("a") { } }
+///     print(Testing.list()[1].name)   // s / a
+func list(_ filter: String? = nil) -> [{ name: String, line: Double? }] {
+    var out: [{ name: String, line: Double? }] = []
+    listSuite(root, "", filter, out)
+    return out
+}
+
+/// Forgets every declared test, suite and benchmark.
+///
+///     import Testing
+///     Testing.test("a") { }
+///     Testing.reset()
+///     print(#Testing.list())   // 0
+@nothrow @bounded
+func reset() {
+    root = newSuite("")
+    current = root
+    benchmarks = []
+}
+
+let names = [
+    test: test, suite: suite, beforeEach: beforeEach, afterEach: afterEach,
+    benchmark: benchmark, expect: expect, expectEqual: expectEqual,
+    expectNotEqual: expectNotEqual, expectNil: expectNil, expectNotNil: expectNotNil,
+    expectApproximatelyEqual: expectApproximatelyEqual,
+    expectThrows: expectThrows, expectThrowsAsync: expectThrowsAsync,
+    expectNoThrow: expectNoThrow, fail: fail, skip: skip,
+]
+
+/// Returns an environment table with Testing's functions (`test`, `expect`, ...) in it, reading through to a base, as `tork test` gives test files.
+///
+/// - Parameter base: The table read through; the globals when omitted.
+/// - Returns: The environment.
+///
+///     import Testing
+///     print(type(of: Testing.environment().expect))   // function
+func environment(_ base: Table? = nil) -> Table {
+    let env = setMetatable([:], [__index: base ?? _G])
+    for (k, f) in names { env[k] = f }
+    return env
+}
+
+for (k, f) in names { M[k] = f }
+M.run = run
+M.list = list
+M.reset = reset
+M.environment = environment

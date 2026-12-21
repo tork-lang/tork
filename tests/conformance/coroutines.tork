@@ -1,0 +1,194 @@
+// Coroutines (docs/internals/threads.md): resume and yield passing values both ways, the
+// statuses, wrap, yields from any Tork depth, inside do/catch, try? and
+// pcall/xpcall with errors after the resume, the metamethod boundary,
+// close, and the library's messages.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// Values both ways, and the statuses.
+var inside = ""
+let co = Coroutine.create({ a, b in
+    inside = Coroutine.status(Coroutine.running()!)
+    let (c, d) = Coroutine.yield(a + b, a * b)
+    let e = Coroutine.yield(c .. d)
+    return (e, "done")
+})
+check(Coroutine.status(co), "suspended", "a new coroutine is suspended")
+let (ok1, s1, p1) = Coroutine.resume(co, 3, 4)
+check(ok1 && s1 == 7 && p1 == 12, true, "yield passes values out")
+check(inside, "running", "the running coroutine sees itself running")
+let (ok2, cd) = Coroutine.resume(co, "x", "y")
+check(ok2 && cd == "xy", true, "resume passes values in")
+let (ok3, e3, d3) = Coroutine.resume(co, 9)
+check(ok3 && e3 == 9 && d3 == "done", true, "the results of the body")
+check(Coroutine.status(co), "dead", "a finished coroutine is dead")
+let (ok4, m4) = Coroutine.resume(co)
+check(!ok4 && m4 == "cannot resume dead coroutine", true, "resuming a dead coroutine")
+check(Coroutine.running(), nil, "the main thread is not a coroutine")
+check(Coroutine.isYieldable(), false, "the main thread cannot yield")
+check(select(2, Coroutine.resume(Coroutine.create({ return Coroutine.isYieldable() }))), true, "a coroutine can")
+check(select(2, pcall(Coroutine.yield, 1)), "attempt to yield across metamethod/C-call boundary", "yield on the main thread")
+check(select(2, pcall(Coroutine.resume, 5)), "invalid argument #1 to 'resume' (thread expected, got number)", "resume needs a thread")
+
+// A resumer is normal while the coroutine it resumed runs; a coroutine
+// cannot resume itself.
+var outer: Any = nil
+outer = Coroutine.create({
+    let inner = Coroutine.create({ return Coroutine.status(outer) })
+    let (ok5, st) = Coroutine.resume(inner)
+    let (ok6, again) = Coroutine.resume(outer)
+    return (st, again)
+})
+let (_, nst, selfmsg) = Coroutine.resume(outer)
+check(nst, "normal", "the resumer is normal")
+check(selfmsg, "cannot resume running coroutine", "a coroutine resuming itself")
+
+// Yields from deep in Tork calls, and wrap as a generator.
+func walk(_ t: Any) {
+    if type(of: t) == "table" {
+        for i in 1...#t { walk(t[i]) }
+    } else {
+        Coroutine.yield(t)
+    }
+}
+let tree = [[1, [2, 3]], [[4], 5], 6]
+var seen = ""
+for v in Coroutine.wrap({ walk(tree) }) { seen = seen .. v }
+check(seen, "123456", "yields from any depth, consumed by for-in")
+let gen = Coroutine.wrap({ Coroutine.yield(1) })
+gen()
+gen()
+let (okg, mg) = pcall(gen)
+check(!okg && mg == "cannot resume dead coroutine", true, "a dead wrapped coroutine")
+func callsGen() {
+    let g2 = Coroutine.wrap({ error("inner failure") })
+    g2()
+}
+check(select(2, pcall(callsGen)), "coroutines.tork:69: coroutines.tork:68: inner failure", "wrap adds the position of its call")
+
+// Errors end a coroutine; resume reports them.
+let bad = Coroutine.create({ x in
+    Coroutine.yield(x)
+    error([code: 3])
+})
+Coroutine.resume(bad, 1)
+let (okb, eb) = Coroutine.resume(bad)
+check(!okb && eb.code == 3, true, "an error value comes out of resume")
+check(Coroutine.status(bad), "dead", "a failed coroutine is dead")
+
+// Yields inside do/catch and try?, with errors after the resume.
+let guarded = Coroutine.wrap({
+    var log = ""
+    do {
+        log = log .. Coroutine.yield("in region")
+        throw "late"
+    } catch {
+        log = log .. "|caught " .. error
+    }
+    let r = try? { Coroutine.yield("in try"); throw "x" }()
+    log = log .. "|" .. String(r)
+    return log
+})
+check(guarded(), "in region", "a yield inside do")
+check(guarded("resumed"), "in try", "the catch after the resume, then a yield inside try?")
+check(guarded(), "resumed|caught late|nil", "errors after resumes go to their regions")
+
+// pcall and xpcall can be crossed by a yield.
+let pc = Coroutine.wrap({
+    let (ok, a, b) = pcall({ x in
+        let y = Coroutine.yield("p1")
+        return (x, y)
+    }, "arg")
+    let (ok2, e) = pcall({
+        Coroutine.yield("p2")
+        error("after", 0)
+    })
+    let (ok3, e3) = xpcall({
+        Coroutine.yield("p3")
+        error("handled", 0)
+    }, { m in "h:" .. m })
+    let (ok4, e4) = pcall(Coroutine.yield, "p4")
+    return String(ok) .. a .. b .. String(ok2) .. e .. String(ok3) .. e3 .. String(ok4) .. e4
+})
+check(pc(), "p1", "yield inside pcall")
+check(pc("back"), "p2", "pcall returns after the resume")
+check(pc(), "p3", "an error after the resume")
+check(pc(), "p4", "yield inside xpcall")
+check(pc("direct"), "trueargbackfalseafterfalseh:handledtruedirect", "pcall results across yields")
+func nestedPcalls() {
+    let (ok, v) = pcall({
+        let (ok2, v2) = pcall({ Coroutine.yield("deep"); error("e", 0) })
+        return v2 .. Coroutine.yield("mid")
+    })
+    return String(ok) .. v
+}
+let np = Coroutine.wrap(nestedPcalls)
+check(np(), "deep", "a yield through two pcalls")
+check(np(), "mid", "the inner pcall caught its error")
+check(np("!"), "truee!", "and the outer one returned")
+
+// Metamethods are a C boundary.
+let meta = setMetatable([:], [__index: { t, k in Coroutine.yield(k) }])
+let (okm, em) = Coroutine.resume(Coroutine.create({ meta.x }))
+check(!okm && em == "attempt to yield across metamethod/C-call boundary", true, "no yield inside a metamethod")
+
+// close, and upvalues that outlive their coroutine.
+var counter: Any = nil
+let holder = Coroutine.create({
+    var n = 10
+    counter = { n += 1; return n }
+    Coroutine.yield()
+    n = 100
+})
+Coroutine.resume(holder)
+check(Coroutine.close(holder), true, "closing a suspended coroutine")
+check(Coroutine.status(holder), "dead", "a closed coroutine is dead")
+check(counter() + counter(), 23, "its upvalues are closed, not lost")
+let failed = Coroutine.create({ error("why", 0) })
+Coroutine.resume(failed)
+let (cok, cerr) = Coroutine.close(failed)
+check(!cok && cerr == "why", true, "closing a failed coroutine returns its error")
+check(Coroutine.close(co), true, "closing a finished coroutine")
+let selfclose = Coroutine.wrap({ return select(2, pcall(Coroutine.close, Coroutine.running())) })
+check(selfclose(), "cannot close running coroutine", "a coroutine cannot close itself")
+
+// Many abandoned coroutines are collected.
+var made = 0
+for i in 0..<2000 {
+    let c = Coroutine.create({ v in Coroutine.yield(v); return v })
+    Coroutine.resume(c, i)
+    made += 1
+}
+check(made, 2000, "suspended coroutines are dropped")
+
+check(rawGet(_G, "coroutine"), nil, "the old namespace is absent")
+
+// Standard collection callbacks retain ordinary coroutine suspension.
+do {
+    let co = Coroutine.create({ () in
+        let mapped = [2, 4].map({ (value) in
+            let add = Coroutine.yield(value)
+            return value + add
+        })
+        return mapped[1], mapped[2]
+    })
+    let (ok1, first) = Coroutine.resume(co)
+    let (ok2, second) = Coroutine.resume(co, 10)
+    let (ok3, one, two) = Coroutine.resume(co, 20)
+    assert(ok1 && first == 2 && ok2 && second == 4)
+    assert(ok3 && one == 12 && two == 24)
+
+    let dict = Coroutine.create({ () in
+        let mapped = [only: 3].mapValues({ (value) in
+            return value + Coroutine.yield(value)
+        })
+        return mapped["only"]
+    })
+    let (ok4, value) = Coroutine.resume(dict)
+    let (ok5, result) = Coroutine.resume(dict, 10)
+    assert(ok4 && value == 3 && ok5 && result == 13)
+}

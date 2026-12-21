@@ -1,0 +1,43 @@
+// Real-time 3D scene script for examples/embed-game-engine.
+// Edit live inside the window (Cmd/Ctrl+R to run, Cmd/Ctrl+S to save) or save externally.
+import Engine
+import Math
+
+Engine.setSky(top: Vector(0.06, 0.10, 0.20), bottom: Vector(0.18, 0.25, 0.38))
+
+let center = Engine.spawn(
+    kind: "cube",
+    position: Vector(0, 1.1, 0),
+    color: Vector(0.95, 0.45, 0.22),
+    scale: Vector(1.2, 1.2, 1.2),
+    name: "center"
+)
+
+// Change ringCount or add more Engine.spawn(...) calls and press Cmd/Ctrl+R!
+let ringCount = 6
+var ring: [Engine.Entity] = []
+for i in 1...ringCount {
+    let angle = (i - 1) * (Math.pi * 2 / ringCount)
+    let kind = i % 2 == 0 ? "pyramid" : "sphere"
+    let col = i % 2 == 0 ? Vector(0.24, 0.80, 0.96) : Vector(0.42, 0.92, 0.56)
+    ring.append(Engine.spawn(
+        kind: kind,
+        position: Vector(Math.cos(angle) * 3.4, 0.9, Math.sin(angle) * 3.4),
+        color: col,
+        scale: Vector(0.75, 0.75, 0.75)
+    ))
+}
+
+/// Animates every entity in the 3D scene; called by the host each frame.
+///
+/// - Parameter dt: Frame delta time in seconds.
+public func update(_ dt: Double) {
+    let t = Engine.time()
+    center.rotate(Vector(dt * 0.65, dt * 1.05, 0))
+    for (i, item) in ring.enumerated() {
+        let angle = t * 0.75 + (i - 1) * (Math.pi * 2 / ringCount)
+        let y = 0.9 + Math.sin(t * 2.4 + i) * 0.35
+        item.position = Vector(Math.cos(angle) * 3.4, y, Math.sin(angle) * 3.4)
+        item.rotate(Vector(0, dt * 1.4, dt * 0.45))
+    }
+}

@@ -1,0 +1,309 @@
+// IO (docs/batteries/io.md): async-first and sync file operations, handles,
+// pure streams, buffered I/O, binary cursors, and combinators.
+import Concurrency
+import Foundation
+import IO
+import Math
+import System
+
+let fm = IO.FileManager.default
+let Path = Foundation.Path
+let root = Path(fm.temporaryDirectory()).appending("tork-io-" .. String(OS.time()) .. "-" .. String(Math.random(1, 1e9))).string
+
+suite("IO") {
+    beforeEach { try fm.createDirectory(root, true) }
+    afterEach { try fm.removeItem(root) }
+
+    test("sync files, directories, symlinks and IOError") {
+        let dir = Path(root).appending("a", "b")
+        try fm.createDirectory(dir, true)
+        try fm.createDirectory(dir, true)          // exists: no error with flag
+        expect(fm.isDirectory(dir.string))
+        expect(fm.createFile(dir.appending("z.txt"), "zed"))
+        expect(fm.createFile(Path(root).appending("a", "y.txt").string, ""))
+        expectEqual(fm.contents(dir.appending("z.txt")), "zed")
+        expectEqual(try fm.contentsOfDirectory(Path(root).appending("a")), ["b", "y.txt"])
+        let attrs = try fm.attributesOfItem(dir.appending("z.txt"))
+        expectEqual(attrs.size, 3)
+        expectEqual(attrs.type, "file")
+        expectEqual((try fm.attributesOfItem(dir)).type, "directory")
+
+        try fm.copyItem(Path(root).appending("a"), Path(root).appending("c"))
+        expectEqual(fm.contents(Path(root).appending("c", "b", "z.txt")), "zed")
+        expectThrows({ try fm.copyItem(Path(root).appending("a"), Path(root).appending("c")) }, IO.IOError)
+        try fm.moveItem(Path(root).appending("c"), Path(root).appending("d"))
+        expect(!fm.fileExists(Path(root).appending("c").string))
+        try fm.removeItem(Path(root).appending("d"))
+        expect(!fm.fileExists(Path(root).appending("d").string))
+        expectEqual(fm.contents(Path(root).appending("missing").string), nil)
+
+        // IOError fields and NUL-byte rejection.
+        let missing = Path(root).appending("nope").string
+        let e = expectThrows({ try fm.contentsOfDirectory(missing) }, IO.IOError)
+        expectEqual(e.path, missing)
+        expectEqual(e.code, 2)
+        expect(String(e).firstRange(of: missing) != nil)
+        expectThrows({ try IO.FileHandle.forReading(missing) }, IO.IOError)
+        expectThrows({ fm.fileExists(atPath: missing .. "\0evil") }, IO.IOError)
+        expectThrows({ try fm.removeItem(atPath: missing .. "\0evil") }, IO.IOError)
+
+        // Symlink removal must unlink the symlink, never traverse into its target.
+        if fm.fileExists(atPath: "/bin/ln") {
+            let targetDir = Path(root).appending("sym-target").string
+            let targetFile = Path(targetDir).appending("keep.txt").string
+            let linkPath = Path(root).appending("sym-link").string
+            try fm.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
+            let _ = fm.createFile(targetFile, "keep")
+            let ln = try System.Process.launch("/bin/ln", ["-s", targetDir, linkPath])
+            ln.waitUntilExit()
+            expectEqual(ln.terminationStatus, 0)
+            try fm.removeItem(atPath: linkPath .. "/")
+            expect(fm.fileExists(atPath: targetFile))
+            expect(!fm.fileExists(atPath: linkPath))
+        }
+
+        // Working directory helpers.
+        let here = fm.currentDirectoryPath()
+        expect(fm.changeCurrentDirectoryPath(root))
+        expect(fm.currentDirectoryPath().firstRange(of: "tork-io-") != nil)
+        expect(fm.changeCurrentDirectoryPath(here))
+    }
+
+    test("sync file handles and withFileSync") {
+        let path = Path(root).appending("h.txt").string
+        let w = try IO.FileHandle.forWriting(path)
+        try w.write("one\ntwo\n")
+        try w.write("three")
+        w.close()
+        expectThrows({ try w.write("x") }, IO.IOError)
+
+        let a = try IO.FileHandle.forAppending(path)
+        try a.write("\nfour\n")
+        a.close()
+
+        let r = try IO.FileHandle.forReading(path)
+        expectEqual(try r.readLine(), "one")
+        expectEqual(try r.read(upToCount: 3), "two")
+        expectEqual(try r.readLine(), "")
+        expectEqual(try r.offset(), 8)
+        expectEqual(try r.readToEnd(), "three\nfour\n")
+        expectEqual(try r.read(upToCount: 1), nil)
+        expectEqual(try r.readLine(), nil)
+        try r.seek(toOffset: 4)
+        expectEqual(try r.read(upToCount: 3), "two")
+        expectEqual(try r.seekToEnd(), 19)
+        r.close()
+
+        // Long line crosses line buffer chunks.
+        let long = String(repeating: "x", count: 1000)
+        let _ = fm.createFile(path, long .. "\nend")
+        let h = try IO.FileHandle.forUpdating(path)
+        expectEqual(try h.read(upToCount: 0), "")
+        expectEqual(try h.readLine(), long)
+        expectEqual(try h.readLine(), "end")
+        h.close()
+
+        // withFileSync closes handle even when callback throws.
+        var leaked: Any? = nil
+        expectThrows({
+            let _ = try IO.withFileSync(path, mode: "r") { (fh) in
+                leaked = fh
+                throw "boom"
+            }
+        })
+        expectThrows({ try leaked.read(upToCount: 1) }, IO.IOError)
+    }
+
+    test("async file helpers, FileManager async, and concurrent TaskGroup I/O") { () async in
+        let p1 = Path(root).appending("async1.txt").string
+        let p2 = Path(root).appending("async2.txt").string
+        let sub = Path(root).appending("sub", "nested").string
+
+        try await fm.createDirectoryAsync(atPath: sub, withIntermediateDirectories: true)
+        try await IO.writeText(p1, "alpha\nbeta\n")
+        try await IO.appendText(p1, "gamma\n")
+        expectEqual(try await IO.readText(p1), "alpha\nbeta\ngamma\n")
+        expectEqual(try await IO.readLines(p1), ["alpha", "beta", "gamma"])
+
+        let bytes = Buffer(packing: "<I4H", 0x11223344, 0x5566)
+        try await IO.writeBytes(p2, bytes)
+        let back = try await IO.readBytes(p2)
+        expectEqual(back.count(), 6)
+        expectEqual(back.readUInt32(at: 0), 0x11223344)
+        expectEqual(back.readUInt16(at: 4), 0x5566)
+
+        // Async directory list, copy, move, stat, remove.
+        let p3 = Path(root).appending("copied.txt").string
+        let p4 = Path(root).appending("moved.txt").string
+        try await fm.copyItemAsync(atPath: p1, toPath: p3)
+        try await fm.moveItemAsync(atPath: p3, toPath: p4)
+        let st = try await fm.attributesOfItemAsync(atPath: p4)
+        expectEqual(st.type, "file")
+        expectEqual(st.size, 17)
+        let entries = try await fm.contentsOfDirectoryAsync(atPath: root)
+        expect(entries.contains("moved.txt"))
+        try await fm.removeItemAsync(atPath: p4)
+        expect(!fm.fileExists(atPath: p4))
+
+        // Concurrent async reads & writes across multiple tasks.
+        let group = Concurrency.TaskGroup()
+        for i in 1...6 {
+            let file = Path(sub).appending("item-\(i).txt").string
+            let body = "worker-\(i)"
+            group.addTask { () async in
+                try await IO.writeText(file, body)
+                return try await IO.readText(file)
+            }
+        }
+        let results = try await group.waitForAll()
+        expectEqual(#results, 6)
+        var found = 0
+        for item in results {
+            if item.hasPrefix("worker-") { found += 1 }
+        }
+        expectEqual(found, 6)
+    }
+
+    test("async FileHandle, withFile, and cancellation") { () async in
+        let path = Path(root).appending("ah.txt").string
+        let w = try await IO.FileHandle.openForWriting(path)
+        try await w.writeAsync("line1\nline2\nline3")
+        try await w.synchronizeAsync()
+        try await w.closeAsync()
+
+        let r = try await IO.FileHandle.openForReading(path)
+        expectEqual(try await r.readLineAsync(), "line1")
+        expectEqual(try await r.readAsync(upToCount: 5), "line2")
+        expectEqual(try await r.readToEndAsync(), "\nline3")
+        expectEqual(try await r.readAsync(upToCount: 1), nil)
+        try await r.closeAsync()
+        expectThrows({ () async in try await r.readAsync(upToCount: 1) }, IO.IOError)
+
+        // withFileForWriting and withFileForReading scoped helpers.
+        let scopedPath = Path(root).appending("scoped.txt").string
+        let _ = try await IO.withFileForWriting(scopedPath) { (fh) async in
+            try await fh.writeAsync("scoped")
+        }
+        let scopedVal = try await IO.withFileForReading(scopedPath) { (fh) async in
+            try await fh.readToEndAsync()
+        }
+        expectEqual(scopedVal, "scoped")
+
+        // withFile closes handle even on thrown error.
+        var leaked: Any? = nil
+        expectThrows({ () async in
+            let _ = try await IO.withFile(path, mode: "r") { (fh) async in
+                leaked = fh
+                let _ = try await fh.readLineAsync()
+                throw "abort"
+            }
+        })
+        expectThrows({ try leaked.read(upToCount: 1) }, IO.IOError)
+
+        // Cancelling a task suspended on async I/O cleans up cleanly.
+        let t = Task { () async in
+            let _ = try await IO.readText(path)
+        }
+        t.cancel()
+        expectThrows({ () async in try await t }, CancellationError)
+    }
+
+    test("MemoryStream, BufferedReader, BufferedWriter, and combinators") { () async in
+        let ms = IO.MemoryStream("hello\nworld\nlast")
+        expectEqual(ms.count(), 16)
+        expectEqual(try ms.readLine(), "hello")
+        expectEqual(try await ms.readLineAsync(), "world")
+        expectEqual(try await ms.readToEndAsync(), "last")
+        try ms.seek(toOffset: 0)
+        expectEqual(try ms.offset(), 0)
+        expectEqual(try ms.seekToEnd(), 16)
+        try await ms.writeAsync("!")
+        expectEqual(ms.toString(), "hello\nworld\nlast!")
+
+        // BufferedReader with small chunk size crossing delimiters.
+        let br = IO.BufferedReader(IO.MemoryStream("aa,bbb,cccc\nend"), bufferSize: 3)
+        expectEqual(try br.peek(count: 2), "aa")
+        expectEqual(try await br.peekAsync(count: 3), "aa,")
+        expectEqual(try br.readUntil(","), "aa")
+        expectEqual(try await br.readUntilAsync(","), "bbb")
+        expectEqual(try await br.readLineAsync(), "cccc")
+        expectEqual(try await br.readToEndAsync(), "end")
+
+        // Line iterator over BufferedReader.
+        let iterReader = IO.BufferedReader(IO.MemoryStream("x\ny\nz"), bufferSize: 2)
+        var collected: [String] = []
+        for line in iterReader.lines() {
+            collected.append(line)
+        }
+        expectEqual(collected, ["x", "y", "z"])
+
+        // BufferedWriter auto-flush and flushAsync.
+        let sink = IO.MemoryStream()
+        let bw = IO.BufferedWriter(sink, capacity: 8)
+        try await bw.writeAsync("1234")
+        expectEqual(bw.bufferedCount(), 4)
+        expectEqual(sink.toString(), "")
+        try await bw.writeLineAsync("56789")
+        try await bw.flushAsync()
+        expectEqual(bw.bufferedCount(), 0)
+        expectEqual(sink.toString(), "123456789\n")
+
+        // LimitReader, TeeReader, MultiWriter, IO.copy, IO.readAll.
+        let teeLog = IO.MemoryStream()
+        let limited = IO.LimitReader(IO.MemoryStream("0123456789"), limit: 6)
+        let tee = IO.TeeReader(limited, to: teeLog)
+        let outA = IO.MemoryStream()
+        let outB = IO.MemoryStream()
+        let multi = IO.MultiWriter([outA, outB])
+        let copied = try await IO.copy(tee, to: multi, chunkSize: 2)
+        expectEqual(copied, 6)
+        expectEqual(teeLog.toString(), "012345")
+        expectEqual(outA.toString(), "012345")
+        expectEqual(outB.toString(), "012345")
+        expectEqual(try await IO.readAll(IO.MemoryStream("drained"), chunkSize: 3), "drained")
+    }
+
+    test("BinaryReader and BinaryWriter little-endian and big-endian") {
+        let le = IO.BinaryWriter(initialCapacity: 8)
+        le.writeUInt8(250)
+        le.writeInt8(-42)
+        le.writeUInt16(0xBEEF)
+        le.writeInt16(-1234)
+        le.writeUInt32(3000000000)
+        le.writeInt32(-900000)
+        le.writeInt64(-1234567890123i)
+        le.writeFloat32(1.5)
+        le.writeFloat64(3.25)
+        le.writeCString("tork")
+        le.writeString("ok")
+
+        let lr = IO.BinaryReader(le.toBuffer())
+        expectEqual(try lr.readUInt8(), 250)
+        expectEqual(try lr.readInt8(), -42)
+        expectEqual(try lr.readUInt16(), 0xBEEF)
+        expectEqual(try lr.readInt16(), -1234)
+        expectEqual(try lr.readUInt32(), 3000000000)
+        expectEqual(try lr.readInt32(), -900000)
+        expectEqual(try lr.readInt64(), -1234567890123i)
+        expectEqual(try lr.readFloat32(), 1.5)
+        expectEqual(try lr.readFloat64(), 3.25)
+        expectEqual(try lr.readCString(), "tork")
+        expectEqual(try lr.readString(count: 2), "ok")
+        expect(lr.isAtEnd())
+        expectThrows({ try lr.readUInt8() }, IO.IOError)
+
+        // Big-endian byte layout verification.
+        let be = IO.BinaryWriter(bigEndian: true)
+        be.writeUInt16(0x0102)
+        be.writeUInt32(0x0A0B0C0D)
+        be.writeInt64(0x0102030405060708i)
+        let raw = be.toBuffer()
+        expectEqual(raw.readUInt8(at: 0), 1)
+        expectEqual(raw.readUInt8(at: 1), 2)
+        expectEqual(raw.readUInt8(at: 2), 0x0A)
+        let br = IO.BinaryReader(raw, bigEndian: true)
+        expectEqual(try br.readUInt16(), 0x0102)
+        expectEqual(try br.readUInt32(), 0x0A0B0C0D)
+        expectEqual(try br.readInt64(), 0x0102030405060708i)
+    }
+}

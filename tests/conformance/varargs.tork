@@ -1,0 +1,60 @@
+// Varargs and multiple results (docs/internals/instructions.md, docs/language/functions.md).
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// Varargs.
+func count(...) -> Double { select("#", ...) }
+check(count(), 0, "no varargs")
+check(count(nil, nil), 2, "nil varargs count")
+func first(...) { return ... }
+check(first(1, 2), 1, "first vararg")
+func pass(...) { return count(...) }
+check(pass(1, 2, 3), 3, "forwarding varargs")
+func pack(...) { return [...] }
+check(#pack(1, 2, 3, 4), 4, "varargs in a table")
+func withfixed(_ a: Any, ...) { return String(a) .. select("#", ...) }
+check(withfixed(1, 2, 3), "12", "fixed parameters and varargs")
+check(withfixed(), "nil0", "fixed parameter missing")
+func last(...) { return select(-1, ...) }
+check(last(1, 2, 3), 3, "select from the end")
+let (s1, s2) = select(2, "a", "b", "c")
+check(s1 .. s2, "bc", "select counts from 1")
+check(select(-2, "a", "b", "c"), "b", "a negative select counts from the end")
+
+// Multiple results: expansion only in the last position.
+func mr() { return (1, 2, 3) }
+check(count(mr()), 3, "a call expands as the last argument")
+check(count(mr(), mr()), 4, "only the last call expands")
+check(count((mr())), 1, "parentheses keep one value")
+check(#[mr(), mr()], 4, "a call expands at the end of an array")
+let (m1, m2, m3, m4) = mr()
+check(String(m1) .. m2 .. m3 .. String(m4), "123nil", "destructuring")
+var a = 0, b = 0
+a, b = mr()
+check(a * 10 + b, 12, "multiple assignment from a call")
+a, b = b, a
+check(a * 10 + b, 21, "swap")
+func none() { }
+check(count(none()), 0, "no results")
+check(none(), nil, "no results as one value is nil")
+
+// A named variadic parameter packs the varargs into an array, as [...] does.
+func packed(_ first: Any, _ rest: Any...) { return rest }
+let p1 = packed(1, "a", "b")
+check(#p1 .. p1[1] .. p1[2], "2ab", "the rest from index 1")
+let p2 = packed(1)
+check(#p2 .. String(next(p2)), "0nil", "no varargs: an empty table")
+let p3 = packed(nil, nil, 3)
+check(String(p3[1]) .. p3[2] .. String(p3.n), "nil3nil", "nil varargs keep their places, with no count field")
+func total(_ xs: Double...) -> Double {
+    var s = 0
+    for x in xs { s += x }
+    return s
+}
+check(total(1, 2, 3, 4), 10, "summing a pack")
+check(total(), 0, "an empty pack")
+check(total(mr()), 6, "a call expands into the pack")

@@ -1,0 +1,6 @@
+import Shapes
+
+test("merged library") {
+    expectEqual(Shapes.square(2), 4)
+    expectEqual(Shapes.doubled(1.5), 3)
+}

@@ -1,0 +1,250 @@
+// Control flow (docs/internals/instructions.md): conditionals, loops, break and continue.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// if / else if / else, with conditions that are not booleans.
+func classify(_ n: Any) -> String {
+    if n == nil { return "nil" } else if n == 0 { return "zero" } else if n < 0 { return "neg" } else { return "pos" }
+}
+check(classify(nil) .. classify(0) .. classify(-2) .. classify(5), "nilzeronegpos", "else if chain")
+var hits = ""
+if 0 { hits = hits .. "a" }
+if "" { hits = hits .. "b" }
+if false { hits = hits .. "c" }
+if nil { hits = hits .. "d" } else { hits = hits .. "e" }
+check(hits, "abe", "truthiness")
+let nan = 0 / 0
+if nan < 1 { hits = "wrong" } else { hits = "nan" }
+check(hits, "nan", "a false comparison with nan takes the else branch")
+if !(nan <= 1) { hits = "not" }
+check(hits, "not", "a negated comparison with nan")
+
+// Numeric loops: inclusive, exclusive, steps, empty ranges.
+var s = ""
+for i in 1...4 { s = s .. i }
+check(s, "1234", "inclusive range")
+s = ""
+for i in 0..<4 { s = s .. i }
+check(s, "0123", "exclusive range")
+s = ""
+for i in 3..<3 { s = s .. i }
+for i in 4...3 { s = s .. i }
+check(s, "", "empty ranges")
+s = ""
+for i in stride(from: 10, to: 0, by: -3) { s = s .. i .. "," }
+check(s, "10,7,4,1,", "stride to")
+s = ""
+for i in stride(from: 0, through: 1, by: 0.25) { s = s .. i .. "," }
+check(s, "0,0.25,0.5,0.75,1,", "stride through with a fraction")
+s = ""
+for i in stride(from: 1, to: 2, by: 0.5) { s = s .. i .. "," }
+check(s, "1,1.5,", "stride to excludes its limit")
+var n = 3
+var total = 0
+for i in 0..<n { n = 10; total += i }
+check(total, 3, "the limit is evaluated once")
+for _ in 0..<3 { total += 1 }
+check(total, 6, "a loop without a variable")
+check(select(3, pcall({ for i in 0..<("x" as Any) { } })), nil, "pcall result positions")
+let (ok, err) = pcall({ for i in (nil as Any)...3 { } })
+check(err, "control.tork:53: invalid 'for' initial value (number expected, got nil)", "for error")
+s = ""
+for i in ("1" as Any)..<("3" as Any) { s = s .. i }
+check(s, "12", "string bounds convert")
+
+// while and repeat.
+var i = 0
+while i < 5 { i += 1 }
+check(i, 5, "while")
+while false { error("not run") }
+repeat {
+    i -= 1
+    let done = i <= 2
+} while !done
+check(i, 2, "repeat sees the body's locals in its condition")
+var reps = 0
+repeat { reps += 1 } while false
+check(reps, 1, "repeat runs once")
+
+// break and continue, in nested loops.
+s = ""
+for a in 0..<4 {
+    if a == 2 { continue }
+    for b in 0..<4 {
+        if b > a { break }
+        s = s .. a .. b .. " "
+    }
+}
+check(s, "00 10 11 30 31 32 33 ", "nested break and continue")
+i = 0
+s = ""
+while true {
+    i += 1
+    if i % 2 == 0 { continue }
+    if i > 7 { break }
+    s = s .. i
+}
+check(s, "1357", "while with break and continue")
+i = 0
+repeat {
+    i += 1
+    if i < 3 { continue }
+    break
+} while true
+check(i, 3, "continue in repeat jumps to the condition")
+
+// Array loops: values in order, stopping at the first nil.
+let xs = [10, 20, 30]
+s = ""
+for x in xs { s = s .. x .. "," }
+check(s, "10,20,30,", "for x in xs")
+s = ""
+for (k, x) in xs.enumerated() { s = s .. k .. "=" .. x .. "," }
+check(s, "1=10,2=20,3=30,", "enumerated counts from 1")
+let holes = [1, 2, nil, 4]
+var c = 0
+for x in holes { c += 1 }
+check(c, 2, "the array loop stops at a nil")
+let grown = [:]
+for k in 1...100 { grown[k] = k }
+c = 0
+for x in grown { c += x }
+check(c, 5050, "array loop over a grown table")
+let sparse = [:]
+sparse[1] = "a"
+sparse[2] = "b"
+sparse[6] = "c"
+s = ""
+for x in sparse { s = s .. x }
+check(s, "ab", "array loop over a table with a hash part")
+for x in [] { error("not run") }
+
+// General loops: every key and value; iterator functions; __iter.
+let dict = [a: 1, b: 2, c: 3]
+c = 0
+var keys = 0
+for (k, v) in dict { c += v; keys += 1 }
+check(c * 10 + keys, 63, "for (k, v) in t")
+let mixed = [:]
+mixed[1] = 1
+mixed[2] = 2
+mixed.x = 10
+c = 0
+for (k, v) in mixed { c += v }
+check(c, 13, "general loop over array and hash parts")
+func range(_ n: Double) {
+    var i = -1
+    return { _, _ in
+        i += 1
+        if i < n { return i, i * i }
+        return nil
+    }
+}
+s = ""
+for (a, b) in range(3) { s = s .. a .. ":" .. b .. " " }
+check(s, "0:0 1:1 2:4 ", "an iterator function")
+s = ""
+for a in range(3) { s = s .. a }
+check(s, "012", "for x in an iterator function (docs/language/control-flow.md)")
+c = 0
+for (k, v) in pairs(dict) { c += v }
+check(c, 6, "pairs")
+s = ""
+for (k, v) in ([5, 6, nil, 8]).enumerated() { s = s .. k .. v }
+check(s, "1526", "ipairs from 1")
+let Bag = [:]
+Bag.__iter = { b in
+    var i = -1
+    return { _, _ in
+        i += 1
+        if i < b.n { return i, "item" }
+        return nil
+    }, b, nil
+}
+let bag = setMetatable([n: 2], Bag)
+s = ""
+for (k, v) in bag { s = s .. k .. v }
+check(s, "0item1item", "__iter")
+s = ""
+for v in bag { s = s .. v }
+check(s, "01", "for x in a table with __iter binds the first value")
+let (iok, ierr) = pcall({ let five: Any = 5; for x in five { } })
+check(ierr, "control.tork:175: attempt to iterate over a number value", "iterating a number")
+let (eok, eerr) = pcall({ for (i, x) in bag.enumerated() { } })
+check(eerr, "control.tork:177: attempt to iterate over enumerated() of a table value", "enumerated needs a plain table")
+
+// Removing entries while iterating is allowed.
+let del = [a: 1, b: 2, c: 3, d: 4]
+for (k, v) in del { del[k] = nil }
+c = 0
+for (k, v) in del { c += 1 }
+check(c, 0, "clearing a table during iteration")
+
+// A small function with a switch of plain values, inlined at level 2.
+enum Mode { case slow, fast, off }
+func weight(_ m: Mode, _ s: String) -> Double {
+    switch m {
+    case .slow: return 1
+    case .fast:
+        if s == "x" { return 20 }
+        return 2
+    default: return 0
+    }
+}
+var ws = 0
+for (i, m) in [Mode.slow, Mode.fast, Mode.off, Mode.fast].enumerated() {
+    ws = ws * 10 + weight(m, i == 4 ? "x" : "y")
+}
+check(ws, 1220, "an inlined switch")
+
+// Loop values that move between each other from one iteration to the next
+// (native code keeps some in registers across the back edge).
+var sa = 1.0, sb = 2.0
+for _ in 1...1001 {
+    let t = sa
+    sa = sb
+    sb = t
+}
+check(sa + sb * 10, 12, "a swap in a loop")
+var fp = 0.0, fq = 1.0
+for _ in 1...30 {
+    let t = fp + fq
+    fp = fq
+    fq = t
+}
+check(fp, 832040, "a step of two values in a loop")
+var lastseen = 0.0
+for i in 1...10 {
+    lastseen = lastseen * 0 + i
+}
+check(lastseen, 10, "a loop value copied from the counter")
+
+// Numeric loop values survive table and arithmetic fallbacks. The
+// constant used before a lookup is needed again after its helper returns.
+func sumReads(_ source: Any, _ n: Double) {
+    var total = 0.0
+    for i in 1...n {
+        let weight = i + 1
+        total += weight + (source[i] + 1) * 2 - 1
+    }
+    return total
+}
+check(sumReads([1, 2, 3], 3), 24, "numeric array reads in a range loop")
+let withHole = setMetatable([1, nil, 3], [__index: { _, key in key }])
+check(sumReads(withHole, 3), 24, "an array hole calls the lookup fallback")
+var lookups = 0
+let boxed = [__add: { a, b in a.value + b }]
+let proxy = setMetatable([:], [__index: { _, key in
+    lookups += 1
+    return setMetatable([value: key], boxed)
+}])
+check(sumReads(proxy, 3), 24, "lookup and arithmetic fallbacks in the same loop")
+check(lookups, 3, "each missing key is looked up once")
+let failing = setMetatable([:], [__index: { _, key in error("read failed", 0) }])
+let (readOK, readError) = pcall(sumReads, failing, 3)
+check(!readOK && readError == "read failed", true, "a lookup error leaves the loop")
+check(sumReads([4, 5, 6], 3), 42, "a later loop starts with fresh register values")

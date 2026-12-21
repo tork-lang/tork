@@ -1,0 +1,4 @@
+// The Foundation module (docs/batteries/foundation.md). The parts are in src/; the
+// loader (native/foundation.c) runs this file at import,
+// and each other part the first time one of its names is read, all over
+// the same module table M and native table N.

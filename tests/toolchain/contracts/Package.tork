@@ -1,0 +1,6 @@
+let package = Package(
+    name: "ContractsTest",
+    types: [
+        Engine: ["Engine/types.tork"],
+    ],
+)

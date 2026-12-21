@@ -1,0 +1,5 @@
+{
+    "aliases": { "game": "./game", "shared": "./shared" },
+    "globals": ["Game"],
+    "lint": { "UnusedLocal": "warning" }
+}

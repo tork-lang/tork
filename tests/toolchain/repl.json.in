@@ -1,0 +1,14 @@
+{"id":1,"code":"let p = [x: 1, y: 2]"}
+{"id":2,"code":"print(\"hi\", p.x)\np"}
+{"id":3,"code":"func twice(_ n: Double) -> Double {\n    n * 2\n}\ntwice(4), \"s\""}
+{"id":"m","code":"import Math\nMath.max(\n    twice(1),\n    p.y)"}
+{"id":5,"code":"let b = 1\nb + 1\nlet c = 2"}
+{"id":6,"code":"nil + 1"}
+{"id":7,"code":":type twice"}
+{"id":8,"code":"Task.spawn { print(\"in a task\") }\n0"}
+{"id":11,"code":"import Foundation.JSON"}
+{"id":12,"code":"JSON.decode(\"{\\\"n\\\":3}\").n"}
+{"id":13,"code":"let JSON = 7"}
+{"id":14,"code":"JSON"}
+{"id":9,"code":":quit"}
+{"id":10,"code":"1"}

@@ -1,0 +1,235 @@
+// The Logging module (docs/batteries/logging.md), after swift-log.
+// A logger keeps its level as a rank in the raw field _rank, and its level
+// methods as raw fields too, so a call finds the method at once. A
+// disabled level's method is one empty function, so its call costs no
+// more than the call (docs/batteries/logging.md allows one comparison). logLevel is
+// read and written through the metatable, which keeps _rank and the
+// methods in step.
+let M = ...
+
+/// Capability effect for emitting log records through a `Logger`.
+public effect Log
+
+let levelNames = ["trace", "debug", "info", "notice", "warning", "error", "critical"]
+let levelRank: [String: Double] = [
+    trace: 1, debug: 2, info: 3, notice: 4, warning: 5, error: 6, critical: 7,
+]
+
+/// Severity levels for `Logger`, ordered from `.trace` (lowest) to `.critical` (highest).
+///
+///     import Logging
+///     print(Logging.LogLevel.rank(.info) < Logging.LogLevel.rank(.error), String(Logging.LogLevel.warning))   // true warning
+enum LogLevel {
+    /// Fine-grained diagnostic tracing.
+    case trace
+    /// Debugging information.
+    case debug
+    /// Informational messages (the default minimum level).
+    case info
+    /// Significant normal events.
+    case notice
+    /// Potential issues.
+    case warning
+    /// Recoverable errors.
+    case error
+    /// Severe failures.
+    case critical
+}
+
+let levelCases: [LogLevel] = [
+    LogLevel.trace, LogLevel.debug, LogLevel.info, LogLevel.notice,
+    LogLevel.warning, LogLevel.error, LogLevel.critical,
+]
+
+/// Returns the numeric severity rank from 1 (`.trace`) through 7 (`.critical`), written `LogLevel.rank(level)`.
+///
+/// - Parameter level: A `LogLevel` case.
+/// - Returns: The numeric rank, or 0 if unknown.
+///
+///     import Logging
+///     print(Logging.LogLevel.rank(.trace), Logging.LogLevel.rank(.critical))   // 1 7
+@pure @bounded
+func LogLevel.rank(_, _ level: LogLevel) -> Double {
+    levelRank[level] ?? 0
+}
+
+/// Parses a level name (case-insensitive) into a `LogLevel`, or nil when unknown, written `LogLevel.parse(name)`.
+///
+/// - Parameter name: A level name such as `"info"` or `"WARNING"`.
+/// - Returns: The matching `LogLevel`, or nil.
+///
+///     import Logging
+///     print(Logging.LogLevel.parse("warning") == Logging.LogLevel.warning, Logging.LogLevel.parse("nope"))   // true nil
+@pure @bounded
+func LogLevel.parse(_, _ name: String) -> LogLevel? {
+    if type(of: name) != "string" { return nil }
+    let low = name.lowercased()
+    let r = levelRank[low]
+    if r == nil { return nil }
+    return levelCases[r]
+}
+
+func checkLevel(_ level: Any) throws -> (Double, LogLevel) {
+    if type(of: level) == "string" {
+        if let r = levelRank[level] { return r, levelCases[r]! }
+    }
+    throw "unknown log level '" .. String(level) .. "'"
+}
+
+@pure @bounded
+func sanitize(_ s: String) -> String {
+    return s.replacingMatches(of: "[%c]", with: " ")
+}
+
+// The record of a call at level from the caller depth frames up.
+func write(_ log: Any, _ level: LogLevel, _ message: Any, _ metadata: Any?, _ depth: Double) {
+    var msg = message
+    if type(of: msg) == "function" { msg = msg() }
+    var fields = log.metadata != nil ? log.metadata.copy() : [:]
+    if metadata != nil {
+        for (k, v) in metadata { fields[k] = v }
+    }
+    var source: String? = nil
+    var line: Double? = nil
+    if Debug != nil && type(of: Debug) == "table" && Debug.info != nil {
+        let (s, l) = Debug.info(depth, "sl")
+        source = s
+        line = l
+    }
+    (log.handler)([
+        level: level,
+        label: log.label,
+        message: type(of: msg) == "string" ? msg : String(msg),
+        metadata: fields,
+        time: OS.time(),
+        file: source,
+        line: line,
+    ])
+}
+
+// The level methods of enabled levels, and the one of disabled levels.
+let methods = [:]
+for (i, name) in levelNames.enumerated() {
+    let lv = levelCases[i]!
+    methods[name] = { (log, message, metadata) in write(log, lv, message, metadata, 3) }
+}
+let disabled = { (log, message, metadata) in }
+
+func logAt(_ log: Any, _ level: Any, _ message: Any, _ metadata: Any?) throws {
+    let (r, lv) = try checkLevel(level)
+    if log._rank > r { return }
+    write(log, lv!, message, metadata, 3)
+}
+
+// Sets the rank and the level methods of log.
+func setLevel(_ log: Any, _ r: Double) {
+    rawSet(log, "_rank", r)
+    for (i, name) in levelNames.enumerated() {
+        rawSet(log, name, i >= r ? methods[name] : disabled)
+    }
+}
+
+let loggerMeta = [
+    __index: { (log, k) in k == "logLevel" ? levelCases[rawGet(log, "_rank")] : nil },
+    __newindex: { (log, k, v) in
+        if k == "logLevel" {
+            let (r, _) = try checkLevel(v)
+            setLevel(log, r)
+        } else {
+            rawSet(log, k, v)
+        }
+    },
+    __tostring: { (log) in "Logger(" .. String(log.label) .. ")" },
+    __type: "Logger",
+]
+
+// ---- Handlers ----
+
+/// Returns the default handler, which prints one line per record: the UTC time, the level, the label and the message, then the metadata sorted by key.
+///
+/// - Parameter label: The logger's label.
+/// - Returns: The handler, a function of the record.
+///
+///     import Logging
+///     print(type(of: Logging.StreamLogHandler("app")))   // function
+@effect(Console, Clock)
+func StreamLogHandler(_ label: String) -> (Any) -> () {
+    return { (r) in
+        let ts = OS.date(format: "!%Y-%m-%dT%H:%M:%SZ", time: r.time) ?? ""
+        var line: String = String(ts) .. " " .. sanitize(String(r.level)) .. " " ..
+            sanitize(String(r.label)) .. ": " .. sanitize(String(r.message))
+        var entries: [{ key: String, val: String }] = []
+        if r.metadata != nil {
+            for (k, v) in r.metadata {
+                entries[#entries + 1] = [key: sanitize(String(k)), val: sanitize(String(v))]
+            }
+        }
+        if #entries > 0 {
+            entries.sort({ (a, b) in a.key < b.key })
+            var parts: [String] = []
+            for e in entries { parts[#parts + 1] = e.key .. "=" .. e.val }
+            line = line .. " " .. parts.joined(separator: " ")
+        }
+        print(line)
+    }
+}
+
+/// Returns a handler that calls each of a table of handlers.
+///
+/// - Parameter handlers: The handlers.
+/// - Returns: The handler.
+///
+///     import Logging
+///     var n = 0
+///     let h = Logging.MultiplexLogHandler([{ (r) in n += 1 }, { (r) in n += 1 }])
+///     h([:])
+///     print(n)   // 2
+func MultiplexLogHandler(_ handlers: [Any]) -> (Any) -> () {
+    return { (r) in
+        for h in handlers { h(r) }
+    }
+}
+
+/// Returns a handler that does nothing.
+///
+/// - Parameter label: The logger's label.
+/// - Returns: The handler.
+///
+///     import Logging
+///     Logging.NoOpLogHandler("app")([level: "info"])
+///     print("nothing written")   // nothing written
+@pure @bounded
+func NoOpLogHandler(_ label: String) -> (Any) -> () {
+    return { (r) in }
+}
+
+var factory: Any = StreamLogHandler
+
+/// Configures how loggers are made: `LoggingSystem.bootstrap(factory)` makes `factory(label)` the handler of each logger created afterwards.
+///
+///     import Logging
+///     Logging.LoggingSystem.bootstrap({ (label) in Logging.NoOpLogHandler(label) })
+///     print(Logging.Logger("x").label)   // x
+let LoggingSystem = [:]
+
+/// Makes a function the handler factory: each logger created afterwards gets `factory(label)` as its handler, written `LoggingSystem.bootstrap(factory)`.
+///
+/// - Parameter f: The factory, a function of a label returning a handler.
+@bounded
+func LoggingSystem.bootstrap(_, _ f: Any) { factory = f }
+
+let loggerCtor = setMetatable([:], [
+    __call: { (_t, label) in
+        var log = [label: label, metadata: [:], handler: factory(label), log: logAt]
+        setLevel(log, 3)
+        return setMetatable(log, loggerMeta)
+    },
+    __type: "Logger",
+])
+
+M.LogLevel = LogLevel
+M.Logger = loggerCtor
+M.LoggingSystem = LoggingSystem
+M.StreamLogHandler = StreamLogHandler
+M.MultiplexLogHandler = MultiplexLogHandler
+M.NoOpLogHandler = NoOpLogHandler

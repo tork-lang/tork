@@ -1,0 +1,158 @@
+// Safety attributes, host effect declarations and erased contracts
+// (docs/language/attributes-effects-contracts.md).
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+// Contextual `effect Name` declarations do not reserve `effect` as a keyword.
+effect WorldWrite
+effect AssetLoad
+
+let effect = "rain"
+check(effect, "rain", "effect stays usable as an identifier")
+
+class Entity {
+    var hp: Double
+
+    @pure
+    @bounded
+    @requires(hp >= 0)
+    init(hp: Double) {
+        self.hp = hp
+    }
+
+    @pure
+    @bounded
+    func isHealthy() -> Bool {
+        return self.hp > 0
+    }
+}
+
+@pure
+@bounded
+@requires(lo <= hi)
+@ensures(result >= lo)
+@ensures(result <= hi)
+func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+@pure
+@bounded
+@requires(dt > 0)
+@ensures(result >= 0)
+func stepCooldown(_ remaining: Double, dt: Double) -> Double {
+    let next = remaining - dt
+    return next > 0 ? next : 0
+}
+
+@pure
+@bounded
+@ensures(result == true => target != nil)
+func isAlive(_ target: Entity?) -> Bool {
+    return target != nil && target.hp > 0
+}
+
+@pure
+@bounded
+@requires(i >= 1 && i <= xs.count())
+func itemAt(_ xs: [Double], _ i: Double) -> Double {
+    return xs[i] ?? 0
+}
+
+// Host-declared effects and attributed function types.
+var lastPos = 0.0
+
+@effect(WorldWrite)
+func setPos(_ x: Double) {
+    lastPos = x
+}
+
+typealias PureOp = @pure (Double) -> Double
+typealias SafeHook = @forbid(AssetLoad) (Double) -> ()
+
+@pure
+@bounded
+func twice(_ x: Double) -> Double { x * 2 }
+
+func applyPure(_ op: PureOp, _ v: Double) -> Double {
+    return op(v)
+}
+
+func runHook(_ hook: SafeHook, _ v: Double) {
+    hook(v)
+}
+
+@forbid(AssetLoad)
+func updatePos(_ x: Double) {
+    setPos(x)
+}
+
+// Protocol conformance and class overrides preserving safety attributes & contracts.
+protocol Scorer {
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    func score(_ x: Double) -> Double
+}
+
+class SquareScorer: Scorer {
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    func score(_ x: Double) -> Double {
+        return x * x
+    }
+}
+
+class ClampedScorer: SquareScorer {
+    @pure
+    @bounded
+    @ensures(result >= 0)
+    override func score(_ x: Double) -> Double {
+        return clamp(x * x, 0, 100)
+    }
+}
+
+// Runtime behavior and flow narrowing from contracts.
+check(clamp(-5, 0, 10), 0, "clamp low")
+check(clamp(5, 0, 10), 5, "clamp mid")
+check(clamp(15, 0, 10), 10, "clamp high")
+
+let dt = 0.25
+guard dt > 0 else { throw "unreachable" }
+check(stepCooldown(1.0, dt: dt), 0.75, "cooldown step")
+check(stepCooldown(0.1, dt: dt), 0, "cooldown floors at zero")
+
+let hero: Entity? = Entity(hp: 50)
+let ghost: Entity? = nil
+var dealt = 0.0
+if isAlive(hero) {
+    hero.hp -= 10
+    dealt = hero.hp
+}
+check(dealt, 40, "@ensures implication narrows non-nil branch")
+check(isAlive(ghost), false, "@ensures implication handles nil")
+
+let nums = [10.0, 20.0, 30.0]
+var sum = 0.0
+for i in 1...nums.count() {
+    sum += itemAt(nums, i)
+}
+check(sum, 60, "range loop proves @requires(i >= 1 && i <= xs.count())")
+
+check(applyPure(twice, 21), 42, "attributed @pure function type")
+check(applyPure({ (x: Double) -> Double in x + 1 }, 9), 10, "contextual @pure closure")
+
+runHook(updatePos, 7.5)
+check(lastPos, 7.5, "@forbid(AssetLoad) allows unrelated @effect(WorldWrite)")
+
+let s1: Scorer = SquareScorer()
+let s2: Scorer = ClampedScorer()
+check(s1.score(-4), 16, "protocol conformance with @pure @bounded @ensures")
+check(s2.score(20), 100, "override preserving @pure @bounded @ensures")

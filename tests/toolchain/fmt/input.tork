@@ -1,0 +1,56 @@
+#!/usr/bin/env tork
+
+
+import "./shapes"   as   Shapes
+/// Scales a value.
+func   scale(_ v:Double,by k : Double=2)->Double{
+return v*k+1   // keeps the spaces before a comment   
+}
+let t=[a:1,b:2,   "c d":3]
+let empty = [:]
+let s = "x \( scale(1,by:2) ) y"
+let q = t.a>1 ? -1 : 1
+let opt: Double? = nil
+for i in 10...-1 { }
+switch t.a {
+  case 1:
+      print("one")
+  case 2, 3: print("few")
+  default: break
+}
+let total = 1 +
+  2 +
+  3
+let count = [1, 2]
+  .map { $0*2 }
+  .count
+let shapes = [
+.circle(radius: 1),
+  .square(side: 2),
+]
+Task.run(1, { x in
+x+1
+})
+class Box{
+  var items=[]
+    func add(_ x){ items.insert(x) }
+      // a comment before the closing brace
+}
+/* a block
+     comment, kept as written */  let z = -1
+
+
+
+let w = z-1
+
+import Foundation.JSON
+import Foundation.Set
+import Foundation.{Date,UUID}
+import Foundation.{
+  Data,
+        Path ,
+}
+typealias Shot = {
+  x: Double, y: Double,
+      hour: Double,
+}

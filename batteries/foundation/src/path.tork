@@ -1,0 +1,188 @@
+// Foundation.Path: existing lexical rules, independent of System.
+let (M, _) = ...
+
+@pure @bounded
+func clean(_ s: String) -> String {
+    var t: String = s.replacingMatches(of: "//+", with: "/")
+    if #t > 1 && t.substring(from: -1) == "/" {
+        t = t.substring(from: 1, to: -2)
+    }
+    return t
+}
+
+@pure @bounded
+func text(_ p: Any) -> String {
+    if type(of: p) == "table" { return p.string }
+    return p
+}
+
+/// A file path, handled lexically: nothing here touches the file system.
+///
+///     import Foundation
+///     print(Foundation.Path("a//b/").string)   // a/b
+class Path {
+    /// The path as a string.
+    let string = ""
+
+    /// Creates a path; repeated `/` are collapsed and a trailing `/` removed, except the root.
+    ///
+    /// - Parameter s: A string or a `Path`.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/x//y/").string)   // /x/y
+    @pure @bounded
+    init(_ s: Any) {
+        string = clean(text(s))
+    }
+
+    /// Returns whether the path starts with `/`.
+    ///
+    /// - Returns: Whether it is absolute.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/a").isAbsolute(), Foundation.Path("a").isAbsolute())   // true false
+    @pure @bounded
+    func isAbsolute() -> Bool { string.substring(from: 1, to: 1) == "/" }
+
+    /// Returns the components, without the root.
+    ///
+    /// - Returns: The components.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/a/b").components().joined(separator: ","))   // a,b
+    @bounded
+    func components() -> [String] {
+        var parts: [String] = []
+        for part in string.matches(of: "[^/]+") {
+            parts.append(part)
+        }
+        return parts
+    }
+
+    /// Returns the last component.
+    ///
+    /// - Returns: It, or nil for `/` and the empty path.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/a/b.txt").lastComponent())   // b.txt
+    @pure @bounded
+    func lastComponent() -> String? {
+        string.firstMatch(of: "([^/]+)$")
+    }
+
+    /// Returns what follows the last `.` of the last component.
+    ///
+    /// - Returns: The extension, or nil (none for `.hidden`).
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("a/b.tar.gz").pathExtension())   // gz
+    @pure @bounded
+    func pathExtension() -> String? {
+        let name = lastComponent()
+        if name == nil || name == "." || name == ".." { return nil }
+        let dot = name.rangeOfFirstMatch(of: "%.[^.]*$")
+        if dot == nil || dot == 1 { return nil }
+        return name.substring(from: dot + 1)
+    }
+
+    /// Returns the last component without its extension.
+    ///
+    /// - Returns: The stem, or nil.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("a/b.txt").stem())   // b
+    @pure @bounded
+    func stem() -> String? {
+        let name = lastComponent()
+        if name == nil { return nil }
+        let ext = pathExtension()
+        if ext == nil { return name }
+        return name.substring(from: 1, to: #name - #ext - 1)
+    }
+
+    /// Returns a new path with components added.
+    ///
+    /// - Parameter parts: Strings or `Path`s.
+    /// - Returns: The new path.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/a").appending("b", "c").string)   // /a/b/c
+    @pure @bounded
+    func appending(_ parts: Any...) -> Path {
+        var s: String = string
+        for part in parts {
+            let p = text(part)
+            if s == "" {
+                s = p
+            } else if s.substring(from: -1) == "/" {
+                s = s .. p
+            } else {
+                s = s .. "/" .. p
+            }
+        }
+        return Path(s)
+    }
+
+    /// Returns the parent path: `"."` for a relative single component, `/` for `/`.
+    ///
+    /// - Returns: The parent.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("/a/b").removingLastComponent().string)   // /a
+    @pure @bounded
+    func removingLastComponent() -> Path {
+        if string == "/" { return Path("/") }
+        let at = string.rangeOfFirstMatch(of: "/[^/]*$")
+        if at == nil { return Path(".") }
+        if at == 1 { return Path("/") }
+        return Path(string.substring(from: 1, to: at - 1))
+    }
+
+    /// Returns the path with `.` removed and `x/..` folded; leading `..` are kept on relative paths.
+    ///
+    /// - Returns: The normalized path.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("a/./b/../c").lexicallyNormalized().string)   // a/c
+    @bounded
+    func lexicallyNormalized() -> Path {
+        var out: [String] = []
+        for part in string.matches(of: "[^/]+") {
+            if part == "." {
+                continue
+            }
+            if part == ".." && #out > 0 && out[#out] != ".." {
+                out.removeLast()
+            } else if part == ".." && isAbsolute() {
+                continue
+            } else {
+                out.append(part)
+            }
+        }
+        let body = out.joined(separator: "/")
+        if isAbsolute() { return Path("/" .. body) }
+        return Path(body == "" ? "." : body)
+    }
+
+    /// Returns the path's string, which `String(p)` gives.
+    ///
+    /// - Returns: The string.
+    @pure @bounded
+    func description() -> String { string }
+
+    /// Whether two paths have the same string.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("a/") == Foundation.Path("a"))   // true
+    @pure @bounded
+    static func == (a: Path, b: Path) -> Bool { a.string == b.string }
+
+    /// Concatenates a path or string with another; the result is a string.
+    ///
+    ///     import Foundation
+    ///     print(Foundation.Path("a") .. "/b")   // a/b
+    @pure @bounded
+    static func .. (a: Any, b: Any) -> String { text(a) .. text(b) }
+}
+
+M.Path = Path

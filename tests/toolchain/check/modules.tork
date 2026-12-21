@@ -1,0 +1,38 @@
+import Math // Imports: a file's public declarations and types, and a battery.
+import "./lib/shapes" as Shapes
+let c: Shapes.Circle = Shapes.scaled(Shapes.unit, by: 2)
+let area: Double = c.area()
+Shapes.scaled(Shapes.unit, by: "2")    // error: Double
+Shapes.missing()                       // error: no export
+let s: Shapes.Size = [w: 1, h: 2]
+let t: Shapes.Nope = 1                 // error: no such type
+let v = Vector(1, 2, 3)
+let n: Double = Vector.magnitude(v)
+let q: Math.Quaternion = Math.Quaternion(v, 1)
+let rotated: Vector = q * v
+let m: Double = Vector.normalized(v)         // error: a Vector
+
+import Foundation.JSON
+import Foundation.Date
+let decoded = try JSON.decode("{}")
+let selectedDate: Date = Date(0)
+let encoded: String = try JSON.encode(decoded)
+
+// An undeclared host type stays unknown, even with a built-in type's name.
+import Host.Bool
+let external: Bool = 1
+
+// An enum's cases through its module (docs/language/types.md): a case value,
+// and the stored constructor, which is a static function.
+let dot: Shapes.Mark = Shapes.Mark.dot
+let crossed: Shapes.Mark = (Shapes.Mark.cross)(2)
+let wrongMark: Shapes.Mark = Shapes.Mark.cross(size: 2)   // error: the type would come first
+
+// A module's interface as a type, and metatypes (docs/language/modules.md):
+// a value offering Shapes's API is called as an object; T.Type takes a name.
+func lookup<T>(_ module: T.Type) -> T? { nil }
+func make<T>(_ type: T.Type) -> T? { nil }
+let view: Shapes? = lookup(Shapes)
+let bigger: Shapes.Circle = view!.scaled(c, by: 2)
+let wrongView: String = view!.scaled(c, by: 2)        // error: a Circle
+let circle: Shapes.Circle? = make(Shapes.Circle)
