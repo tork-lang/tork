@@ -1,0 +1,172 @@
+// Value structs (docs/language/types.md, docs/toolchain/aot.md):
+// flat fields, defaults, methods, value-copy semantics in VM and AOT,
+// nested struct mutation vs copy, optionals, closures, and packed [Struct] arrays.
+
+func check(_ got: Any, _ want: Any, _ what: String) {
+    if got != want {
+        error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
+    }
+}
+
+struct Vec2 {
+    var x: Double = 0.0
+    var y: Double = 0.0
+
+    func lenSq() -> Double {
+        return x * x + y * y
+    }
+
+    func scaled(_ k: Double) -> Vec2 {
+        return Vec2(x: x * k, y: y * k)
+    }
+}
+
+struct Body {
+    var pos: Vec2 = Vec2(x: 0.0, y: 0.0)
+    var vx: Double = 1.0
+    var vy: Double = -0.5
+    var hp: Int = 100i
+    var alive: Bool = true
+    var dir: Vector = Vector(1, 0, 0)
+
+    func speedSq() -> Double {
+        return vx * vx + vy * vy
+    }
+}
+
+// 1. Construction, defaults, labeled args, methods, and `is`.
+let v0 = Vec2()
+check(v0.x, 0.0, "default x")
+check(v0.y, 0.0, "default y")
+let v1 = Vec2(x: 3.0, y: 4.0)
+check(v1.lenSq(), 25.0, "struct method lenSq")
+let v2 = v1.scaled(2.0)
+check(v2.x, 6.0, "scaled x")
+check(v2.y, 8.0, "scaled y")
+check(v1.x, 3.0, "scaled does not mutate receiver")
+check(v1 is Vec2, true, "is on struct")
+check(42 is Vec2, false, "is on non-struct")
+
+// 2. Value-copy semantics on local init, reassignment, and nested struct fields.
+var a = Body(pos: Vec2(x: 10.0, y: 20.0), vx: 2.0, vy: 3.0, hp: 50i, alive: true, dir: Vector(0, 1, 0))
+var b = a
+b.vx = 99.0
+b.pos.x = 777.0
+b.hp = 1i
+b.alive = false
+check(a.vx, 2.0, "local copy isolates scalar field")
+check(a.pos.x, 10.0, "local copy isolates nested struct field")
+check(a.hp, 50i, "local copy isolates Int field")
+check(a.alive, true, "local copy isolates Bool field")
+check(b.vx, 99.0, "mutated copy scalar field")
+check(b.pos.x, 777.0, "mutated copy nested struct field")
+
+// Reassignment copies by value as well.
+b = a
+b.pos.y = -42.0
+check(a.pos.y, 20.0, "reassignment isolates nested struct field")
+check(b.pos.y, -42.0, "reassigned copy mutated")
+
+// Nested struct local extraction copies by value, while chained assignment mutates in place.
+var pCopy = a.pos
+pCopy.x = 555.0
+check(a.pos.x, 10.0, "extracting nested struct copies by value")
+a.pos.x += 5.0
+check(a.pos.x, 15.0, "in-place nested field compound assignment")
+
+// 3. Value-copy semantics on function calls and return values.
+func mutateArg(_ p: Body) -> Double {
+    p.vx = -999.0
+    p.pos.x = -888.0
+    return p.vx + p.pos.x
+}
+
+func cloneBody(_ p: Body) -> Body {
+    return p
+}
+
+let mutSum = mutateArg(a)
+check(mutSum, -1887.0, "callee sees mutated parameter copy")
+check(a.vx, 2.0, "caller vx unchanged after call")
+check(a.pos.x, 15.0, "caller nested pos.x unchanged after call")
+
+var retCopy = cloneBody(a)
+retCopy.pos.y = 1234.0
+check(a.pos.y, 20.0, "returned struct is independent of original")
+
+// 4. Value-copy inside tables and generic arrays.
+var box = [first: a]
+box.first.vx = 321.0
+check(a.vx, 2.0, "table literal copies struct by value")
+check(box.first.vx, 321.0, "table entry mutated independently")
+
+// 5. Optional struct? handles nil safely on copy/assign.
+var maybe: Vec2? = nil
+var maybe2: Vec2? = maybe
+check(maybe2 == nil, true, "copying nil optional struct stays nil")
+maybe = Vec2(x: 7.0, y: 8.0)
+maybe2 = maybe
+check(maybe2 != nil, true, "non-nil optional struct copied")
+
+// 6. Struct captured by closure.
+var captured = Vec2(x: 1.0, y: 2.0)
+let bump = {
+    captured.x += 3.0
+    return captured.x
+}
+check(bump(), 4.0, "closure mutates captured struct")
+check(captured.x, 4.0, "captured struct mutation visible in outer scope")
+
+// 7. Typed [Body] packed arrays and unannotated finite `for` loop fast path.
+func stepBodies(_ bs: [Body], _ n: Double, _ dt: Double) {
+    for i in 1...n {
+        bs[i].pos.x += bs[i].vx * dt
+        bs[i].pos.y += bs[i].vy * dt
+        if bs[i].alive {
+            bs[i].hp = bs[i].hp - 1i
+        }
+    }
+}
+
+func inspectDyn(_ xs: Any) -> String {
+    let n = #xs
+    let first = xs[1]
+    let oob = xs[999] == nil
+    return "\(n):\(first.hp):\(oob)"
+}
+
+var fleet: [Body] = []
+for i in 1...5 {
+    fleet.append(Body(
+        pos: Vec2(x: i * 10.0, y: 0.0),
+        vx: 2.0,
+        vy: -1.0,
+        hp: 10i,
+        alive: i != 3,
+        dir: Vector(1, 0, 0)
+    ))
+}
+check(#fleet, 5, "packed array count after append")
+stepBodies(fleet, #fleet, 0.5)
+check(fleet[1].pos.x, 11.0, "in-place nested pos.x update in packed array")
+check(fleet[1].pos.y, -0.5, "in-place nested pos.y update in packed array")
+check(fleet[1].hp, 9i, "alive element hp decremented")
+check(fleet[3].hp, 10i, "inactive element hp unchanged")
+check(fleet[1].speedSq(), 5.0, "method on packed array element")
+check(fleet[1] is Body, true, "packed array element preserves type metatable")
+check(fleet[1].pos is Vec2, true, "nested struct inside packed element preserves type metatable")
+
+// Reading an element into a local copies by value (does not alias the packed slot).
+var elemCopy = fleet[1]
+elemCopy.vx = 555.0
+elemCopy.pos.x = 999.0
+check(fleet[1].vx, 2.0, "local copy from packed array does not alias vx")
+check(fleet[1].pos.x, 11.0, "local copy from packed array does not alias nested pos.x")
+
+// Dynamic Any access + removeLast + removeAll.
+check(inspectDyn(fleet), "5:9:true", "dynamic Any access on packed array")
+let popped = fleet.removeLast()
+check(#fleet, 4, "count after removeLast")
+check(popped.pos.x, 51.0, "popped element value")
+fleet.removeAll()
+check(#fleet, 0, "count after removeAll")

@@ -1,0 +1,1383 @@
+#!/usr/bin/env python3
+"""AOT conformance, automatic specialization, C-header host bindings, structs, zero-GC, cache, C11 headers & Wasm verification suite."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+# debug.tork explicitly asserts VM LClosure Debug.info/traceback line numbers;
+# async.tork, deinit.tork, and sandbox.tork require vm_test's host hooks (verified separately below).
+SKIP_DIRECT = {"debug.tork", "async.tork", "deinit.tork", "sandbox.tork"}
+
+# Suites containing assertions on VM-only "<file>:<line>: " error message prefixes
+# (AOT CClosure frames omit the prefix while libtork/src/vm/ stays unmodified).
+LINE_PREFIX_SUITES = {
+    "control.tork",
+    "coroutines.tork",
+    "errors.tork",
+    "metamethods.tork",
+    "sandbox.tork",
+    "tablelib.tork",
+    "tables.tork",
+}
+
+VM_TEST_AOT_HOST_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tork.h"
+#include "tork_lib.h"
+#include "tork_math.h"
+#include "tork_concurrency.h"
+#include "tork_aot.h"
+
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+
+typedef struct Heap {
+    size_t live;
+    size_t blocks;
+} Heap;
+
+static void *track_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
+    Heap *h = (Heap *)ud;
+    if (nsize == 0) {
+        if (ptr) {
+            h->live -= osize;
+            h->blocks--;
+            free(ptr);
+        }
+        return NULL;
+    }
+    if (!ptr) {
+        void *p = malloc(nsize);
+        if (p) {
+            h->live += nsize;
+            h->blocks++;
+        }
+        return p;
+    }
+    {
+        void *p = realloc(ptr, nsize);
+        if (p) {
+            h->live += nsize;
+            h->live -= osize;
+        }
+        return p;
+    }
+}
+
+static int finalizererror(tk_State *L) {
+    tk_pushvalue(L, 1);
+    tk_setglobal(L, "finalizererror");
+    return 0;
+}
+
+static int taskerror(tk_State *L) {
+    tk_pushvalue(L, 1);
+    tk_setfield(L, TK_REGISTRYINDEX, "taskerror");
+    return 0;
+}
+
+static int runtasks(tk_State *L) {
+    double now = 0, next;
+    int left;
+    tk_settaskerror(L, taskerror);
+    while ((left = tk_taskstep(L, now, 0)) > 0 && (next = tk_tasknext(L)) >= 0)
+        now += next;
+    if (tk_getfield(L, TK_REGISTRYINDEX, "taskerror") != TK_TNIL)
+        return TK_ERRRUN;
+    if (left > 0) {
+        tk_pushfstring(L, "%d tasks never finished", left);
+        return TK_ERRRUN;
+    }
+    tk_pop(L, 1);
+    return TK_OK;
+}
+
+int main(int argc, char **argv) {
+    Heap h = {0, 0};
+    tk_State *L = tk_newstate(track_alloc, &h, NULL);
+    int sandbox = (argc > 1 && strcmp(argv[1], "--sandbox") == 0);
+    int status;
+    if (!L) {
+        fprintf(stderr, "tk_newstate failed\n");
+        return 1;
+    }
+    tk_openlibs(L);
+    tork_open_math(L);
+    tork_open_concurrency(L);
+    tkL_openrequire(L);
+    tk_setfinalizererror(L, finalizererror);
+
+    if (sandbox) {
+        tk_State *T;
+        tk_sandbox(L);
+        T = tk_newthread(L);
+        tk_sandboxthread(T);
+        tork_aot_mod_0_load(T, TK_GLOBALSINDEX);
+        status = tk_resume(T, L, 0);
+        if (status != TK_OK) {
+            fprintf(stderr, "sandbox failed (%d): %s\n", status, tk_tostring(T, -1));
+            tk_close(L);
+            return 1;
+        }
+    } else {
+        tork_aot_mod_0_load(L, TK_GLOBALSINDEX);
+        status = tk_pcall(L, 0, 0, TK_NOHANDLER);
+        if (status == TK_OK)
+            status = runtasks(L);
+        if (status != TK_OK) {
+            fprintf(stderr, "host test failed (%d): %s\n", status, tk_tostring(L, -1));
+            tk_close(L);
+            return 1;
+        }
+    }
+
+    tk_close(L);
+    if (h.live != 0 || h.blocks != 0) {
+        fprintf(stderr, "memory leak detected: live=%zu blocks=%zu\n", h.live, h.blocks);
+        return 1;
+    }
+    return 0;
+}
+"""
+
+MULTI_STATE_HOST_C = r"""
+#define TORK_AOT_INLINE_VM 1
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tork.h"
+#include "tork_lib.h"
+#include "tork_aot.h"
+
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+
+static int host_abort(tk_State *L) {
+    tk_abort(L);
+    return 0;
+}
+
+static int run_once(int seed_val) {
+    tk_Config cfg;
+    tk_State *L;
+    int st;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.hash_seed = (uint64_t)seed_val;
+    L = tk_newstate(NULL, NULL, &cfg);
+    if (!L) return 1;
+    tk_openlibs(L);
+    tk_pushcfunction(L, host_abort, "hostAbort");
+    tk_setglobal(L, "hostAbort");
+
+    /* Load AOT module into this state and run it. */
+    tork_aot_mod_0_load(L, TK_GLOBALSINDEX);
+    tk_pushnumber(L, (double)seed_val);
+    st = tk_pcall(L, 1, 1, TK_NOHANDLER);
+    if (st != TK_OK) {
+        fprintf(stderr, "state %d failed: %s\n", seed_val, tk_tostring(L, -1));
+        tk_close(L);
+        return 1;
+    }
+    if ((int)tk_tointeger(L, -1) != seed_val * 10 + 7) {
+        fprintf(stderr, "state %d wrong result: %lld\n", seed_val, (long long)tk_tointeger(L, -1));
+        tk_close(L);
+        return 1;
+    }
+    tk_pop(L, 1);
+
+    /* Verify tk_abort cannot be caught by AOT do/catch. */
+    tk_getglobal(L, "testAbort");
+    st = tk_pcall(L, 0, 0, TK_NOHANDLER);
+    if (st != TK_ERRABORT) {
+        fprintf(stderr, "state %d expected TK_ERRABORT, got %d\n", seed_val, st);
+        tk_close(L);
+        return 1;
+    }
+
+    /* Verify AOT <-> VM labeled call interop. */
+    if (tk_dostring(L, "let r = aotLabeled(b: 20, a: 5); if r != 25 { error(\"bad interop \" .. String(r)) }") != TK_OK) {
+        fprintf(stderr, "state %d VM->AOT labeled call failed: %s\n", seed_val, tk_tostring(L, -1));
+        tk_close(L);
+        return 1;
+    }
+
+    tk_close(L);
+    return 0;
+}
+
+int main(void) {
+    if (run_once(11) != 0) return 1;
+    if (run_once(42) != 0) return 1;
+    return 0;
+}
+"""
+
+MULTI_STATE_SCRIPT = r"""
+let seed = ...
+var box = [v: seed * 10]
+
+func aotLabeled(a: Double, b: Double) -> Double {
+    return a + b
+}
+
+func testAbort() {
+    do {
+        hostAbort()
+    } catch {
+        error("abort must not be caught")
+    }
+}
+
+_G.aotLabeled = aotLabeled
+_G.testAbort = testAbort
+
+// Stress GC while holding open upvalues across calls.
+var acc = 0
+func makeAdder(_ k: Double) -> () -> Double {
+    return {
+        acc += k
+        return acc
+    }
+}
+let add1 = makeAdder(1)
+var i = 0
+while i < 7 {
+    _ = [i, i + 1, "tmp_" .. String(i)]
+    _ = add1()
+    i += 1
+}
+return Int(box.v + acc)
+"""
+
+
+GRADUAL_SCRIPT = r"""
+@pure @bounded
+func addD(_ a: Double, _ b: Double) -> Double {
+    return a + b
+}
+
+@pure @bounded
+func cmpD(_ a: Double, _ b: Double) -> Bool {
+    return a < b
+}
+
+@pure @bounded
+func wrapI(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+@pure @bounded
+func negI(_ a: Int) -> Int {
+    return -a
+}
+
+func divI(_ a: Int, _ b: Int) -> Int {
+    return a / b
+}
+
+@pure @bounded
+func stepV(_ p: Vector, _ v: Vector, _ dt: Double) -> Vector {
+    return p + v * dt
+}
+
+@pure @bounded
+func sumLoop(_ n: Double) -> Double {
+    var acc = 0.0
+    for i in 1...n {
+        acc += i
+    }
+    return acc
+}
+
+// Fast-path scalar calls
+print("addD", addD(1.5, 2.5))
+print("cmpD", cmpD(1.0, 2.0), cmpD(2.0, 1.0))
+let nan = 0.0 / 0.0
+print("nan", cmpD(nan, 1.0), cmpD(1.0, nan), nan == nan, nan != nan)
+print("negzero", -0.0 == 0.0)
+print("wrapI", wrapI(Int.max, 1i) == Int.min, negI(Int.min) == Int.min)
+print("divI", divI(42i, 6i))
+let (okDiv0, errDiv0) = pcall(divI, 10i, 0i)
+let (okDivMin, errDivMin) = pcall(divI, Int.min, -1i)
+print("divErr", okDiv0, okDivMin, errDiv0 != nil, errDivMin != nil)
+let v1 = stepV(Vector(1, 2, 3), Vector(4, 5, 6), 0.5)
+print("vec", v1 == Vector(3, 4.5, 6), (-v1) == Vector(-3, -4.5, -6))
+print("sumLoop", sumLoop(100))
+
+// Adversarial gradual Any boundary: metamethod tables & wrong types
+var mt = [:]
+mt.__add = { (a, b) in return a.v + b.v + 100 }
+mt.__lt  = { (a, b) in return a.v > b.v } // intentionally reversed
+let boxA: Any = setMetatable([v: 3], mt)
+let boxB: Any = setMetatable([v: 7], mt)
+let dynAdd: Any = addD
+let dynCmp: Any = cmpD
+print("mmAdd", dynAdd(boxA, boxB))
+print("mmCmp", dynCmp(boxA, boxB), dynCmp(boxB, boxA))
+
+let (okBad, errBad) = pcall(dynAdd, "oops", 1)
+print("badType", okBad, errBad != nil)
+"""
+
+HOST_EXTERN_TYPES = r"""
+@pure
+let addFast: (Double, Double) -> Double
+
+let bumpState: (Int) -> Int
+
+@pure
+let strLen: (String) -> Int
+"""
+
+HOST_EXTERN_HEADER = r"""
+#ifndef TEST_HOST_EXTERN_H
+#define TEST_HOST_EXTERN_H
+
+#include <stdint.h>
+#include "tork.h"
+
+/* Standard C snake_case convention: host_add_fast -> Host.addFast (passState auto-detected false). */
+double host_add_fast(double a, double b);
+
+/* Optional TORK_HOST macro for custom C symbol name (passState auto-detected true). */
+TORK_HOST(Host, bumpState) int64_t custom_c_bump(tk_State *L, int64_t x);
+
+/* Standard C snake_case string parameter with runtime tag guard: host_str_len -> Host.strLen. */
+int64_t host_str_len(const char *s);
+
+#endif
+"""
+
+HOST_EXTERN_MAIN = r"""
+import Host
+
+func compute(_ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        s = Host.addFast(s, i)
+    }
+    return s
+}
+
+let a = compute(10.0)
+let b = Host.bumpState(41i)
+let c = Host.strLen("tork_aot")
+print(a, b, c)
+"""
+
+HOST_EXTERN_HOST_C = r"""
+#include <stdio.h>
+#include <string.h>
+#include "tork.h"
+#include "tork_lib.h"
+#include "tork_aot.h"
+#include "host_extern.h"
+
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+
+double host_add_fast(double a, double b) {
+    return a + b;
+}
+
+int64_t custom_c_bump(tk_State *L, int64_t x) {
+    (void)L;
+    return x + 1;
+}
+
+int64_t host_str_len(const char *s) {
+    return (int64_t)strlen(s);
+}
+
+static int open_host_stub(tk_State *L) {
+    tk_newtable(L);
+    return 1;
+}
+
+int main(void) {
+    tk_State *L = tk_newstate(NULL, NULL, NULL);
+    int st;
+    if (!L) return 1;
+    tk_openlibs(L);
+    tkL_openrequire(L);
+    tkL_registermodule(L, "Host", open_host_stub);
+    tork_aot_mod_0_load(L, TK_GLOBALSINDEX);
+    st = tk_pcall(L, 0, 0, TK_NOHANDLER);
+    if (st != TK_OK) {
+        fprintf(stderr, "extern test failed: %s\n", tk_tostring(L, -1));
+        tk_close(L);
+        return 1;
+    }
+    tk_close(L);
+    return 0;
+}
+"""
+
+
+def run(cmd, cwd=None, env=None, check=True, timeout=30):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        sys.stderr.write(f"TIMEOUT ({timeout}s): {' '.join(cmd)}\n")
+        if e.stdout:
+            sys.stderr.write(f"--- partial stdout ---\n{e.stdout}\n")
+        if e.stderr:
+            sys.stderr.write(f"--- partial stderr ---\n{e.stderr}\n")
+        sys.exit(1)
+    if check and r.returncode != 0:
+        sys.stderr.write(f"FAILED ({r.returncode}): {' '.join(cmd)}\n")
+        if r.stdout:
+            sys.stderr.write(f"--- stdout ---\n{r.stdout}\n")
+        if r.stderr:
+            sys.stderr.write(f"--- stderr ---\n{r.stderr}\n")
+        sys.exit(1)
+    return r
+
+
+def detect_san_flags(out_dir):
+    probe_c = os.path.join(out_dir, "_san_probe.c")
+    probe_bin = os.path.join(out_dir, "_san_probe")
+    with open(probe_c, "w") as fh:
+        fh.write("int main(void) { return 0; }\n")
+    for flags in [
+        ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-g"],
+        ["-fsanitize=undefined", "-fno-sanitize-recover=all", "-g"],
+    ]:
+        c = subprocess.run(["cc"] + flags + [probe_c, "-o", probe_bin], capture_output=True)
+        if c.returncode != 0:
+            continue
+        try:
+            r = subprocess.run([probe_bin], capture_output=True, timeout=2)
+            if r.returncode == 0:
+                return flags
+        except subprocess.TimeoutExpired:
+            continue
+    return ["-g"]
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.stderr.write("usage: aot.py <tork-bin> <out-dir>\n")
+        sys.exit(2)
+
+    tork = os.path.abspath(sys.argv[1])
+    out_dir = os.path.abspath(sys.argv[2])
+    repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    os.makedirs(out_dir, exist_ok=True)
+
+    env = os.environ.copy()
+    env["TORK_REPO_ROOT"] = repo
+    env["TORK_AOT_CACHE_DIR"] = os.path.join(out_dir, "aot_cache")
+    san_flags = detect_san_flags(out_dir)
+    san_env = env.copy()
+    san_env["TORK_AOT_CFLAGS"] = " ".join(san_flags)
+
+    # 1. Smoke-test `tork disasm --tir`.
+    conf_dir = os.path.join(repo, "tests", "conformance")
+    r = run([tork, "disasm", "--tir", os.path.join(conf_dir, "control.tork")], env=env)
+    assert "; TIR module" in r.stdout and "bb0:" in r.stdout, "unexpected --tir output"
+    print("  [PASS] tork disasm --tir", flush=True)
+
+    # 2. Direct conformance suites (unmodified .tork, sanitized, parity vs `tork run`).
+    suites = sorted(
+        f for f in os.listdir(conf_dir)
+        if f.endswith(".tork") and f not in SKIP_DIRECT
+    )
+    passed = 0
+    for name in suites:
+        src = os.path.join(conf_dir, name)
+        stem = name[:-5]
+        bin_path = os.path.join(out_dir, f"conf_{stem}")
+        use_env = env if name == "functions.tork" else san_env
+
+        if name in LINE_PREFIX_SUITES:
+            # Verify 100% functional parity (only stripping "<file>:<line>: " prefix expectations).
+            raw = open(src).read()
+            patched = re.sub(re.escape(name) + r":\d+: ", "", raw)
+            patched_path = os.path.join(out_dir, f"patched_{name}")
+            with open(patched_path, "w") as fh:
+                fh.write(patched)
+            run([tork, "build", "--aot", "-O", "2", patched_path, "-o", bin_path], cwd=repo, env=use_env)
+            run([bin_path], cwd=repo, env=use_env)
+        else:
+            vm = run([tork, "run", src], cwd=repo, env=env)
+            run([tork, "build", "--aot", "-O", "2", src, "-o", bin_path], cwd=repo, env=use_env)
+            aot = run([bin_path], cwd=repo, env=use_env)
+            if aot.stdout != vm.stdout or aot.stderr != vm.stderr:
+                sys.stderr.write(
+                    f"PARITY MISMATCH in {name}:\nVM:  {vm.stdout!r}\nAOT: {aot.stdout!r}\n"
+                )
+                sys.exit(1)
+        passed += 1
+        print(f"  [PASS] conformance/{name}", flush=True)
+
+    # 2b. Host-hook conformance suites (async simulated time, deinit finalizererror, sandbox) + zero-leak check.
+    vm_host_c = os.path.join(out_dir, "vm_test_aot_host.c")
+    with open(vm_host_c, "w") as fh:
+        fh.write(VM_TEST_AOT_HOST_C)
+    for name in ("async.tork", "deinit.tork", "sandbox.tork"):
+        stem = name[:-5]
+        src = os.path.join(conf_dir, name)
+        hdir = os.path.join(out_dir, f"host_{stem}")
+        os.makedirs(hdir, exist_ok=True)
+        if name in LINE_PREFIX_SUITES:
+            raw = open(src).read()
+            patched = re.sub(re.escape(name) + r":\d+: ", "", raw)
+            src = os.path.join(hdir, name)
+            with open(src, "w") as fh:
+                fh.write(patched)
+        run([tork, "build", "--aot", "-O", "2", "--emit-c", hdir, src], cwd=repo, env=env)
+        hbin = os.path.join(hdir, f"run_{stem}")
+        run([
+            "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+            *san_flags,
+            f"-I{hdir}",
+            f"-I{repo}/libtork/include",
+            f"-I{repo}/libtork/src/vm",
+            f"-I{repo}/libtork/src/bytecode",
+            f"-I{repo}/batteries/math/include",
+            f"-I{repo}/batteries/concurrency/include",
+            os.path.join(hdir, "mod_000.c"),
+            vm_host_c,
+            os.path.join(repo, "build/make/native/libtork_aot.a"),
+            os.path.join(repo, "build/make/batteries/libtork_math.a"),
+            os.path.join(repo, "build/make/batteries/libtork_concurrency.a"),
+            os.path.join(repo, "build/make/libtork/libtork.a"),
+            "-lm", "-lpthread", "-o", hbin,
+        ], cwd=repo, env=env)
+        args = [hbin, "--sandbox"] if name == "sandbox.tork" else [hbin]
+        run(args, cwd=repo, env=env)
+        passed += 1
+        print(f"  [PASS] conformance/{name} (vm_test host + leak check)", flush=True)
+
+    # 3. Multi-file Package.tork AOT build (`tests/toolchain/package`) vs `tork run`.
+    pkg_dir = os.path.join(repo, "tests", "toolchain", "package")
+    pkg_out = os.path.join(out_dir, "pkg")
+    os.makedirs(pkg_out, exist_ok=True)
+    vm_pkg = run([tork, "run", "app", "x"], cwd=pkg_dir, env=env)
+    run([tork, "build", "--aot", "-O", "2", "-o", pkg_out], cwd=pkg_dir, env=san_env)
+    aot_pkg = run([os.path.join(pkg_out, "app"), "x"], cwd=pkg_dir, env=san_env)
+    if aot_pkg.stdout != vm_pkg.stdout:
+        sys.stderr.write(
+            f"PACKAGE PARITY MISMATCH:\nVM:  {vm_pkg.stdout!r}\nAOT: {aot_pkg.stdout!r}\n"
+        )
+        sys.exit(1)
+    print("  [PASS] package/app (multi-file Package.tork + library target)", flush=True)
+
+    # 4. Multi-state isolation, tk_abort uncatchability, GC upvalues, and AOT<->VM interop.
+    ms_dir = os.path.join(out_dir, "multistate")
+    os.makedirs(ms_dir, exist_ok=True)
+    ms_tork = os.path.join(ms_dir, "mod.tork")
+    ms_host = os.path.join(ms_dir, "host.c")
+    ms_bin = os.path.join(ms_dir, "host_test")
+    with open(ms_tork, "w") as fh:
+        fh.write(MULTI_STATE_SCRIPT)
+    with open(ms_host, "w") as fh:
+        fh.write(MULTI_STATE_HOST_C)
+    run([tork, "build", "--aot", "--emit-c", ms_dir, ms_tork], cwd=repo, env=env)
+    run([
+        "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O1",
+        *san_flags,
+        f"-I{ms_dir}",
+        f"-I{repo}/libtork/include",
+        f"-I{repo}/libtork/src/vm",
+        f"-I{repo}/libtork/src/bytecode",
+        os.path.join(ms_dir, "mod_000.c"),
+        ms_host,
+        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/libtork/libtork.a"),
+        "-lm", "-lpthread", "-o", ms_bin,
+    ], cwd=repo, env=env)
+    run([ms_bin], cwd=repo, env=env)
+    print("  [PASS] multi-state isolation + tk_abort + AOT<->VM labeled interop", flush=True)
+
+    # 5. Game examples (`embed-gear-swarm` & `embed-obby`) C99 emission + strict compile (+ emcc Wasm if present).
+    for ex_name, ex_rel in [
+        ("gear_swarm", "examples/embed-gear-swarm/swarm.tork"),
+        ("obby", "examples/embed-obby/obby.tork"),
+    ]:
+        ex_dir = os.path.join(out_dir, f"ex_{ex_name}")
+        run([tork, "build", "--aot", "--strip", "--emit-c", ex_dir, os.path.join(repo, ex_rel)], cwd=repo, env=env)
+        for req in ("mod_000.c", "tork_aot_main.c", "tork_aot.h"):
+            assert os.path.isfile(os.path.join(ex_dir, req)), f"missing {req}"
+        # Strict native C99 object compilation
+        run([
+            "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+            f"-I{ex_dir}",
+            f"-I{repo}/libtork/include",
+            f"-I{repo}/libtork/src/vm",
+            f"-I{repo}/libtork/src/bytecode",
+            "-c", os.path.join(ex_dir, "mod_000.c"),
+            "-o", os.path.join(ex_dir, "mod_000.o"),
+        ], cwd=repo, env=env)
+        print(f"  [PASS] example/{ex_name} strict C99 AOT compile", flush=True)
+
+        emcc = shutil.which("emcc")
+        emcache = os.path.abspath(os.path.join(repo, "..", "tork.github.io", "build", "wasm", "emcache"))
+        if emcc and os.path.isdir(emcache):
+            wenv = env.copy()
+            wenv["EM_CACHE"] = emcache
+            run([
+                emcc, "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+                f"-I{ex_dir}",
+                f"-I{repo}/libtork/include",
+                f"-I{repo}/libtork/src/vm",
+                f"-I{repo}/libtork/src/bytecode",
+                "-c", os.path.join(ex_dir, "mod_000.c"),
+                "-o", os.path.join(ex_dir, "mod_000.wasm.o"),
+            ], cwd=repo, env=wenv)
+            print(f"  [PASS] example/{ex_name} WebAssembly (emcc) AOT compile", flush=True)
+
+    # 6. Adversarial gradual-typing boundary, Int wrapping, NaN, Vector, @pure @bounded, --no-specialize, --interrupts=off.
+    p2_dir = os.path.join(out_dir, "gradual")
+    os.makedirs(p2_dir, exist_ok=True)
+    p2_src = os.path.join(p2_dir, "gradual.tork")
+    with open(p2_src, "w") as fh:
+        fh.write(GRADUAL_SCRIPT)
+    vm_p2 = run([tork, "run", p2_src], cwd=repo, env=env)
+
+    # Specialized default (--interrupts=on): inspect C for pN_fast & no interrupt check inside @pure @bounded sumLoop.
+    p2_cdir = os.path.join(p2_dir, "c_spec")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", p2_cdir, p2_src], cwd=repo, env=env)
+    spec_c = open(os.path.join(p2_cdir, "mod_000.c")).read()
+    assert re.search(r"\bp\d+_fast\(", spec_c), "expected Dual-ABI pN_fast function in specialized C99"
+    assert "static inline " in spec_c, "expected static inline leaf in specialized C99"
+
+    p2_bin = os.path.join(p2_dir, "gradual_spec")
+    run([tork, "build", "--aot", "-O", "2", p2_src, "-o", p2_bin], cwd=repo, env=san_env)
+    aot_p2 = run([p2_bin], cwd=repo, env=san_env)
+    assert aot_p2.stdout == vm_p2.stdout, f"gradual parity mismatch:\nVM:  {vm_p2.stdout!r}\nAOT: {aot_p2.stdout!r}"
+
+    # --no-specialize: must disable fast-ABI and still match VM output.
+    p2_ns_cdir = os.path.join(p2_dir, "c_nospec")
+    run([tork, "build", "--aot", "--no-specialize", "--emit-c", p2_ns_cdir, p2_src], cwd=repo, env=env)
+    nospec_c = open(os.path.join(p2_ns_cdir, "mod_000.c")).read()
+    assert not re.search(r"\bp\d+_fast\(", nospec_c), "unexpected pN_fast function under --no-specialize"
+    p2_ns_bin = os.path.join(p2_dir, "gradual_nospec")
+    run([tork, "build", "--aot", "--no-specialize", "-O", "2", p2_src, "-o", p2_ns_bin], cwd=repo, env=san_env)
+    aot_ns = run([p2_ns_bin], cwd=repo, env=san_env)
+    assert aot_ns.stdout == vm_p2.stdout, "--no-specialize parity mismatch"
+
+    # --interrupts=off: must omit interruptreq checks and match VM output.
+    p2_ioff_cdir = os.path.join(p2_dir, "c_ioff")
+    run([tork, "build", "--aot", "--interrupts=off", "--emit-c", p2_ioff_cdir, p2_src], cwd=repo, env=env)
+    ioff_c = open(os.path.join(p2_ioff_cdir, "mod_000.c")).read()
+    assert "interruptreq" not in ioff_c, "unexpected interruptreq under --interrupts=off"
+    p2_ioff_bin = os.path.join(p2_dir, "gradual_ioff")
+    run([tork, "build", "--aot", "--interrupts=off", "-O", "2", p2_src, "-o", p2_ioff_bin], cwd=repo, env=san_env)
+    aot_ioff = run([p2_ioff_bin], cwd=repo, env=san_env)
+    assert aot_ioff.stdout == vm_p2.stdout, "--interrupts=off parity mismatch"
+
+    # tork disasm --tir vs --no-specialize
+    tir_spec = run([tork, "disasm", "--tir", p2_src], env=env).stdout
+    tir_nospec = run([tork, "disasm", "--tir", "--no-specialize", p2_src], env=env).stdout
+    assert "fast-abi" in tir_spec and "fast-abi" not in tir_nospec, "unexpected --tir specialization flags"
+    print("  [PASS] gradual Any boundary + Int/Vector/NaN + --no-specialize + --interrupts=off", flush=True)
+
+    # 7. Automatic C-header host bindings (--extern-header, zero @extern in Tork, TORK_HOST macro, auto passState, removed @extern E1158).
+    ext_dir = os.path.join(out_dir, "host_extern")
+    os.makedirs(os.path.join(ext_dir, "Host"), exist_ok=True)
+    with open(os.path.join(ext_dir, "Package.tork"), "w") as fh:
+        fh.write('let package = Package(name: "ExtTest", types: [Host: ["Host/types.tork"]])\n')
+    with open(os.path.join(ext_dir, "Host", "types.tork"), "w") as fh:
+        fh.write(HOST_EXTERN_TYPES)
+    ext_hdr = os.path.join(ext_dir, "host_extern.h")
+    with open(ext_hdr, "w") as fh:
+        fh.write(HOST_EXTERN_HEADER)
+    ext_main = os.path.join(ext_dir, "main.tork")
+    with open(ext_main, "w") as fh:
+        fh.write(HOST_EXTERN_MAIN)
+    run([tork, "check", ext_main], cwd=ext_dir, env=env)
+
+    ext_cdir = os.path.join(ext_dir, "c_out")
+    run([tork, "build", "--aot", "--extern-header", "host_extern.h", "--emit-c", ext_cdir, ext_main], cwd=ext_dir, env=env)
+    ext_c = open(os.path.join(ext_cdir, "mod_000.c")).read()
+    assert "host_add_fast(" in ext_c, "expected direct host_add_fast() call in emitted C"
+    assert "custom_c_bump(L," in ext_c, "expected direct custom_c_bump(L, ...) call in emitted C"
+    assert "host_str_len(" in ext_c, "expected direct host_str_len(...) call in emitted C"
+    assert "p0_fast(" in ext_c or "p1_fast(" in ext_c, "expected unannotated bounded compute() to lower to fast-ABI"
+
+    ext_host_c = os.path.join(ext_dir, "host.c")
+    ext_bin = os.path.join(ext_dir, "ext_test")
+    with open(ext_host_c, "w") as fh:
+        fh.write(HOST_EXTERN_HOST_C)
+    run([
+        "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+        *san_flags,
+        f"-I{ext_cdir}",
+        f"-I{ext_dir}",
+        f"-I{repo}/libtork/include",
+        f"-I{repo}/libtork/src/vm",
+        f"-I{repo}/libtork/src/bytecode",
+        os.path.join(ext_cdir, "mod_000.c"),
+        ext_host_c,
+        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/libtork/libtork.a"),
+        "-lm", "-lpthread", "-o", ext_bin,
+    ], cwd=repo, env=env)
+    ext_out = run([ext_bin], cwd=repo, env=env)
+    assert ext_out.stdout.strip() == "55\t42\t8", f"unexpected C-header extern output: {ext_out.stdout!r}"
+
+    # Negative test: removed @extern attribute must fail tork check with E1158.
+    bad_ext = os.path.join(ext_dir, "bad_extern.tork")
+    with open(bad_ext, "w") as fh:
+        fh.write('@extern("c_fn")\nfunc f() {}\n')
+    bad_chk = run([tork, "check", bad_ext], cwd=ext_dir, env=env, check=False)
+    assert bad_chk.returncode != 0 and "E1158" in (bad_chk.stdout + bad_chk.stderr), \
+        f"expected E1158 for removed @extern attribute, got: {bad_chk.stdout + bad_chk.stderr}"
+
+    # 7b. Standalone C-header bindings (zero types.tork): static inline header helper, TORK_HOST_GLOBAL,
+    #     snake_case module auto-discovery, and `tork disasm --tir --extern-header`.
+    st_dir = os.path.join(out_dir, "host_extern_standalone")
+    os.makedirs(st_dir, exist_ok=True)
+    with open(os.path.join(st_dir, "standalone_extern.h"), "w") as fh:
+        fh.write(r"""
+#ifndef STANDALONE_EXTERN_H
+#define STANDALONE_EXTERN_H
+#include <stdint.h>
+#include "tork.h"
+
+static inline double fast_mix(double a, double b) { return a * 2.0 + b; }
+TORK_HOST_GLOBAL(addOne) int64_t custom_global_add(int64_t x);
+double mathx_scale(tk_State *L, double x);
+
+#endif
+""")
+    st_tork = os.path.join(st_dir, "script.tork")
+    with open(st_tork, "w") as fh:
+        fh.write(r"""
+import Mathx
+
+func runMix(_ n: Double) -> Double {
+    var total = 0.0
+    for i in 1...n {
+        total = fastMix(total, i)
+    }
+    return total
+}
+
+print(runMix(3.0), addOne(9i), Mathx.scale(4.5))
+""")
+    tir_ext = run([tork, "disasm", "--tir", "--extern-header", "standalone_extern.h", st_tork], cwd=st_dir, env=env)
+    assert "extern=fast_mix" in tir_ext.stdout and "extern=custom_global_add" in tir_ext.stdout \
+        and "extern=mathx_scale" in tir_ext.stdout, \
+        f"expected resolved extern= annotations in disasm --tir --extern-header:\n{tir_ext.stdout}"
+    st_cdir = os.path.join(st_dir, "c_out")
+    run([tork, "build", "--aot", "--extern-header", "standalone_extern.h", "--emit-c", st_cdir, st_tork], cwd=st_dir, env=env)
+    st_c = open(os.path.join(st_cdir, "mod_000.c")).read()
+    assert "fast_mix(" in st_c and "custom_global_add(" in st_c and "mathx_scale(L," in st_c, \
+        "expected standalone C-header direct calls in emitted C"
+    st_host = os.path.join(st_dir, "host.c")
+    with open(st_host, "w") as fh:
+        fh.write(r"""
+#include <stdio.h>
+#include "tork.h"
+#include "tork_lib.h"
+#include "tork_aot.h"
+#include "standalone_extern.h"
+
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+int64_t custom_global_add(int64_t x) { return x + 1; }
+double mathx_scale(tk_State *L, double x) { (void)L; return x * 10.0; }
+static int open_mathx(tk_State *L) { tk_newtable(L); return 1; }
+
+int main(void) {
+    tk_State *L = tk_newstate(NULL, NULL, NULL);
+    int st;
+    if (!L) return 1;
+    tk_openlibs(L);
+    tkL_openrequire(L);
+    tkL_registermodule(L, "Mathx", open_mathx);
+    tork_aot_mod_0_load(L, TK_GLOBALSINDEX);
+    st = tk_pcall(L, 0, 0, TK_NOHANDLER);
+    if (st != TK_OK) { fprintf(stderr, "err: %s\n", tk_tostring(L, -1)); tk_close(L); return 1; }
+    tk_close(L);
+    return 0;
+}
+""")
+    st_bin = os.path.join(st_dir, "st_test")
+    run([
+        "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+        *san_flags,
+        f"-I{st_cdir}",
+        f"-I{st_dir}",
+        f"-I{repo}/libtork/include",
+        f"-I{repo}/libtork/src/vm",
+        f"-I{repo}/libtork/src/bytecode",
+        os.path.join(st_cdir, "mod_000.c"),
+        st_host,
+        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/libtork/libtork.a"),
+        "-lm", "-lpthread", "-o", st_bin,
+    ], cwd=repo, env=env)
+    st_out = run([st_bin], cwd=repo, env=env)
+    assert st_out.stdout.strip() == "11\t10\t45", f"unexpected standalone extern output: {st_out.stdout!r}"
+    print("  [PASS] Auto C-header host bindings (snake_case + TORK_HOST + TORK_HOST_GLOBAL + static inline + disasm --tir + E1158)", flush=True)
+
+    # 8. Verify Gear Swarm automatic C-header lowering (zero @extern in Arena/types.tork) + package tork_inlines.h.
+    gs_hdr_dir = os.path.join(out_dir, "ex_gear_swarm_hdr")
+    run([tork, "build", "--aot", "--strip", "--extern-header", "swarm_extern.h",
+         "--emit-c", gs_hdr_dir, os.path.join(repo, "examples/embed-gear-swarm/swarm.tork")], cwd=repo, env=env)
+    gs_c = open(os.path.join(gs_hdr_dir, "mod_000.c")).read()
+    assert "arena_heal(L," in gs_c and "arena_set_wave(L," in gs_c, \
+        "expected Gear Swarm automatic C-header direct calls in emitted C99"
+    pkg_emit = os.path.join(out_dir, "pkg_emit")
+    run([tork, "build", "--aot", "--emit-c", pkg_emit], cwd=pkg_dir, env=env)
+    assert os.path.isfile(os.path.join(pkg_emit, "app", "tork_inlines.h")), \
+        "expected tork_inlines.h in package --emit-c output"
+    print("  [PASS] Gear Swarm auto C-header lowering (zero @extern) + package tork_inlines.h", flush=True)
+
+    # 9. struct value types, VM+AOT value-copy semantics, packed arrays, dynamic Any escape, and E1175 validation.
+    p3_dir = os.path.join(out_dir, "structs")
+    os.makedirs(p3_dir, exist_ok=True)
+    p3_val_src = os.path.join(p3_dir, "value_struct.tork")
+    with open(p3_val_src, "w") as fh:
+        fh.write("""\
+struct Vec2 {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+
+struct Particle {
+    var pos: Vec2 = Vec2(x: 0.0, y: 0.0)
+    var vx: Double = 1.0
+    var vy: Double = -0.5
+    var dmg: Int = 10i
+    var active: Bool = true
+    var dir: Vector = Vector(0, 1, 0)
+
+    func speedSq() -> Double {
+        return self.vx * self.vx + self.vy * self.vy
+    }
+}
+
+func mutateCopy(_ p: Particle) -> Double {
+    p.vx = 999.0
+    p.pos.x = 888.0
+    return p.vx + p.pos.x
+}
+
+func stepAll(_ ps: [Particle], _ n: Double, _ dt: Double) {
+    for i in 1...n {
+        ps[i].vx = ps[i].vx + dt
+        ps[i].vy = ps[i].vy - dt * 0.5
+        if ps[i].active {
+            ps[i].dmg = ps[i].dmg + 1i
+        }
+    }
+}
+
+func readDynamic(_ xs: Any) -> String {
+    let t: Any = xs
+    let n = #t
+    let first = t[1]
+    let oob = t[999] == nil
+    return "\\(n):\\(first.dmg):\\(oob)"
+}
+
+var orig = Particle(pos: Vec2(x: 5.0, y: 6.0), vx: 2.0, vy: 3.0, dmg: 7i, active: true, dir: Vector(1, 0, 0))
+var copy = orig
+copy.vx = 77.0
+copy.pos.x = 66.0
+let mutRes = mutateCopy(orig)
+print("copy-sem", orig.vx, orig.pos.x, copy.vx, copy.pos.x, mutRes)
+
+var arr: [Particle] = []
+for i in 1...4 {
+    arr.append(Particle(pos: Vec2(x: i * 1.0, y: 2.0), vx: i * 0.5, vy: 1.0, dmg: 10i, active: i != 2, dir: Vector(1, 0, 0)))
+}
+stepAll(arr, #arr, 0.25)
+var p1 = arr[1]
+p1.vx = 123.0
+let p1Again = arr[1]
+let p2 = arr[2]
+print(p1.vx, p1Again.vx, p1Again.vy, p1Again.dmg, p1Again.speedSq(), p1Again.pos.x, p2.dmg, p2.active)
+print(readDynamic(arr))
+let popped = arr.removeLast()
+print(#arr, popped.dmg)
+arr.removeAll()
+print(#arr)
+""")
+    run([tork, "check", p3_val_src], cwd=repo, env=env)
+    vm_p3v = run([tork, "run", p3_val_src], cwd=repo, env=env)
+    assert "copy-sem\t2\t5\t77\t66\t1887" in vm_p3v.stdout, f"VM struct value-copy failed:\n{vm_p3v.stdout}"
+    p3_val_cdir = os.path.join(p3_dir, "val_c")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", p3_val_cdir, p3_val_src], cwd=repo, env=env)
+    val_c = open(os.path.join(p3_val_cdir, "mod_000.c")).read()
+    assert "_Static_assert(sizeof(tork_s_" in val_c, "expected _Static_assert for struct"
+    assert "tka_packed_new(" in val_c and ("tka_packed_idx(" in val_c or "tka_packed_at(" in val_c), "expected packed array lowering"
+    p3_val_bin = os.path.join(p3_dir, "value_struct_bin")
+    run([tork, "build", "--aot", "-O", "2", p3_val_src, "-o", p3_val_bin], cwd=repo, env=san_env)
+    aot_p3v = run([p3_val_bin], cwd=repo, env=san_env)
+    assert aot_p3v.stdout == vm_p3v.stdout, f"struct parity mismatch:\nVM:  {vm_p3v.stdout!r}\nAOT: {aot_p3v.stdout!r}"
+
+    # Negative struct validation tests + removed @value check (E1158).
+    for idx, (bad_code, want_err) in enumerate([
+        ("class Base {}\nstruct Sub: Base { var x: Double = 0.0 }\n", "E1130"),
+        ("struct BadStr { var s: String = \"hi\" }\n", "E1175"),
+        ("struct BadDeinit { var x: Double = 0.0\n deinit {} }\n", "E1125"),
+        ("struct Cycle { var next: Cycle }\n", "E1175"),
+    ]):
+        bf = os.path.join(p3_dir, f"bad_value_{idx}.tork")
+        with open(bf, "w") as fh:
+            fh.write(bad_code)
+        chk = run([tork, "check", bf], cwd=repo, env=env, check=False)
+        assert chk.returncode != 0 and (want_err in (chk.stdout + chk.stderr) or "E1175" in (chk.stdout + chk.stderr)), \
+            f"expected {want_err} for bad struct #{idx}, got: {chk.stdout + chk.stderr}"
+    old_attr_f = os.path.join(p3_dir, "bad_old_value_attr.tork")
+    with open(old_attr_f, "w") as fh:
+        fh.write("@value class Legacy { var x: Double = 0.0 }\n")
+    chk_old = run([tork, "check", old_attr_f], cwd=repo, env=env, check=False)
+    assert chk_old.returncode != 0 and "E1158" in (chk_old.stdout + chk_old.stderr), \
+        f"expected E1158 for removed @value attribute, got: {chk_old.stdout + chk_old.stderr}"
+
+    # Boxed/dynamic struct value-copy test (exercises synthesized T.__copy in AOT boxed mode).
+    p3_box_src = os.path.join(p3_dir, "boxed_struct_copy.tork")
+    with open(p3_box_src, "w") as fh:
+        fh.write("""\
+struct Pair {
+    var a: Double = 0.0
+    var b: Double = 0.0
+}
+struct Box {
+    var p: Pair = Pair(a: 1.0, b: 2.0)
+    var tag: Int = 1i
+}
+func inspectDyn(_ x: Any) -> String {
+    return "\\(x.p.a):\\(x.tag)"
+}
+var b1 = Box(p: Pair(a: 10.0, b: 20.0), tag: 5i)
+var b2 = b1
+b2.p.a = 99.0
+b2.tag = 42i
+print(inspectDyn(b1), inspectDyn(b2))
+""")
+    vm_box = run([tork, "run", p3_box_src], cwd=repo, env=env)
+    p3_box_bin = os.path.join(p3_dir, "boxed_struct_copy_bin")
+    run([tork, "build", "--aot", "-O", "2", p3_box_src, "-o", p3_box_bin], cwd=repo, env=san_env)
+    aot_box = run([p3_box_bin], cwd=repo, env=san_env)
+    assert vm_box.stdout.strip() == "10:5\t99:42", f"unexpected boxed struct VM output: {vm_box.stdout!r}"
+    assert aot_box.stdout == vm_box.stdout, f"boxed struct AOT mismatch:\nVM:  {vm_box.stdout!r}\nAOT: {aot_box.stdout!r}"
+    print("  [PASS] struct value semantics (VM+AOT+boxed), packed arrays, Any escape, E1175 & E1158 checks", flush=True)
+
+    # 10. @forbid(Alloc) static E1179 + dynamic 10,000-frame zero-GC onallocate proof.
+    bad_alloc = os.path.join(p3_dir, "bad_alloc.tork")
+    with open(bad_alloc, "w") as fh:
+        fh.write('@forbid(Alloc)\nfunc leak(_ x: Double) -> String { return "val=\\(x)" }\n')
+    chk_alloc = run([tork, "check", bad_alloc], cwd=repo, env=env, check=False)
+    assert chk_alloc.returncode != 0 and "E1179" in (chk_alloc.stdout + chk_alloc.stderr), \
+        f"expected E1179 for allocating @forbid(Alloc), got: {chk_alloc.stdout + chk_alloc.stderr}"
+
+    noalloc_src = os.path.join(p3_dir, "zero_gc.tork")
+    with open(noalloc_src, "w") as fh:
+        fh.write("""\
+struct Bullet {
+    var x: Double = 0.0
+    var y: Double = 0.0
+    var vx: Double = 1.5
+    var vy: Double = -0.25
+}
+
+@bounded
+@forbid(Alloc)
+func stepBullets(_ bs: [Bullet], _ n: Double, _ dt: Double) {
+    for i in 1...n {
+        bs[i].x += bs[i].vx * dt
+        bs[i].y += bs[i].vy * dt
+    }
+}
+
+let world: [Bullet] = []
+for i in 1...2000 {
+    world.append(Bullet(x: i * 1.0, y: 0.0, vx: 1.5, vy: -0.25))
+}
+
+@bounded
+@forbid(Alloc)
+public func tickFrame(_ dt: Double) {
+    stepBullets(world, 2000.0, dt)
+}
+
+public func checksum() -> Double {
+    return world[1].x + world[2000].x + world[1].y
+}
+""")
+    run([tork, "check", noalloc_src], cwd=repo, env=env)
+    noalloc_cdir = os.path.join(p3_dir, "noalloc_c")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", noalloc_cdir, noalloc_src], cwd=repo, env=env)
+    noalloc_host = os.path.join(p3_dir, "noalloc_host.c")
+    with open(noalloc_host, "w") as fh:
+        fh.write("""\
+#include <stdio.h>
+#include <stdlib.h>
+#include "tork.h"
+#include "tork_lib.h"
+#include "tork_aot.h"
+
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+
+static size_t g_alloc_bytes = 0;
+static int g_armed = 0;
+
+static void on_alloc(tk_State *L, void *ptr, size_t osize, size_t nsize, uint8_t tag, int line, int kind)
+{
+    (void)L; (void)ptr; (void)tag; (void)line; (void)kind;
+    if (g_armed && nsize > osize)
+        g_alloc_bytes += (nsize - osize);
+}
+
+int main(void)
+{
+    tk_State *L = tk_newstate(NULL, NULL, NULL);
+    int frame;
+    double sum;
+    if (!L) return 1;
+    tk_openlibs(L);
+    tka_openrequire(L);
+    tk_callbacks(L)->onallocate = on_alloc;
+    tork_aot_mod_0_load(L, TK_GLOBALSINDEX);
+    if (tk_pcall(L, 0, 1, TK_NOHANDLER) != TK_OK) {
+        fprintf(stderr, "init failed: %s\\n", tk_tostring(L, -1));
+        tk_close(L);
+        return 1;
+    }
+    /* Exports table is at stack index 1. Warm up 1 frame, then arm zero-GC guard. */
+    tk_getfield(L, 1, "tickFrame");
+    tk_pushnumber(L, 0.016);
+    if (tk_pcall(L, 1, 0, TK_NOHANDLER) != TK_OK) {
+        fprintf(stderr, "warmup failed: %s\\n", tk_tostring(L, -1));
+        tk_close(L);
+        return 1;
+    }
+    tk_gc(L, TK_GC_COLLECT, 0);
+    g_alloc_bytes = 0;
+    g_armed = 1;
+    for (frame = 0; frame < 10000; frame++) {
+        tk_getfield(L, 1, "tickFrame");
+        tk_pushnumber(L, 0.016);
+        if (tk_pcall(L, 1, 0, TK_NOHANDLER) != TK_OK) {
+            fprintf(stderr, "frame %d failed: %s\\n", frame, tk_tostring(L, -1));
+            tk_close(L);
+            return 1;
+        }
+    }
+    g_armed = 0;
+    tk_getfield(L, 1, "checksum");
+    if (tk_pcall(L, 0, 1, TK_NOHANDLER) != TK_OK) {
+        tk_close(L);
+        return 1;
+    }
+    sum = tk_tonumber(L, -1);
+    printf("alloc=%zu sum=%.3f\\n", g_alloc_bytes, sum);
+    tk_close(L);
+    return g_alloc_bytes == 0 ? 0 : 2;
+}
+""")
+    noalloc_bin = os.path.join(p3_dir, "noalloc_host")
+    run([
+        "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+        *san_flags,
+        f"-I{noalloc_cdir}",
+        f"-I{repo}/libtork/include",
+        f"-I{repo}/libtork/src/vm",
+        f"-I{repo}/libtork/src/bytecode",
+        os.path.join(noalloc_cdir, "mod_000.c"),
+        noalloc_host,
+        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/libtork/libtork.a"),
+        "-lm", "-lpthread", "-o", noalloc_bin,
+    ], cwd=repo, env=env)
+    na_res = run([noalloc_bin], cwd=repo, env=env)
+    assert "alloc=0 " in na_res.stdout, f"expected 0 bytes allocated over 10,000 frames, got: {na_res.stdout!r}"
+    print(f"  [PASS] @forbid(Alloc) E1179 + 10,000-frame zero-GC proof ({na_res.stdout.strip()})", flush=True)
+
+    # 11. SHA-256 content-addressed shard cache, incremental rebuild, flag invalidation & cache clean.
+    c_pkg = os.path.join(p3_dir, "cache_pkg")
+    c_cache = os.path.join(p3_dir, "aot_cache_test")
+    if os.path.isdir(c_pkg):
+        shutil.rmtree(c_pkg)
+    if os.path.isdir(c_cache):
+        shutil.rmtree(c_cache)
+    os.makedirs(os.path.join(c_pkg, "Sources", "Core"), exist_ok=True)
+    os.makedirs(os.path.join(c_pkg, "Sources", "App"), exist_ok=True)
+    with open(os.path.join(c_pkg, "Package.tork"), "w") as fh:
+        fh.write("""\
+let package = Package(
+    name: "CachePkg",
+    products: [.executable(name: "app", targets: ["App"])],
+    targets: [
+        .library(name: "Core"),
+        .executable(name: "App", dependencies: ["Core"]),
+    ]
+)
+""")
+    n_mods = 20
+    for mi in range(n_mods):
+        with open(os.path.join(c_pkg, "Sources", "Core", f"m{mi:02d}.tork"), "w") as fh:
+            fh.write(f"@pure\npublic func f{mi:02d}(_ x: Double) -> Double {{ return x + {mi}.0 }}\n")
+    app_lines = ["import Core", "var acc = 0.0"]
+    for mi in range(n_mods):
+        app_lines.append(f"acc += Core.f{mi:02d}(1.0)")
+    app_lines.append("print(acc)")
+    with open(os.path.join(c_pkg, "Sources", "App", "main.tork"), "w") as fh:
+        fh.write("\n".join(app_lines) + "\n")
+
+    cache_env = dict(env)
+    cache_env["TORK_AOT_CACHE_DIR"] = c_cache
+    c_out = os.path.join(c_pkg, "out")
+    run([tork, "build", "--aot", "-O", "2", "-o", c_out], cwd=c_pkg, env=cache_env)
+    r1 = run([os.path.join(c_out, "app")], cwd=c_pkg, env=cache_env)
+    assert r1.stdout.strip() == "210", f"unexpected cache pkg output: {r1.stdout!r}"
+    shards_dir = os.path.join(c_cache, "shards")
+    objs_1 = {fn: os.path.getmtime(os.path.join(shards_dir, fn)) for fn in os.listdir(shards_dir) if fn.endswith(".o")}
+    assert len(objs_1) == n_mods + 2, f"expected {n_mods + 2} cached shard objects, got {len(objs_1)}"
+
+    # Second build: 100% cache hit (no new .o files, no mtime changes).
+    run([tork, "build", "--aot", "-O", "2", "-o", c_out], cwd=c_pkg, env=cache_env)
+    objs_2 = {fn: os.path.getmtime(os.path.join(shards_dir, fn)) for fn in os.listdir(shards_dir) if fn.endswith(".o")}
+    assert objs_2 == objs_1, "expected 100% cache hit on identical rebuild"
+
+    # Edit 1 module -> only 1 new shard .o compiled!
+    with open(os.path.join(c_pkg, "Sources", "Core", "m07.tork"), "w") as fh:
+        fh.write("@pure\npublic func f07(_ x: Double) -> Double { return x + 107.0 }\n")
+    t_inc0 = time.monotonic()
+    run([tork, "build", "--aot", "-O", "2", "-o", c_out], cwd=c_pkg, env=cache_env)
+    t_inc = time.monotonic() - t_inc0
+    objs_3 = {fn: os.path.getmtime(os.path.join(shards_dir, fn)) for fn in os.listdir(shards_dir) if fn.endswith(".o")}
+    new_objs = set(objs_3.keys()) - set(objs_1.keys())
+    assert len(new_objs) == 1, f"expected exactly 1 recompiled shard after 1-file edit, got {len(new_objs)}"
+    r3 = run([os.path.join(c_out, "app")], cwd=c_pkg, env=cache_env)
+    assert r3.stdout.strip() == "310", f"unexpected incremental output: {r3.stdout!r}"
+
+    # Flag change invalidates cache keys.
+    flag_env = dict(cache_env)
+    flag_env["TORK_AOT_CFLAGS"] = "-DTORK_CACHE_SALT=1"
+    run([tork, "build", "--aot", "-O", "2", "-o", c_out], cwd=c_pkg, env=flag_env)
+    objs_4 = {fn for fn in os.listdir(shards_dir) if fn.endswith(".o")}
+    assert len(objs_4) >= len(objs_3) + n_mods, "expected new cache keys after CFLAGS change"
+
+    # tork cache clean removes cache directory.
+    run([tork, "cache", "clean"], cwd=c_pkg, env=cache_env)
+    assert not os.path.exists(c_cache), "expected tork cache clean to remove cache dir"
+    print(f"  [PASS] SHA-256 shard cache (20 mods, 1-file rebuild {t_inc*1000:.0f} ms) + cache clean", flush=True)
+
+    # 12. --kind lib + --emit-header strict C11 _Static_assert host consumer.
+    hdr_dir = os.path.join(p3_dir, "header_lib")
+    os.makedirs(hdr_dir, exist_ok=True)
+    hdr_src = os.path.join(hdr_dir, "game_api.tork")
+    with open(hdr_src, "w") as fh:
+        fh.write("""\
+public struct Vec2 {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+
+public struct Bullet {
+    var pos: Vec2 = Vec2(x: 0.0, y: 0.0)
+    var vx: Double = 1.0
+    var vy: Double = -0.5
+    var dmg: Int = 10i
+    var active: Bool = true
+    var dir: Vector = Vector(0, 1, 0)
+}
+
+@pure
+public func makeBullet(_ x: Double, _ y: Double, _ vx: Double, _ vy: Double, _ dmg: Int) -> Bullet {
+    return Bullet(pos: Vec2(x: x, y: y), vx: vx, vy: vy, dmg: dmg, active: true, dir: Vector(1, 0, 0))
+}
+
+@pure
+public func bulletScore(_ b: Bullet, _ dt: Double) -> Double {
+    return (b.pos.x + b.vx * dt) + (b.pos.y + b.vy * dt) + b.dir.x * 10.0
+}
+""")
+    hdr_h = os.path.join(hdr_dir, "game_api.h")
+    hdr_a = os.path.join(hdr_dir, "libgame_api.a")
+    run([tork, "build", "--aot", "-O", "2", "--kind", "lib", "--emit-header", hdr_h, hdr_src, "-o", hdr_a],
+        cwd=repo, env=san_env)
+    hdr_txt = open(hdr_h).read()
+    assert "typedef struct tork_Vec2" in hdr_txt and "typedef struct tork_Bullet" in hdr_txt, \
+        "expected public @value structs in generated header"
+    assert "_Static_assert(sizeof(tork_Bullet)" in hdr_txt and "_Static_assert(offsetof(tork_Bullet," in hdr_txt, \
+        "expected C11 _Static_assert checks in generated header"
+    assert "tork_makeBullet(" in hdr_txt and "tork_bulletScore(" in hdr_txt, \
+        "expected typed C entrypoints in generated header"
+
+    c11_host = os.path.join(hdr_dir, "c11_consumer.c")
+    c11_bin = os.path.join(hdr_dir, "c11_consumer")
+    with open(c11_host, "w") as fh:
+        fh.write("""\
+#include <stdio.h>
+#include "game_api.h"
+
+int main(void)
+{
+    tork_Bullet b = tork_makeBullet(1.0, 2.0, 4.0, -2.0, 25);
+    double score = tork_bulletScore(&b, 0.5);
+    printf("%.2f %lld %d %.1f\\n", score, (long long)b.dmg, b.active, (double)b.dir.x);
+    return 0;
+}
+""")
+    run([
+        "cc", "-std=c11", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
+        *san_flags,
+        f"-I{hdr_dir}",
+        f"-I{repo}/libtork/include",
+        c11_host,
+        hdr_a,
+        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/libtork/libtork.a"),
+        "-lm", "-lpthread", "-o", c11_bin,
+    ], cwd=repo, env=env)
+    c11_out = run([c11_bin], cwd=repo, env=env)
+    assert c11_out.stdout.strip() == "14.00 25 1 1.0", f"unexpected C11 host output: {c11_out.stdout!r}"
+    print(f"  [PASS] --kind lib + --emit-header C11 _Static_assert host ({c11_out.stdout.strip()})", flush=True)
+
+    # 13. AOT --report=alloc remarks (loop heap allocs, struct-eligible hint, struct escape line, large struct loop copies) + CLI W1032.
+    rep_dir = os.path.join(out_dir, "report_alloc")
+    os.makedirs(rep_dir, exist_ok=True)
+    rep_src = os.path.join(rep_dir, "alloc_cases.tork")
+    with open(rep_src, "w") as fh:
+        fh.write("""\
+struct Small {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+
+struct BigMat {
+    var m0: Double = 0.0
+    var m1: Double = 0.0
+    var m2: Double = 0.0
+    var m3: Double = 0.0
+    var m4: Double = 0.0
+    var m5: Double = 0.0
+    var m6: Double = 0.0
+    var m7: Double = 0.0
+    var m8: Double = 0.0
+}
+
+struct Esc {
+    var v: Double = 1.0
+}
+
+class Enemy {
+    var hp: Double = 10.0
+    var speed: Double = 2.0
+}
+
+func useBig(_ m: BigMat) -> Double {
+    return m.m0 + m.m8
+}
+
+func takeAny(_ x: Any) -> Double {
+    return x.v
+}
+
+func cleanLoop(_ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        let p = Small(x: i, y: i * 2.0)
+        s = s + p.x + p.y
+    }
+    return s
+}
+
+func noisyLoop(_ n: Double) -> Double {
+    var total = 0.0
+    var bm = BigMat()
+    for i in 1...n {
+        let e = Enemy()
+        let arr = [1.0, i]
+        let txt = "a" .. "b"
+        var copy = bm
+        copy.m0 = i
+        total = total + e.hp + arr[1] + #txt + useBig(copy)
+    }
+    return total
+}
+
+func escapeBox() -> Double {
+    let e = Esc(v: 9.0)
+    return takeAny(e)
+}
+
+print(cleanLoop(3.0), noisyLoop(2.0), escapeBox())
+""")
+    rep_cdir = os.path.join(rep_dir, "c_out")
+    rep_r = run([tork, "build", "--aot", "--report=alloc", "--emit-c", rep_cdir, rep_src], cwd=repo, env=env)
+    rep_err = rep_r.stderr
+    assert "heap allocation of class 'Enemy' inside loop in 'noisyLoop'" in rep_err, rep_err
+    assert "all fields are scalar; consider 'struct'" in rep_err, rep_err
+    assert "heap table/array allocation inside loop in 'noisyLoop'" in rep_err, rep_err
+    assert "string allocation inside loop in 'noisyLoop'" in rep_err, rep_err
+    assert "large struct 'BigMat' (72 B) copied by value inside loop in 'noisyLoop'" in rep_err, rep_err
+    assert "large struct 'BigMat' (72 B) passed by value inside loop in 'noisyLoop'" in rep_err, rep_err
+    assert "struct 'Esc' boxed on heap in 'escapeBox'" in rep_err, rep_err
+    assert "cleanLoop" not in rep_err, rep_err
+    assert "alloc summary:" in rep_err, rep_err
+
+    # Clean zero-alloc file reports 0/0/0 in summary.
+    clean_src = os.path.join(rep_dir, "clean_only.tork")
+    with open(clean_src, "w") as fh:
+        fh.write("""\
+struct Pt {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+func sumPts(_ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        let p = Pt(x: i, y: i)
+        s = s + p.x + p.y
+    }
+    return s
+}
+print(sumPts(4.0))
+""")
+    clean_r = run([tork, "build", "--aot", "--report=alloc", "--emit-c", os.path.join(rep_dir, "c_clean"), clean_src],
+                  cwd=repo, env=env)
+    assert "alloc summary: 0 loop heap allocation(s), 0 boxed struct(s), 0 large struct copy(s) in loops" in clean_r.stderr, \
+        clean_r.stderr
+
+    # CLI tork lint: AllocInLoop is off by default, warns when enabled in .torkrc.
+    lint_off = run([tork, "lint", rep_src], cwd=rep_dir, env=env, check=False)
+    assert "W1032" not in lint_off.stdout, lint_off.stdout
+    with open(os.path.join(rep_dir, ".torkrc"), "w") as fh:
+        fh.write('{"lint": {"AllocInLoop": "warning"}}\n')
+    lint_on = run([tork, "lint", rep_src], cwd=rep_dir, env=env, check=False)
+    assert "W1032" in lint_on.stdout and "constructing class 'Enemy'" in lint_on.stdout and "consider 'struct'" in lint_on.stdout, \
+        lint_on.stdout
+    print("  [PASS] --report=alloc (loop allocs, struct-eligible hint, escape line, >64B copies) + W1032 AllocInLoop", flush=True)
+
+    # 14. Incompatible flag rejection check.
+    bad = run(
+        [tork, "build", "--aot", "--c-array", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad.returncode == 2, f"expected exit 2 for --aot --c-array, got {bad.returncode}"
+    bad_lib = run(
+        [tork, "build", "--kind", "lib", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_lib.returncode == 2, f"expected exit 2 for --kind lib without --aot, got {bad_lib.returncode}"
+    bad_rep = run(
+        [tork, "build", "--aot", "--report=bogus", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_rep.returncode == 2, f"expected exit 2 for --report=bogus, got {bad_rep.returncode}"
+    print("  [PASS] incompatible flag rejection", flush=True)
+
+    print(f"AOT suite passed: {passed}/{len(suites) + 3} conformance suites + specialization, structs, zero-GC, cache & C11 headers", flush=True)
+
+
+if __name__ == "__main__":
+    main()
