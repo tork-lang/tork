@@ -21,6 +21,10 @@
 #include "tork_lib.h"
 #include "tork_math.h"
 
+#ifdef TORK_AOT_OBBY
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+#endif
+
 #define REG_WORLD  "embed.obby.world"
 #define REG_MODULE "embed.obby.module"
 #define TAG_PART   1
@@ -707,7 +711,13 @@ EMSCRIPTEN_KEEPALIVE int obby_reload(const char *src)
         return 0;
     }
 
+#ifdef TORK_AOT_OBBY
+    (void)src;
+    tork_aot_mod_0_load(nL, TK_GLOBALSINDEX);
+    status = TK_OK;
+#else
     status = tk_loadstring(nL, "=obby.tork", src, strlen(src), TK_GLOBALSINDEX);
+#endif
     if (status == TK_OK)
         status = tk_pcall(nL, 0, 1, TK_NOHANDLER);
     if (status != TK_OK) {
