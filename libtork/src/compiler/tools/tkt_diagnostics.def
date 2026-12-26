@@ -213,3 +213,4 @@ TKT_DIAG(W1028, 33796, "RedundantConversion", TKT_WARNING, TKT_ACTIVE, 27, "Redu
 TKT_DIAG(W1029, 33797, "EmptyCatch", TKT_WARNING, TKT_ACTIVE, 28, "EmptyCatch", "Review the use or configure this lint rule.")
 TKT_DIAG(W1030, 33798, "UnusedParameter", TKT_OFF, TKT_ACTIVE, 29, "UnusedParameter", "Review the use or configure this lint rule.")
 TKT_DIAG(W1031, 33799, "PreferForIn", TKT_WARNING, TKT_ACTIVE, 30, "PreferForIn", "Review the use or configure this lint rule.")
+TKT_DIAG(W1032, 33800, "AllocInLoop", TKT_OFF, TKT_ACTIVE, 31, "AllocInLoop", "Review the use or configure this lint rule.")

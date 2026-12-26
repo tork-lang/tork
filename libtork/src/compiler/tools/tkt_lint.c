@@ -118,6 +118,7 @@ typedef struct Lint {
     const tkc_Node *skipobj, *skipkey; /* an xs[i] read being walked */
     int argclosure;             /* the next function is a closure written as a call argument */
     int keepparams;             /* the next function's parameters are fixed by a protocol or override */
+    int loopdepth;              /* enclosing loop depth inside current function (AllocInLoop) */
     int defs;                   /* a definition file */
     int oom;
 } Lint;
@@ -615,6 +616,8 @@ static const char *const opspell[] = {
 static void binary(Lint *L, const tkc_EBinary *b)
 {
     int op = b->h.op;
+    if (L->loopdepth > 0 && op == TKC_BCONCAT)
+        warn(L, TKT_ALLOCINLOOP, b->h.pos, "string concatenation allocates inside a loop");
     if ((op == TKC_BAND || op == TKC_BOR) && same(b->l, b->r)) {
         unsigned line, col;
         tkt_where(L->S, b->l->pos, &line, &col);
@@ -917,9 +920,81 @@ static void tableops(Lint *L, const tkc_ECall *c)
     }
 }
 
+static int is_scalar_tname(const tkc_Name *n)
+{
+    if (!n)
+        return 0;
+    return strcmp(n->data, "Double") == 0 || strcmp(n->data, "Int") == 0 ||
+           strcmp(n->data, "Number") == 0 || strcmp(n->data, "Bool") == 0 ||
+           strcmp(n->data, "Vector") == 0;
+}
+
+static int member_is_scalar(const tkc_Member *m)
+{
+    if (m->vtype != NULL && m->vtype->is_value)
+        return 1;
+    if (m->tname != NULL)
+        return is_scalar_tname(m->tname);
+    if (m->value != NULL) {
+        switch (m->value->kind) {
+        case TKC_ENUMBER:
+        case TKC_EINTEGER:
+        case TKC_ETRUE:
+        case TKC_EFALSE:
+            return 1;
+        default:
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int has_subclass_in(const tkc_Node *n, const tkc_TypeInfo *ti)
+{
+    uint32_t i;
+    if (!n)
+        return 0;
+    if (n->kind == TKC_SBLOCK) {
+        const tkc_EList *b = AS(tkc_EList, n);
+        for (i = 0; i < b->n; i++)
+            if (has_subclass_in(b->items[i], ti))
+                return 1;
+    } else if (n->kind == TKC_STYPE) {
+        const tkc_SType *st = AS(tkc_SType, n);
+        if (st->info && st->info->parent == ti)
+            return 1;
+    }
+    return 0;
+}
+
+static int class_struct_eligible(Lint *L, const tkc_TypeInfo *ti)
+{
+    uint32_t i;
+    if (!ti || ti->kind != TKC_TCLASS || ti->is_value || ti->parent || ti->parentexpr ||
+        ti->hasdeinit || ti->hassub || ti->nfields == 0)
+        return 0;
+    for (i = 0; i < ti->nfields; i++)
+        if (!member_is_scalar(ti->fields[i]))
+            return 0;
+    if (L->S->main && has_subclass_in(L->S->main->body, ti))
+        return 0;
+    return 1;
+}
+
 static void call(Lint *L, const tkc_ECall *c)
 {
     uint32_t i;
+    if (L->loopdepth > 0 && c->h.res == TKC_CCTOR && c->type &&
+        c->type->kind == TKC_TCLASS && !c->type->is_value) {
+        if (class_struct_eligible(L, c->type))
+            warn(L, TKT_ALLOCINLOOP, c->h.pos,
+                 "constructing class '%s' allocates on the heap inside a loop (all fields are scalar; consider 'struct')",
+                 c->type->name->data);
+        else
+            warn(L, TKT_ALLOCINLOOP, c->h.pos,
+                 "constructing class '%s' allocates on the heap inside a loop",
+                 c->type->name->data);
+    }
     formatcheck(L, c);
     tableops(L, c);
     expr(L, c->fn);
@@ -1064,15 +1139,29 @@ static void expr(Lint *L, const tkc_Node *e)
         expr(L, AS(tkc_ETernary, e)->b);
         break;
     case TKC_EINTERP:
+        if (L->loopdepth > 0)
+            warn(L, TKT_ALLOCINLOOP, e->pos, "string interpolation allocates inside a loop");
+        for (i = 0; i < AS(tkc_EList, e)->n; i++)
+            expr(L, AS(tkc_EList, e)->items[i]);
+        break;
     case TKC_ETUPLE:
+        for (i = 0; i < AS(tkc_EList, e)->n; i++)
+            expr(L, AS(tkc_EList, e)->items[i]);
+        break;
     case TKC_EARRAY:
+        if (L->loopdepth > 0)
+            warn(L, TKT_ALLOCINLOOP, e->pos, "array literal allocates on the heap inside a loop");
         for (i = 0; i < AS(tkc_EList, e)->n; i++)
             expr(L, AS(tkc_EList, e)->items[i]);
         break;
     case TKC_ETABLE:
+        if (L->loopdepth > 0)
+            warn(L, TKT_ALLOCINLOOP, e->pos, "table literal allocates on the heap inside a loop");
         table(L, AS(tkc_ETable, e));
         break;
     case TKC_EFUNC:
+        if (L->loopdepth > 0)
+            warn(L, TKT_ALLOCINLOOP, e->pos, "closure literal allocates inside a loop");
         function(L, AS(tkc_EFunc, e)->f);
         break;
     default:
@@ -1484,6 +1573,8 @@ static int stmt(Lint *L, const tkc_Node *s, const tkc_Node *blk)
             expr(L, x->vals[i]);
         for (i = 0; i < x->nt; i++)
             target(L, x->targets[i]);
+        if (L->loopdepth > 0 && x->h.op == TKC_BCONCAT)
+            warn(L, TKT_ALLOCINLOOP, s->pos, "string concatenation allocates inside a loop");
         if (x->nv > 0 && x->nt != x->nv && x->h.op == TKC_BNONE) {
             const tkc_Node *last = x->vals[x->nv - 1];
             if (x->nv > x->nt)
@@ -1531,14 +1622,19 @@ static int stmt(Lint *L, const tkc_Node *s, const tkc_Node *blk)
     }
     case TKC_SWHILE: {
         const tkc_SIf *x = AS(tkc_SIf, s);
+        L->loopdepth++;
         conds(L, x->conds, x->n);
         block(L, x->body);
+        L->loopdepth--;
         return x->n == 1 && !x->conds[0].bind && x->conds[0].e->kind == TKC_ETRUE && !tkt_breaks(x->body) ? T_LOOP : 0;
     }
     case TKC_SREPEAT: {
         const tkc_SRepeat *x = AS(tkc_SRepeat, s);
-        int t = block(L, x->body);
+        int t;
+        L->loopdepth++;
+        t = block(L, x->body);
         expr(L, x->cond);
+        L->loopdepth--;
         if (x->cond->kind == TKC_ETRUE && !tkt_breaks(x->body))
             return T_LOOP;
         return t & (T_RETURN | T_THROW) && !(t & (T_BREAK | T_CONTINUE)) ? t : 0;
@@ -1553,7 +1649,9 @@ static int stmt(Lint *L, const tkc_Node *s, const tkc_Node *blk)
         for (i = 0; i < x->nvars; i++)
             declare(L, &x->vars[i], V_LOOP, 0, NULL);
         k = forinstart(L, x);
+        L->loopdepth++;
         block(L, x->body);
+        L->loopdepth--;
         if (k >= 0)
             forinend(L, k);
         return 0;
@@ -1578,6 +1676,8 @@ static int stmt(Lint *L, const tkc_Node *s, const tkc_Node *blk)
         return block(L, s);
     case TKC_SFUNC: {
         const tkc_SFunc *x = AS(tkc_SFunc, s);
+        if (L->loopdepth > 0)
+            warn(L, TKT_ALLOCINLOOP, s->pos, "nested function declaration allocates a closure inside a loop");
         if (x->npath == 1)
             declare(L, &x->b, V_FUNC, pub, NULL);
         else
@@ -1612,10 +1712,12 @@ static int stmt(Lint *L, const tkc_Node *s, const tkc_Node *blk)
 static void function(Lint *L, const tkc_Func *f)
 {
     Fn saved = L->fn;
+    int saved_loop = L->loopdepth;
     uint32_t i;
     int t;
     int keep = L->keepparams || L->argclosure || !f->body || (f->flags & TKC_FF_DOLLAR);
     L->keepparams = L->argclosure = 0;
+    L->loopdepth = 0;
     L->fn.f = f;
     L->fn.retpos = 0;
     for (i = 0; i < f->nparams; i++) {
@@ -1639,6 +1741,7 @@ static void function(Lint *L, const tkc_Func *f)
              "this closure can reach its end and return no values, though it returns values at line %u; add a return at its end",
              lineof(L, L->fn.retpos - 1));
     L->fn = saved;
+    L->loopdepth = saved_loop;
 }
 
 /* ---- Tokens: MultilineStatement. ---- */

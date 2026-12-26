@@ -711,6 +711,11 @@ static void hover(const Json *msg, const Json *params)
     addz(&md, ": ");
     addz(&md, info.type ? info.type : "Any");
     addz(&md, "\n```");
+    if (info.detail) {
+        addz(&md, "\n\n*");
+        addz(&md, info.detail);
+        addz(&md, "*");
+    }
     if (info.doc) {
         addz(&md, "\n\n");
         tkt_docmarkup(info.doc, strlen(info.doc), collect, &md);
@@ -722,6 +727,7 @@ static void hover(const Json *msg, const Json *params)
     addz(&b, "}");
     buf_free(&md);
     free(info.type);
+    free(info.detail);
     free(info.doc);
     replybuf(msg, &b);
 }
@@ -748,6 +754,7 @@ static void definition(const Json *msg, const Json *params)
     free(chunk);
     if (info.defchunk == NULL || info.defchunk[0] != '@') {
         free(info.type);
+        free(info.detail);
         free(info.doc);
         reply(msg, NULL);
         return;
@@ -756,6 +763,7 @@ static void definition(const Json *msg, const Json *params)
     text = textof(path, &len, &owned);
     if (text == NULL) {
         free(info.type);
+        free(info.detail);
         free(info.doc);
         reply(msg, NULL);
         return;
@@ -767,6 +775,7 @@ static void definition(const Json *msg, const Json *params)
     addz(&b, "}");
     free(owned);
     free(info.type);
+    free(info.detail);
     free(info.doc);
     replybuf(msg, &b);
 }
@@ -966,6 +975,7 @@ static int declat(const Json *params, Doc *d, tkt_Info *info)
     free(chunk);
     if (ok && (info->defchunk == NULL || info->defchunk[0] != '@' || strstr(info->defchunk, "types.tork"))) {
         free(info->type);
+        free(info->detail);
         free(info->doc);
         ok = 0;
     }
@@ -1026,6 +1036,7 @@ static void rename_(const Json *msg, const Json *params)
     addz(&b, "}}");
     freerefs();
     free(info.type);
+    free(info.detail);
     free(info.doc);
     replybuf(msg, &b);
 }
@@ -1077,6 +1088,7 @@ static void references(const Json *msg, const Json *params)
     freerefs();
     free(defchunk);
     free(info.type);
+    free(info.detail);
     free(info.doc);
     replybuf(msg, &b);
 }
@@ -1110,6 +1122,7 @@ static void highlight(const Json *msg, const Json *params)
     free(chunk);
     freerefs();
     free(info.type);
+    free(info.detail);
     free(info.doc);
     replybuf(msg, &b);
 }
@@ -1165,7 +1178,8 @@ static const int symkinds[] = {
     13, /* var: Variable */
     26, /* typealias: TypeParameter */
     12, /* type func: Function */
-    2   /* import: Module */
+    2,  /* import: Module */
+    23  /* struct: Struct */
 };
 
 /* The text from a to z with each run of whitespace made one space. */
@@ -1552,7 +1566,7 @@ static void inlayhint(const Json *msg, const Json *params)
 
 /* The legend's order is TKT_TOK*'s. */
 #define TOKENLEGEND "{\"tokenTypes\":[\"namespace\",\"type\",\"class\",\"enum\",\"interface\",\"enumMember\"," \
-                    "\"function\",\"method\",\"property\",\"parameter\",\"variable\"]," \
+                    "\"function\",\"method\",\"property\",\"parameter\",\"variable\",\"struct\"]," \
                     "\"tokenModifiers\":[\"declaration\",\"readonly\",\"defaultLibrary\"]}"
 
 typedef struct Tokens {

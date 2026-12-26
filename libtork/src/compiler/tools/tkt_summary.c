@@ -212,6 +212,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     switch (node->kind) {
     case TKC_SBLOCK: case TKC_EINTERP: case TKC_ETUPLE: case TKC_EARRAY: {
         const tkc_EList *l = AS(tkc_EList, node);
+        if ((node->kind == TKC_EINTERP || node->kind == TKC_EARRAY) && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         for (i = 0; i < l->n; i++) {
             WALK(l->items[i]);
             if (node->kind == TKC_SBLOCK &&
@@ -233,6 +235,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     }
     case TKC_SASSIGN: {
         const tkc_SAssign *a = AS(tkc_SAssign, node);
+        if (a->h.op == TKC_BCONCAT && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         if (a->h.op != TKC_BNONE && a->nt == 1 && a->nv == 1) {
             const tkc_Node *target = unparen(k, a->targets[0]);
             unsigned assignmentcontext = context | EFFECT_COMPOUND;
@@ -273,6 +277,9 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     case TKC_ECALL: {
         const tkc_ECall *c = AS(tkc_ECall, node);
         WALK(c->fn);
+        if (c->h.res == TKC_CCTOR && k->a_alloc &&
+            (!c->type || !c->type->decl || !c->type->decl->is_value))
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         if (c->h.res == TKC_CCTOR && c->type && c->type->decl && c->type->decl->fill) {
             e = effect(k, s, EFFECT_DEFAULTS, node, NULL, NULL, context);
             e->callee = c->type->decl->fill;
@@ -310,6 +317,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         break;
     case TKC_EBINARY: {
         const tkc_EBinary *v = AS(tkc_EBinary, node);
+        if (node->op == TKC_BCONCAT && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         WALK(v->l);
         if (node->op == TKC_BAND || node->op == TKC_BOR || node->op == TKC_BCOALESCE) BRANCH(v->r);
         else {
@@ -331,6 +340,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         break;
     case TKC_ETABLE: {
         const tkc_ETable *t = AS(tkc_ETable, node);
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         for (i = 0; i < t->n; i++) { WALK(t->keys[i]); WALK(t->vals[i]); }
         break;
     }
@@ -416,8 +427,16 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         }
         break;
     }
-    case TKC_EOBJ: WALK(AS(tkc_EObj, node)->meta); break;
-    /* Closure creation, literals and declarations do not invoke user code. */
+    case TKC_EOBJ:
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
+        WALK(AS(tkc_EObj, node)->meta);
+        break;
+    case TKC_EFUNC:
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
+        break;
+    /* Other literals and declarations do not invoke user code. */
     default: break;
     }
 #undef WALK

@@ -45,7 +45,7 @@ static int modifier(int t)
 {
     switch (t) {
     case TKC_PUBLIC: case TKC_PRIVATE: case TKC_STATIC: case TKC_OVERRIDE: case TKC_PREFIX:
-    case TKC_ASYNC: case TKC_LET: case TKC_VAR: case TKC_FUNC: case TKC_CLASS:
+    case TKC_ASYNC: case TKC_LET: case TKC_VAR: case TKC_FUNC: case TKC_CLASS: case TKC_STRUCT:
     case TKC_ENUM: case TKC_PROTOCOL: case TKC_EXTENSION: case TKC_TYPEALIAS: case TKC_CASE:
     case TKC_INIT: case TKC_DEINIT: case TKC_SUBSCRIPT: case TKC_ATTR:
         return 1;

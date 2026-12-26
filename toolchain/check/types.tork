@@ -10,6 +10,7 @@ effect DynamicLoad
 effect Debug
 effect Task
 effect Coroutine
+effect Alloc
 
 protocol TaskHandle {
     /// Cancels the task, which ends at its next suspension point.
@@ -647,7 +648,7 @@ let Buffer: ((String) -> Buffer) & {
     /// - Throws: An error for a negative size.
     ///
     ///     print(Buffer(count: 4).readUInt32(at: 0))   // 0
-    @pure @bounded count: (Double) -> Buffer,
+    @pure @bounded @effect(Alloc) count: (Double) -> Buffer,
     /// Returns the size of a fixed-size packing format, written `Buffer.packedSize(format: f)`.
     ///
     /// - Parameter format: A packing format with no variable-length items.
@@ -668,7 +669,7 @@ let Buffer: ((String) -> Buffer) & {
     /// - Throws: An error for a bad format or a value that does not fit.
     ///
     ///     print(Buffer(packing: "<i2i2", 1, 2).count())   // 4
-    @pure @bounded packing: (String, Any...) -> Buffer,
+    @pure @bounded @effect(Alloc) packing: (String, Any...) -> Buffer,
 }
 
 let __stringmethods: {
@@ -906,7 +907,7 @@ let __tablemethods: {
     ///     let xs = [1, 2]
     ///     xs.append(3)
     ///     print(xs.joined(separator: ","))   // 1,2,3
-    @bounded append: <V>([V], V) -> (),
+    @bounded @effect(Alloc) append: <V>([V], V) -> (),
     /// Adds the elements of another array at the end, written `xs.appendContents(of: ys)`.
     ///
     /// - Parameter other: The array whose elements to add.
@@ -915,7 +916,7 @@ let __tablemethods: {
     ///     let xs = [1]
     ///     xs.appendContents(of: [2, 3])
     ///     print(xs.joined(separator: ","))   // 1,2,3
-    @bounded appendContents: <V>([V], of: [V]) -> (),
+    @bounded @effect(Alloc) appendContents: <V>([V], of: [V]) -> (),
     /// Returns whether an array has an element equal to a value.
     ///
     /// - Parameter value: The value to look for.
@@ -933,7 +934,7 @@ let __tablemethods: {
     ///     let b = a.copy()
     ///     b.append(3)
     ///     print(#a, #b)   // 2 3
-    @pure @bounded copy: <T>(T) -> T,
+    @pure @bounded @effect(Alloc) copy: <T>(T) -> T,
     /// Returns the number of entries of a table, array and dictionary parts.
     ///
     /// - Returns: The count.
@@ -947,14 +948,14 @@ let __tablemethods: {
     /// - Returns: A new array.
     ///
     ///     print([1, 2, 3].dropFirst().joined(separator: ","))   // 2,3
-    @pure @bounded dropFirst: <V>([V], Double?) -> [V],
+    @pure @bounded @effect(Alloc) dropFirst: <V>([V], Double?) -> [V],
     /// Returns an array without its last elements.
     ///
     /// - Parameter n: How many to drop; 1 when omitted.
     /// - Returns: A new array.
     ///
     ///     print([1, 2, 3].dropLast(2).joined(separator: ","))   // 1
-    @pure @bounded dropLast: <V>([V], Double?) -> [V],
+    @pure @bounded @effect(Alloc) dropLast: <V>([V], Double?) -> [V],
     /// Returns the position of the first element equal to a value, written `xs.firstIndex(of: v)`.
     ///
     /// - Parameter value: The value to look for.
@@ -974,7 +975,7 @@ let __tablemethods: {
     ///     let xs = [1, 3]
     ///     xs.insert(2, at: 2)
     ///     print(xs.joined(separator: ","))   // 1,2,3
-    @bounded insert: <V>([V], V, at: Double) -> (),
+    @bounded @effect(Alloc) insert: <V>([V], V, at: Double) -> (),
     /// Returns whether a table has no entries.
     ///
     /// - Returns: Whether it is empty.
@@ -988,7 +989,7 @@ let __tablemethods: {
     /// - Complexity: O(n) in the length of the result.
     ///
     ///     print([1, 2, 3].joined(separator: "-"))   // 1-2-3
-    @pure @bounded joined: ([Any], separator: String?) -> String,
+    @pure @bounded @effect(Alloc) joined: ([Any], separator: String?) -> String,
     /// Removes and returns the element at a position, written `xs.remove(at: i)`.
     ///
     /// - Parameter index: The position, from 1 through `#xs`.
