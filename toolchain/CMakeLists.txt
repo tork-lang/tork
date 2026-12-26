@@ -7,9 +7,8 @@ if(NOT TARGET tork_public)
     ${CMAKE_CURRENT_BINARY_DIR}/batteries)
 endif()
 
-# One executable from every tool folder (docs/toolchain/README.md). native/,
-# for `tork build --exe`, is not built yet.
-set(TORK_TOOLS cli repl build check fmt lint doc debug lsp package)
+# One executable from every tool folder (docs/toolchain/README.md).
+set(TORK_TOOLS cli repl build check fmt lint doc debug lsp package native target)
 set(sources)
 foreach(tool ${TORK_TOOLS})
   file(GLOB tool_sources CONFIGURE_DEPENDS ${tool}/*.c)
@@ -85,3 +84,18 @@ if(sources)
     target_link_libraries(tork_cli PRIVATE tork)
   endif()
 endif()
+
+add_library(tork_aot STATIC native/runtime/tork_aot_rt.c)
+target_include_directories(tork_aot
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/native/runtime
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/src/vm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/src/bytecode)
+tork_set_flags(tork_aot)
+
+add_library(torkhost STATIC ${CMAKE_CURRENT_SOURCE_DIR}/../hosts/torkhost/src/tork_host.c)
+target_include_directories(torkhost
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../hosts/torkhost/include
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/include)
+tork_set_flags(torkhost)

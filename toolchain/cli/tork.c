@@ -24,6 +24,8 @@
 #include "tork_system.h"
 #include "tork_testing.h"
 #include "cli.h"
+#include "../native/aot.h"
+#include "../target/target.h"
 
 /* ---- Buffers. ---- */
 
@@ -470,12 +472,19 @@ static int disasmfile(const char *file, int level)
 static int cmd_disasm(int argc, char **argv)
 {
     char **files = (char **)malloc((size_t)(argc + 1) * sizeof *files);
-    int i, nfiles = 0, level = 1, status = 0;
+    const char *extern_hdr = NULL;
+    int i, nfiles = 0, level = 1, tir = 0, no_spec = 0, status = 0;
     if (files == NULL)
         return 1;
     for (i = 0; i < argc; i++) {
         const char *a = argv[i];
-        if (strcmp(a, "-O") == 0 && i + 1 < argc)
+        if (strcmp(a, "--tir") == 0)
+            tir = 1;
+        else if (strcmp(a, "--no-specialize") == 0)
+            no_spec = 1;
+        else if (strcmp(a, "--extern-header") == 0 && i + 1 < argc)
+            extern_hdr = argv[++i];
+        else if (strcmp(a, "-O") == 0 && i + 1 < argc)
             level = atoi(argv[++i]);
         else if (strncmp(a, "-O", 2) == 0 && a[2])
             level = atoi(a + 2);
@@ -485,12 +494,12 @@ static int cmd_disasm(int argc, char **argv)
             files[nfiles++] = argv[i];
     }
     if (i < argc || nfiles == 0 || level < 0 || level > 2) {
-        fprintf(stderr, "usage: tork disasm <file.tork>... [-O 0|1|2]\n");
+        fprintf(stderr, "usage: tork disasm [--tir [--no-specialize] [--extern-header <h>]] <file.tork>... [-O 0|1|2]\n");
         free(files);
         return 2;
     }
     for (i = 0; i < nfiles; i++)
-        status |= disasmfile(files[i], level);
+        status |= tir ? aot_disasm_tir_file(files[i], level, no_spec, extern_hdr) : disasmfile(files[i], level);
     free(files);
     return status;
 }
@@ -504,16 +513,22 @@ static int usage(FILE *out, int status)
             "       tork --version            print the installed tool version\n"
             "       tork run [--bytecode] [--check-contracts] [file] [args...]\n"
             "                                  run a file, or the package's executable\n"
-            "       tork build [--bytecode] [--c-array] [-O level] [--strip] [file.tork] [-o out]\n"
-            "                                  build bytecode or a C array\n"
+            "       tork build [--bytecode | --aot [--target id] [--kind exe|lib|shared|xcframework|web|c-project] [--debug|--release] [--modding] [--emit-c dir] [--emit-header file.h] [--extern-header file.h] [--report=alloc] [--keep-c] [--shards=auto|N] [--no-cache] [--interrupts=on|off] [--no-specialize]] [--c-array] [-O level] [--strip] [file.tork] [-o out]\n"
+            "                                  build bytecode, a C array, or an AOT native executable/library/package\n"
+            "       tork targets [--json]      list supported AOT target profiles\n"
+            "       tork doctor [--json] [--write]\n"
+            "                                  probe installed cross-compilation toolchains\n"
+            "       tork kit build <target> [--debug|--release|--modding] | list [--json] | clean\n"
+            "                                  manage per-target runtime kits under $TORK_HOME/kits\n"
+            "       tork cache clean           clear the AOT shard object cache (.build/aot-cache)\n"
             "       tork symbolicate <map> [trace-file]\n"
             "                                  decode stripped crash traces\n"
             "       tork test [paths...] [--filter text] [--check-contracts] [--json [--list]]\n"
             "                                  run or list tests\n"
             "       tork bench [paths...] [--filter text]\n"
             "                                  run benchmarks\n"
-            "       tork disasm <file.tork>... [-O level]\n"
-            "                                  inspect bytecode\n"
+            "       tork disasm [--tir [--no-specialize]] <file.tork>... [-O level]\n"
+            "                                  inspect bytecode or TIR\n"
             "       tork new <name>             create a package\n"
             "       tork fmt [paths...] [--check] format files or check formatting\n"
             "       tork lint [--fix] [paths...] run configured lint rules\n"
@@ -559,6 +574,14 @@ int main(int argc, char **argv)
         return cmd_run(argc - 2, argv + 2);
     if (strcmp(cmd, "build") == 0)
         return cmd_build(argc - 2, argv + 2);
+    if (strcmp(cmd, "targets") == 0)
+        return cmd_targets(argc - 2, argv + 2);
+    if (strcmp(cmd, "doctor") == 0)
+        return cmd_doctor(argc - 2, argv + 2);
+    if (strcmp(cmd, "kit") == 0)
+        return cmd_kit(argc - 2, argv + 2);
+    if (strcmp(cmd, "cache") == 0)
+        return cmd_cache(argc - 2, argv + 2);
     if (strcmp(cmd, "symbolicate") == 0)
         return cmd_symbolicate(argc - 2, argv + 2);
     if (strcmp(cmd, "test") == 0)

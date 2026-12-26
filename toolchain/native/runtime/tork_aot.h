@@ -1,0 +1,1004 @@
+/* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
+/*
+** Tork AOT runtime support header (Tork -> TIR -> C99).
+** Included by generated AOT C99 modules and linked with libtork_aot.a + libtork.a.
+*/
+#ifndef TORK_AOT_H
+#define TORK_AOT_H
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "tork.h"
+#include "tork_lib.h"
+
+#ifdef TORK_AOT_INLINE_VM
+#include "tk_func.h"
+#include "tk_gc.h"
+#include "tk_mem.h"
+#include "tk_state.h"
+#include "tk_string.h"
+#include "tk_table.h"
+#include "tk_vm.h"
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Static module metadata emitted by emit_c99.c ---- */
+
+typedef struct tka_StrDesc {
+    const char *data;
+    uint32_t len;
+} tka_StrDesc;
+
+enum {
+    TKA_KNIL = 0,
+    TKA_KFALSE,
+    TKA_KTRUE,
+    TKA_KNUMBER,
+    TKA_KINTEGER,
+    TKA_KVECTOR,
+    TKA_KSTRING,
+    TKA_KTEMPLATE,
+    TKA_KIMPORT,
+    TKA_KJUMPS
+};
+
+typedef struct tka_SimpleKDesc {
+    uint8_t kind;
+    uint64_t num_bits;
+    int64_t i64;
+    uint32_t vec_bits[3];
+    uint32_t str_idx;
+} tka_SimpleKDesc;
+
+typedef struct tka_TmplFieldDesc {
+    uint32_t key_str;
+    tka_SimpleKDesc val;
+} tka_TmplFieldDesc;
+
+typedef struct tka_JumpEntryDesc {
+    tka_SimpleKDesc key;
+    int32_t target_bb;
+} tka_JumpEntryDesc;
+
+typedef struct tka_KDesc {
+    uint8_t kind;
+    uint64_t num_bits;
+    int64_t i64;
+    uint32_t vec_bits[3];
+    uint32_t str_idx;
+    const tka_TmplFieldDesc *tmpl_fields;
+    uint32_t tmpl_nfields;
+    uint32_t imp_names[3];
+    uint8_t imp_n;
+    const tka_JumpEntryDesc *jump_entries;
+    uint32_t jump_nentries;
+} tka_KDesc;
+
+typedef struct tka_CallLabelDesc {
+    uint8_t has_recv;
+    uint8_t nlabels;
+    const uint32_t *labels; /* string index + 1 (0 = unlabeled) */
+} tka_CallLabelDesc;
+
+typedef struct tka_UpvalDesc {
+    uint8_t kind; /* 0=UPREF, 1=UPVAL, 2=UPUP */
+    uint8_t idx;
+} tka_UpvalDesc;
+
+typedef struct tka_ProtoDesc {
+    const char *name; /* includes "(label:_:)" suffix when TK_PF_NAMED, or NULL */
+    tk_CFunction entry;
+    tk_Continuation cont;
+    uint8_t maxregs;
+    uint8_t nparams;
+    uint8_t flags;
+    uint8_t nupvals;
+    uint32_t linedefined;
+    uint32_t ncaches;
+    int32_t ctor_tmpl_k;
+    const tka_UpvalDesc *upvals;
+    const tka_KDesc *consts;
+    uint32_t nconsts;
+    const uint32_t *children;
+    uint32_t nchildren;
+    const tka_CallLabelDesc *call_labels;
+    uint32_t ncall_labels;
+} tka_ProtoDesc;
+
+typedef struct tka_ModuleDesc {
+    const char *chunkname;
+    const tka_StrDesc *strings;
+    uint32_t nstrings;
+    const tka_ProtoDesc *protos;
+    uint32_t nprotos;
+    uint32_t main_proto;
+} tka_ModuleDesc;
+
+/* ---- Per-state module runtime state (anchored in registry) ---- */
+
+typedef struct tka_ProtoState tka_ProtoState;
+typedef struct tka_ModState tka_ModState;
+
+#ifdef TORK_AOT_INLINE_VM
+
+struct tka_ProtoState {
+    const tka_ProtoDesc *desc;
+    tka_ModState *mod;
+    tk_Value *k;
+    uint32_t nk;
+    uint16_t *caches;
+    uint32_t ncaches;
+    tki_Import *imports;
+    uint32_t nimports;
+    tki_JumpMap **jumps;
+    uint32_t njumps;
+};
+
+struct tka_ModState {
+    const tka_ModuleDesc *desc;
+    tki_String **strings;
+    uint32_t nstrings;
+    tka_ProtoState *protos;
+    uint32_t nprotos;
+    uint64_t struct_mt_mask;
+};
+
+typedef struct tka_TryCtx {
+    int state;        /* yield resume state (when !is_catch) or catch target bb (when is_catch) */
+    int status;       /* continuation status (TK_OK or error status) */
+    int is_catch;     /* 1 when re-entering at catch block bb_id = state */
+    int handler_bb;   /* currently active TRY catch block (-1 = none) */
+    uint8_t try_reg;  /* register to receive caught error */
+    int result;       /* return value from body (-1 = yield, >=0 = nret) */
+} tka_TryCtx;
+
+typedef int (*tka_TryBodyFn)(tk_State *L, tka_ProtoState *ps, tka_TryCtx *ctx);
+
+/* ---- Module initialization & entrypoints ---- */
+
+int tka_init_module(tk_State *L, const tka_ModuleDesc *desc);
+int tka_init_module_env(tk_State *L, const tka_ModuleDesc *desc, int env_idx);
+void tka_openrequire(tk_State *L);
+int tka_run_protected(tk_State *L, tka_TryBodyFn body, tka_ProtoState *ps,
+                      int init_state, int init_status, uint32_t frame_top);
+
+/* ---- Out-of-line runtime helpers (tork_aot_rt.c) ---- */
+
+TKI_COLD tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg, uint32_t linedef);
+int tka_return(tk_State *L, uint8_t a, uint8_t b, int close_uv);
+void tka_closure(tk_State *L, tka_ProtoState *ps, uint32_t child_idx, uint8_t a);
+void tka_gget(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx, uint32_t cslot);
+void tka_gset(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx, uint32_t cslot);
+void tka_gpath(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx);
+void tka_tnew(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t narr);
+void tka_tclone(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx, int readonly);
+void tka_tobj(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c, uint32_t kidx);
+TKI_COLD void tka_tget_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c);
+TKI_COLD void tka_tset_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c);
+TKI_COLD void tka_tgetn_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c);
+TKI_COLD void tka_tsetn_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c);
+TKI_COLD void tka_tgetf_slow(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint32_t kidx, uint32_t cslot);
+TKI_COLD void tka_tsetf_slow(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint32_t kidx, uint32_t cslot);
+void tka_tfill(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t start, uint32_t frame_top);
+void tka_self(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint32_t kidx, uint32_t cslot);
+int tka_builtin(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c, uint32_t word1);
+int tka_call(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c,
+             int32_t label_idx, int in_try, uint8_t try_reg, uint32_t frame_top);
+void tka_vararg(tk_State *L, uint8_t a, uint8_t b);
+void tka_varpack(tk_State *L, uint8_t a);
+TKI_COLD void tka_arith_slow(tk_State *L, uint8_t a, const tk_Value *rb, const tk_Value *rc, int event);
+TKI_COLD int tka_eq_slow(tk_State *L, const tk_Value *ra, const tk_Value *rb);
+TKI_COLD int tka_lt_slow(tk_State *L, const tk_Value *ra, const tk_Value *rb);
+TKI_COLD int tka_le_slow(tk_State *L, const tk_Value *ra, const tk_Value *rb);
+TKI_COLD void tka_len_slow(tk_State *L, uint8_t a, uint8_t b);
+void tka_cat(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t frame_top);
+void tka_icat(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t frame_top);
+TKI_COLD void tka_unwrap_err(tk_State *L);
+int32_t tka_jtable(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx);
+int tka_nforprep(tk_State *L, uint8_t a, int excl);
+int tka_rforprep(tk_State *L, uint8_t a, int excl);
+void tka_aforprep(tk_State *L, uint8_t a, int is_enum);
+TKI_COLD int tka_aforloop_slow(tk_State *L, uint8_t a, uint32_t frame_top);
+void tka_gforprep(tk_State *L, uint8_t a);
+int tka_gforloop(tk_State *L, uint8_t a, uint32_t frame_top);
+TKI_COLD void tka_throw(tk_State *L, uint8_t a, uint32_t frame_top);
+TKI_COLD int tka_interrupt_slow(tk_State *L);
+TKI_COLD void tka_stack_overflow(tk_State *L);
+TKI_COLD void tka_divzero_err(tk_State *L);
+TKI_COLD void tka_intoverflow_err(tk_State *L);
+
+/* ---- Unboxed scalar, Vector, Int, Math & fast-index helpers ---- */
+
+#ifndef TKA_VEC3_DEFINED
+#define TKA_VEC3_DEFINED
+typedef struct tka_Vec3 {
+    float x, y, z;
+} tka_Vec3;
+#endif
+
+static inline tka_Vec3 tka_v3_make(float x, float y, float z)
+{
+    tka_Vec3 v; v.x = x; v.y = y; v.z = z; return v;
+}
+static inline tka_Vec3 tka_v3_from(const tk_Value *v)
+{
+    return tka_v3_make(v->u.vec[0], v->u.vec[1], v->x.vz);
+}
+static inline void tka_v3_box(tk_Value *dst, tka_Vec3 v)
+{
+    tki_setvec(dst, v.x, v.y, v.z);
+}
+static inline tka_Vec3 tka_v3_add(tka_Vec3 a, tka_Vec3 b) { return tka_v3_make(a.x + b.x, a.y + b.y, a.z + b.z); }
+static inline tka_Vec3 tka_v3_sub(tka_Vec3 a, tka_Vec3 b) { return tka_v3_make(a.x - b.x, a.y - b.y, a.z - b.z); }
+static inline tka_Vec3 tka_v3_mul(tka_Vec3 a, tka_Vec3 b) { return tka_v3_make(a.x * b.x, a.y * b.y, a.z * b.z); }
+static inline tka_Vec3 tka_v3_div(tka_Vec3 a, tka_Vec3 b) { return tka_v3_make(a.x / b.x, a.y / b.y, a.z / b.z); }
+static inline tka_Vec3 tka_v3_idiv(tka_Vec3 a, tka_Vec3 b) {
+    return tka_v3_make((float)floor((double)a.x / (double)b.x),
+                       (float)floor((double)a.y / (double)b.y),
+                       (float)floor((double)a.z / (double)b.z));
+}
+static inline tka_Vec3 tka_v3_neg(tka_Vec3 a) { return tka_v3_make(-a.x, -a.y, -a.z); }
+static inline tka_Vec3 tka_v3_muls(tka_Vec3 a, double s) { float f = (float)s; return tka_v3_make(a.x * f, a.y * f, a.z * f); }
+static inline tka_Vec3 tka_v3_divs(tka_Vec3 a, double s) { float f = (float)s; return tka_v3_make(a.x / f, a.y / f, a.z / f); }
+static inline tka_Vec3 tka_v3_idivs(tka_Vec3 a, double s) {
+    float f = (float)s;
+    return tka_v3_make((float)floor((double)a.x / (double)f),
+                       (float)floor((double)a.y / (double)f),
+                       (float)floor((double)a.z / (double)f));
+}
+static inline tka_Vec3 tka_v3_rdivs(double s, tka_Vec3 b) { float f = (float)s; return tka_v3_make(f / b.x, f / b.y, f / b.z); }
+static inline int tka_v3_eq(tka_Vec3 a, tka_Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+/* Well-defined two's-complement Int64 arithmetic (zero C UB under UBSan). */
+static inline int64_t tka_iadd(int64_t x, int64_t y) { return (int64_t)((uint64_t)x + (uint64_t)y); }
+static inline int64_t tka_isub(int64_t x, int64_t y) { return (int64_t)((uint64_t)x - (uint64_t)y); }
+static inline int64_t tka_imul(int64_t x, int64_t y) { return (int64_t)((uint64_t)x * (uint64_t)y); }
+static inline int64_t tka_ineg(int64_t x) { return (int64_t)(0ULL - (uint64_t)x); }
+static inline int64_t tka_idiv64(tk_State *L, int64_t x, int64_t y)
+{
+    if (tki_unlikely(y == 0)) tka_divzero_err(L);
+    if (tki_unlikely(y == -1 && x == INT64_MIN)) tka_intoverflow_err(L);
+    return x / y;
+}
+static inline int64_t tka_ifloordiv64(tk_State *L, int64_t x, int64_t y)
+{
+    int64_t q;
+    if (tki_unlikely(y == 0)) tka_divzero_err(L);
+    if (tki_unlikely(y == -1 && x == INT64_MIN)) tka_intoverflow_err(L);
+    q = x / y;
+    if (x % y != 0 && (x < 0) != (y < 0))
+        q--;
+    return q;
+}
+static inline int64_t tka_imod64(tk_State *L, int64_t x, int64_t y)
+{
+    int64_t r;
+    if (tki_unlikely(y == 0)) tka_divzero_err(L);
+    if (tki_unlikely(y == -1 && x == INT64_MIN)) return 0;
+    r = x % y;
+    if (r != 0 && (x < 0) != (y < 0))
+        r += y;
+    return r;
+}
+
+static inline double tka_fmod(double x, double y) { return x - floor(x / y) * y; }
+static inline double tka_fpow(double x, double y) { return y == 2.0 ? x * x : pow(x, y); }
+static inline double tka_fmin2(double x, double y) { return (y < x || (y != y)) ? y : x; }
+static inline double tka_fmax2(double x, double y) { return (y > x || (y != y)) ? y : x; }
+static inline double tka_fclamped(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+static inline double tka_fsign(double x) {
+    return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : x);
+}
+
+/* Fast table array indexing with an already-unboxed double index. */
+static inline void tka_tget_didx(tk_State *L, tki_Global *g, tk_Value **basep,
+                                 uint8_t a, uint8_t b, double idx)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        uint32_t ai;
+        if (tki_likely(tki_arrayindex(idx, t->asize, &ai))) {
+            const tk_Value *v = &t->array[ai];
+            if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+                base[a] = *v;
+                return;
+            }
+        }
+    }
+    {
+        tk_Value k;
+        tki_setnum(&k, idx);
+        tki_gettable(L, rb, &k, L->ci->base + a);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+static inline void tka_tset_didx(tk_State *L, tki_Global *g, tk_Value **basep,
+                                 uint8_t a, uint8_t b, double idx)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        uint32_t ai;
+        if (tki_likely(tki_arrayindex(idx, t->asize, &ai) &&
+                       !tki_isnil(&t->array[ai]) && !(t->flags & TKI_TF_READONLY))) {
+            t->array[ai] = base[a];
+            tki_barriert(g, t, &base[a]);
+            return;
+        }
+    }
+    {
+        tk_Value k;
+        tki_setnum(&k, idx);
+        tki_settable(L, rb, &k, base + a);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+/* Mixed unboxed-double + boxed-tk_Value arithmetic (e.g. A(i,j) * u[j+1]). */
+static inline void tka_mul_dn(tk_State *L, tk_Value **basep, uint8_t a, double x, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rc = base + c;
+    if (tki_likely(rc->tag == TKI_TNUMBER)) {
+        tki_setnum(base + a, x * rc->u.num);
+        return;
+    }
+    {
+        tk_Value lx;
+        tki_setnum(&lx, x);
+        tka_arith_slow(L, a, &lx, rc, TKI_TM_MUL);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+static inline void tka_add_dn(tk_State *L, tk_Value **basep, uint8_t a, double x, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rc = base + c;
+    if (tki_likely(rc->tag == TKI_TNUMBER)) {
+        tki_setnum(base + a, x + rc->u.num);
+        return;
+    }
+    {
+        tk_Value lx;
+        tki_setnum(&lx, x);
+        tka_arith_slow(L, a, &lx, rc, TKI_TM_ADD);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+/* ---- Inline hot-path helpers ---- */
+
+static inline tka_ProtoState *tka_pstate(tk_State *L, uint32_t proto_id)
+{
+    tki_CClosure *cl = (tki_CClosure *)tki_clv(L->stack + L->ci->func);
+    tka_ModState *ms = (tka_ModState *)cl->up[cl->nupvals - 1].u.ptr;
+    return &ms->protos[proto_id];
+}
+
+static inline tk_Value *tka_enter_fixed(tk_State *L, uint8_t nparams, uint8_t maxregs, uint32_t linedef)
+{
+    tki_Frame *ci = L->ci;
+    uint32_t fi = ci->func;
+    tk_Value *args = L->stack + fi + 1;
+    int nargs = (int)(L->top - args);
+    if (tki_likely(L->stacklast - args > (ptrdiff_t)maxregs + 6 && nargs == (int)nparams)) {
+        tk_Value *base = args + 2;
+        int i;
+        for (i = (int)nparams - 1; i >= 0; i--)
+            base[i] = args[i];
+        for (i = (int)nparams; i < (int)maxregs; i++)
+            tki_setnil(base + i);
+        tki_setint(args + 0, 0);
+        tki_setint(args + 1, (int64_t)linedef);
+        ci->base = fi + 3u;
+        ci->top = fi + 3u + (uint32_t)maxregs;
+        L->top = L->stack + ci->top;
+        return base;
+    }
+    return tka_enter(L, nparams, maxregs, 0, linedef);
+}
+
+static inline int tka_return_fast(tk_State *L, tk_Value *base, uint8_t a, uint8_t b, int close_uv)
+{
+    int nret = b > 0 ? (int)b - 1 : (int)(L->top - (base + a));
+    if (nret < 0)
+        nret = 0;
+    if (close_uv && tki_unlikely(L->openupval != NULL) && L->openupval->v >= base)
+        tki_closeupvals(L, base);
+    L->top = base + a + nret;
+    return nret;
+}
+
+static inline int tka_call_fast(tk_State *L, tka_ProtoState *ps, tk_Value **basep,
+                                uint8_t a, uint8_t b, uint8_t c, uint32_t frame_top,
+                                int yield_id)
+{
+    tk_Value *base = *basep;
+    tk_Value *ra = base + a;
+    if (tki_likely(ra->tag == TKI_TFUNCTION && tki_clv(ra)->isc &&
+                   L->ci < L->frameslast && (L->ci - L->frames) < 12000)) {
+        tki_CClosure *ccl = (tki_CClosure *)tki_clv(ra);
+        uint32_t nargs = (uint32_t)b - 1u;
+        int nres = (int)c - 1;
+        if (tki_likely(L->stacklast - (ra + 1u + nargs) > TK_MINSTACK)) {
+            uint32_t caller_ci_idx = (uint32_t)(L->ci - L->frames);
+            uint32_t fi = (uint32_t)(ra - L->stack);
+            tki_Frame *ci = ++L->ci;
+            int n;
+            ci->func = fi;
+            ci->base = fi + 1u;
+            ci->top = fi + 1u + nargs + TK_MINSTACK;
+            ci->nresults = (int16_t)nres;
+            ci->flags = 0;
+            ci->u.pc = NULL;
+            L->top = ra + 1u + nargs;
+            n = ccl->f(L);
+            if (tki_likely(n >= 0)) {
+                tk_Value *dst = L->stack + fi;
+                tk_Value *src = L->top - n;
+                L->ci--;
+                if (nres == 1) {
+                    dst[0] = n > 0 ? src[0] : tki_nilvalue;
+                } else if (nres > 1) {
+                    int k;
+                    for (k = 0; k < nres; k++)
+                        dst[k] = k < n ? src[k] : tki_nilvalue;
+                }
+                L->top = L->stack + L->ci->top;
+                *basep = L->stack + L->ci->base;
+                return 0;
+            }
+            /* Yielded: record caller's yield_id before unwinding. */
+            tki_setint(L->stack + L->frames[caller_ci_idx].func + 1u, (int64_t)yield_id);
+            return -1;
+        }
+    }
+    tki_setint(L->stack + L->ci->func + 1u, (int64_t)yield_id);
+    {
+        int r = tka_call(L, ps, a, b, c, -1, 0, 0U, frame_top);
+        if (tki_likely(r >= 0)) {
+            L->top = L->stack + L->ci->top;
+            *basep = L->stack + L->ci->base;
+        }
+        return r;
+    }
+}
+
+static inline int tka_get_state(tk_State *L)
+{
+    return (int)L->stack[L->ci->func + 1].u.i64;
+}
+
+static inline void tka_set_state(tk_State *L, int st)
+{
+    tki_setint(L->stack + L->ci->func + 1, (int64_t)st);
+}
+
+static inline void tka_set_line(tk_State *L, uint32_t line)
+{
+    tki_setint(L->stack + L->ci->func + 2, (int64_t)line);
+}
+
+static inline void tka_gccheck(tk_State *L)
+{
+    tki_Global *g = L->g;
+    if (tki_unlikely(g->totalbytes >= g->gcthreshold) && !g->gcstopped)
+        tki_gcstep(L);
+}
+
+static inline void tka_uget(tki_CClosure *cl, tk_Value *base, uint8_t a, uint8_t b)
+{
+    const tk_Value *u = &cl->up[b];
+    if (u->tag == TKI_TUPVAL)
+        u = ((tki_Upval *)(void *)u->u.obj)->v;
+    base[a] = *u;
+}
+
+static inline void tka_uset(tki_Global *g, tki_CClosure *cl, tk_Value *base, uint8_t a, uint8_t b)
+{
+    tki_Upval *uv = (tki_Upval *)(void *)cl->up[b].u.obj;
+    tk_Value *ra = base + a;
+    *uv->v = *ra;
+    tki_barrierv(g, &uv->h, ra);
+}
+
+static inline void tka_uclose(tk_State *L, tk_Value *base, uint8_t a)
+{
+    tki_closeupvals(L, base + a);
+}
+
+static inline void tka_tget(tk_State *L, tki_Global *g, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b, *rc = base + c;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        const tk_Value *v;
+        uint32_t ai;
+        if (tki_likely(rc->tag == TKI_TNUMBER && tki_arrayindex(rc->u.num, t->asize, &ai)))
+            v = &t->array[ai];
+        else
+            v = tki_tget(t, rc);
+        if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+            base[a] = *v;
+            return;
+        }
+    }
+    tka_tget_slow(L, a, b, c);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_tset(tk_State *L, tki_Global *g, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b, *rc = base + c;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        uint32_t ai;
+        if (tki_likely(rc->tag == TKI_TNUMBER && tki_arrayindex(rc->u.num, t->asize, &ai) &&
+                       !tki_isnil(&t->array[ai]) && !(t->flags & TKI_TF_READONLY))) {
+            t->array[ai] = base[a];
+            tki_barriert(g, t, &base[a]);
+            return;
+        }
+    }
+    tka_tset_slow(L, a, b, c);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_tgetn(tk_State *L, tki_Global *g, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        uint32_t n = (uint32_t)c;
+        const tk_Value *v = n < t->asize ? &t->array[n] : tki_tgetnum(t, (double)n + 1);
+        if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+            base[a] = *v;
+            return;
+        }
+    }
+    tka_tgetn_slow(L, a, b, c);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_tsetn(tk_State *L, tki_Global *g, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        uint32_t n = (uint32_t)c;
+        if (tki_likely(n < t->asize && !tki_isnil(&t->array[n]) && !(t->flags & TKI_TF_READONLY))) {
+            t->array[n] = base[a];
+            tki_barriert(g, t, &base[a]);
+            return;
+        }
+    }
+    tka_tsetn_slow(L, a, b, c);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline int tka_veccomponent(const tk_Value *v, const tk_Value *k, tk_Value *res)
+{
+    if (k->tag == TKI_TSTRING && tki_strv(k)->len == 1) {
+        unsigned c = (unsigned)((tki_strdata(tki_strv(k))[0] | ' ') - 'x');
+        if (c < 3) {
+            tki_setnum(res, c == 2 ? v->x.vz : v->u.vec[c]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline const tk_Value *tka_arraynext(const tki_Table *t, int64_t i)
+{
+    if ((uint64_t)i < t->asize)
+        return &t->array[i];
+    return tki_isdummy(t) ? &tki_nilvalue : tki_tgetnum(t, (double)i + 1);
+}
+
+static inline int tka_isa(tki_Global *g, tk_Value *base, uint8_t b, uint8_t c)
+{
+    const tk_Value *rb = base + b, *rc = base + c;
+    tki_Table *m, *t;
+    int loop;
+    if (rc->tag != TKI_TTABLE || rb->tag != TKI_TTABLE)
+        return 0;
+    t = tki_tabv(rc);
+    m = tki_tabv(rb)->meta;
+    for (loop = 0; m && loop < 100; loop++) {
+        const tk_Value *up;
+        if (m == t)
+            return 1;
+        if (m->meta == NULL)
+            return 0;
+        up = tki_tgetstr(m->meta, g->tmname[TKI_TM_INDEX]);
+        m = up->tag == TKI_TTABLE ? tki_tabv(up) : NULL;
+    }
+    return 0;
+}
+
+static inline void tka_tgetf(tk_State *L, tki_Global *g, tka_ProtoState *ps, tk_Value **basep,
+                             const tk_Value *k, uint16_t *caches,
+                             uint8_t a, uint8_t b, uint32_t kidx, uint32_t cslot)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    const tk_Value *key = &k[kidx];
+    if (tki_likely(rb->tag == TKI_TTABLE)) {
+        tki_Table *t = tki_tabv(rb);
+        const tki_Node *n = &t->nodes[caches[cslot] & ((1u << t->lgcap) - 1)];
+        const tk_Value *v;
+        if (tki_likely(n->key.u.obj == key->u.obj && tki_keytag(&n->key) == TKI_TSTRING)) {
+            v = &n->val;
+        } else {
+            v = tki_tgetstr(t, (const tki_String *)(const void *)key->u.obj);
+            if (!tki_isnil(v)) {
+                uint32_t ni = (uint32_t)((const tki_Node *)(const void *)v - t->nodes);
+                if (ni <= 0xFFFFu)
+                    caches[cslot] = (uint16_t)ni;
+            }
+        }
+        if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+            base[a] = *v;
+            return;
+        }
+    } else if (rb->tag == TKI_TVECTOR && tka_veccomponent(rb, key, base + a)) {
+        return;
+    }
+    tka_tgetf_slow(L, ps, a, b, kidx, cslot);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_tsetf(tk_State *L, tki_Global *g, tka_ProtoState *ps, tk_Value **basep,
+                             const tk_Value *k, uint16_t *caches,
+                             uint8_t a, uint8_t b, uint32_t kidx, uint32_t cslot)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    const tk_Value *key = &k[kidx];
+    if (tki_likely(rb->tag == TKI_TTABLE && base[a].tag != TKI_TFUNCTION)) {
+        tki_Table *t = tki_tabv(rb);
+        const tki_Node *n = &t->nodes[caches[cslot] & ((1u << t->lgcap) - 1)];
+        if (tki_likely(n->key.u.obj == key->u.obj && tki_keytag(&n->key) == TKI_TSTRING &&
+                       !tki_isnil(&n->val) && !(t->flags & TKI_TF_READONLY))) {
+            *(tk_Value *)&n->val = base[a];
+            tki_barriert(g, t, &base[a]);
+            return;
+        }
+    }
+    tka_tsetf_slow(L, ps, a, b, kidx, cslot);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_tseal(tk_Value *base, uint8_t a)
+{
+    if (base[a].tag == TKI_TTABLE)
+        tki_tabv(base + a)->flags |= TKI_TF_READONLY;
+}
+
+#define TKA_DEF_ARITH(NAME, EV, EXPR) \
+static inline void tka_##NAME(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c) \
+{ \
+    tk_Value *base = *basep; \
+    tk_Value *rb = base + b, *rc = base + c; \
+    if (tki_likely(rb->tag == TKI_TNUMBER && rc->tag == TKI_TNUMBER)) { \
+        double x = rb->u.num, y = rc->u.num; \
+        tki_setnum(base + a, EXPR); \
+        return; \
+    } \
+    tka_arith_slow(L, a, rb, rc, EV); \
+    *basep = L->stack + L->ci->base; \
+} \
+static inline void tka_##NAME##k(tk_State *L, const tk_Value *k, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c) \
+{ \
+    tk_Value *base = *basep; \
+    tk_Value *rb = base + b; \
+    const tk_Value *kc = &k[c]; \
+    if (tki_likely(rb->tag == TKI_TNUMBER)) { \
+        double x = rb->u.num, y = kc->u.num; \
+        tki_setnum(base + a, EXPR); \
+        return; \
+    } \
+    tka_arith_slow(L, a, rb, kc, EV); \
+    *basep = L->stack + L->ci->base; \
+}
+
+TKA_DEF_ARITH(add, TKI_TM_ADD, x + y)
+TKA_DEF_ARITH(sub, TKI_TM_SUB, x - y)
+TKA_DEF_ARITH(mul, TKI_TM_MUL, x * y)
+TKA_DEF_ARITH(div, TKI_TM_DIV, x / y)
+TKA_DEF_ARITH(mod, TKI_TM_MOD, x - floor(x / y) * y)
+TKA_DEF_ARITH(pow, TKI_TM_POW, y == 2.0 ? x * x : pow(x, y))
+TKA_DEF_ARITH(idiv, TKI_TM_IDIV, floor(x / y))
+#undef TKA_DEF_ARITH
+
+static inline void tka_rsubk(tk_State *L, const tk_Value *k, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    const tk_Value *kc = &k[c];
+    if (tki_likely(rb->tag == TKI_TNUMBER)) {
+        tki_setnum(base + a, kc->u.num - rb->u.num);
+        return;
+    }
+    tka_arith_slow(L, a, kc, rb, TKI_TM_SUB);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_rdivk(tk_State *L, const tk_Value *k, tk_Value **basep, uint8_t a, uint8_t b, uint8_t c)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    const tk_Value *kc = &k[c];
+    if (tki_likely(rb->tag == TKI_TNUMBER)) {
+        tki_setnum(base + a, kc->u.num / rb->u.num);
+        return;
+    }
+    tka_arith_slow(L, a, kc, rb, TKI_TM_DIV);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_neg(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (tki_likely(rb->tag == TKI_TNUMBER)) {
+        tki_setnum(base + a, -rb->u.num);
+        return;
+    }
+    tka_arith_slow(L, a, rb, rb, TKI_TM_UNM);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline void tka_len(tk_State *L, tki_Global *g, tk_Value **basep, uint8_t a, uint8_t b)
+{
+    tk_Value *base = *basep;
+    tk_Value *rb = base + b;
+    if (rb->tag == TKI_TTABLE && tki_fasttm(g, tki_tabv(rb)->meta, TKI_TM_LEN) == NULL) {
+        tki_setnum(base + a, (double)tki_len(tki_tabv(rb)));
+        return;
+    }
+    if (rb->tag == TKI_TSTRING) {
+        tki_setnum(base + a, (double)tki_strv(rb)->len);
+        return;
+    }
+    tka_len_slow(L, a, b);
+    *basep = L->stack + L->ci->base;
+}
+
+static inline int tka_eq(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b)
+{
+    tk_Value *base = *basep;
+    tk_Value *ra = base + a, *rb = base + b;
+    if (tki_likely(ra->tag == rb->tag && ra->tag == TKI_TNUMBER))
+        return ra->u.num == rb->u.num;
+    if (ra->tag != rb->tag)
+        return 0;
+    if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && ra->u.obj != rb->u.obj) {
+        int r = tka_eq_slow(L, ra, rb);
+        *basep = L->stack + L->ci->base;
+        return r;
+    }
+    return tki_rawequal(ra, rb);
+}
+
+static inline int tka_lt(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b)
+{
+    tk_Value *base = *basep;
+    tk_Value *ra = base + a, *rb = base + b;
+    if (tki_likely(ra->tag == TKI_TNUMBER && rb->tag == TKI_TNUMBER))
+        return ra->u.num < rb->u.num;
+    {
+        int r = tka_lt_slow(L, ra, rb);
+        *basep = L->stack + L->ci->base;
+        return r;
+    }
+}
+
+static inline int tka_le(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b)
+{
+    tk_Value *base = *basep;
+    tk_Value *ra = base + a, *rb = base + b;
+    if (tki_likely(ra->tag == TKI_TNUMBER && rb->tag == TKI_TNUMBER))
+        return ra->u.num <= rb->u.num;
+    {
+        int r = tka_le_slow(L, ra, rb);
+        *basep = L->stack + L->ci->base;
+        return r;
+    }
+}
+
+static inline int tka_eqk(const tk_Value *k, tk_Value *base, uint8_t a, uint32_t kidx)
+{
+    return tki_rawequal(base + a, &k[kidx]);
+}
+
+static inline int tka_nforloop(tk_Value *base, uint8_t a, int excl)
+{
+    tk_Value *ra = base + a;
+    double st = ra[2].u.num, x = ra[0].u.num + st, lim = ra[1].u.num;
+    ra[0].u.num = x;
+    return excl ? (st > 0 ? x < lim : x > lim) : (st > 0 ? x <= lim : x >= lim);
+}
+
+static inline int tka_rforloop(tk_Value *base, uint8_t a)
+{
+    tk_Value *ra = base + a;
+    double x = ra[0].u.num + 1.0;
+    ra[0].u.num = x;
+    return x <= ra[1].u.num;
+}
+
+static inline int tka_rforloopx(tk_Value *base, uint8_t a)
+{
+    tk_Value *ra = base + a;
+    double x = ra[0].u.num + 1.0;
+    ra[0].u.num = x;
+    return x < ra[1].u.num;
+}
+
+static inline int tka_aforloop(tk_State *L, tk_Value **basep, uint8_t a, int is_enum, uint32_t frame_top)
+{
+    tk_Value *ra = *basep + a;
+    if (tki_likely(ra->tag == TKI_TTABLE)) {
+        int64_t idx = ra[2].u.i64;
+        const tk_Value *v = tka_arraynext(tki_tabv(ra), idx);
+        if (!tki_isnil(v)) {
+            ra[2].u.i64 = idx + 1;
+            if (is_enum) {
+                tki_setnum(ra + 3, (double)idx + 1.0);
+                ra[4] = *v;
+            } else {
+                ra[3] = *v;
+            }
+            return 1;
+        }
+        return 0;
+    }
+    {
+        int r = tka_aforloop_slow(L, a, frame_top);
+        *basep = L->stack + L->ci->base;
+        return r;
+    }
+}
+
+#define TKA_PACKED_MAGIC 0x544B5041u /* 'TKPA' */
+
+typedef void (*tka_StructBoxFn)(tk_State *L, const void *elem);
+typedef int  (*tka_StructUnboxFn)(tk_State *L, int idx, void *out_elem);
+
+typedef struct tka_PackedOps {
+    const char *name;
+    uint32_t elem_size;
+    uint32_t type_hash;
+    tka_StructBoxFn box_elem;
+    tka_StructUnboxFn unbox_elem;
+} tka_PackedOps;
+
+typedef struct tka_PackedArr {
+    uint32_t magic;
+    uint32_t type_hash;
+    uint32_t elem_size;
+    uint32_t len;
+    uint32_t cap;
+    void *data;
+    const tka_PackedOps *ops;
+} tka_PackedArr;
+
+#if defined(__GNUC__) || defined(__clang__)
+#define TKA_NORETURN __attribute__((noreturn))
+#else
+#define TKA_NORETURN
+#endif
+
+tka_PackedArr *tka_packed_new(tk_State *L, uint8_t dst_reg, const tka_PackedOps *ops);
+void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint32_t need);
+void tka_reg_struct_mt(tk_State *L, const void *key, const tk_Value *mt);
+void tka_set_struct_mt(tk_State *L, const void *key);
+TKA_NORETURN void tka_packed_bounds_err(tk_State *L, double idx, uint32_t len);
+void tka_packed_poplast_err(tk_State *L);
+
+static inline tka_PackedArr *tka_packed_check(const tk_Value *v, uint32_t type_hash)
+{
+    if (tki_likely(v->tag == TKI_TUSERDATA)) {
+        const tki_Udata *u = tki_udv(v);
+        if (tki_likely(tki_udlen(u) >= sizeof(tka_PackedArr))) {
+            tka_PackedArr *pa = (tka_PackedArr *)tki_uddata(u);
+            if (tki_likely(pa->magic == TKA_PACKED_MAGIC && pa->type_hash == type_hash))
+                return pa;
+        }
+    }
+    return NULL;
+}
+
+static inline void tka_packed_append(tk_State *L, tka_PackedArr *pa, const void *elem)
+{
+    if (tki_unlikely(pa->len == pa->cap))
+        tka_packed_grow(L, pa, pa->len + 1u);
+    memcpy((uint8_t *)pa->data + (size_t)pa->len * pa->elem_size, elem, pa->elem_size);
+    pa->len++;
+}
+
+static inline size_t tka_packed_idx(tk_State *L, const tka_PackedArr *pa, double idx)
+{
+    int64_t ii = (int64_t)idx;
+    if (tki_unlikely(idx < 1.0 || (double)ii != idx || (uint64_t)(ii - 1) >= (uint64_t)pa->len))
+        tka_packed_bounds_err(L, idx, pa->len);
+    return (size_t)(ii - 1);
+}
+
+static inline size_t tka_packed_idx_u(tk_State *L, const tka_PackedArr *pa, uint32_t idx1)
+{
+    if (tki_unlikely(idx1 == 0u || idx1 > pa->len))
+        tka_packed_bounds_err(L, (double)idx1, pa->len);
+    return (size_t)(idx1 - 1u);
+}
+
+static inline void *tka_packed_at(tk_State *L, tka_PackedArr *pa, double idx)
+{
+    uint32_t i = (uint32_t)((int64_t)idx - 1);
+    if (tki_unlikely(idx < 1.0 || i >= pa->len || (double)(i + 1u) != idx))
+        tka_packed_bounds_err(L, idx, pa->len);
+    return (uint8_t *)pa->data + (size_t)i * pa->elem_size;
+}
+
+static inline void *tka_packed_at_u(tk_State *L, tka_PackedArr *pa, uint32_t idx1)
+{
+    uint32_t i = idx1 - 1u;
+    if (tki_unlikely(idx1 == 0u || i >= pa->len))
+        tka_packed_bounds_err(L, (double)idx1, pa->len);
+    return (uint8_t *)pa->data + (size_t)i * pa->elem_size;
+}
+
+static inline void tka_packed_clear(tka_PackedArr *pa)
+{
+    pa->len = 0;
+}
+
+static inline void *tka_packed_poplast(tk_State *L, tka_PackedArr *pa)
+{
+    if (tki_unlikely(pa->len == 0))
+        tka_packed_poplast_err(L);
+    pa->len--;
+    return (uint8_t *)pa->data + (size_t)pa->len * pa->elem_size;
+}
+
+#else
+
+/* Public-header-only forward declaration for external consumers. */
+#ifndef TKA_VEC3_DEFINED
+#define TKA_VEC3_DEFINED
+typedef struct tka_Vec3 {
+    float x, y, z;
+} tka_Vec3;
+#endif
+
+int tka_init_module(tk_State *L, const tka_ModuleDesc *desc);
+int tka_init_module_env(tk_State *L, const tka_ModuleDesc *desc, int env_idx);
+void tka_openrequire(tk_State *L);
+
+#endif /* TORK_AOT_INLINE_VM */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

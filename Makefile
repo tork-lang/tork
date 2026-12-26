@@ -79,8 +79,13 @@ dist:
 fuzz:
 	$(MAKE) -C tests/fuzz run
 
+# AOT conformance, specialization, structs/zero-GC, and multi-target verification.
+test-aot: all
+	python3 tests/toolchain/aot.py build/make/toolchain/tork build/make/tests/aot
+	python3 tests/toolchain/aot_targets.py build/make/toolchain/tork build/make/tests/aot-targets
+
 # Removes every generated file: all output lives under build/.
 clean:
 	rm -rf build
 
-.PHONY: all test examples dist fuzz clean
+.PHONY: all test test-aot examples dist fuzz clean
