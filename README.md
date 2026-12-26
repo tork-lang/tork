@@ -48,12 +48,25 @@ print("apples: \(bag.items["apple"] ?? 0)")
   library, the `task` scheduler and the compiler, as one C file and one
   header if you like. It has no dependencies, and every part beyond the
   runtime can be left out ([docs/embedding](docs/embedding/README.md)).
+- **Ahead-of-time C99 compiler.** `tork build --aot` lowers Tork to portable
+  C99 with automatic type/effect unboxing, `struct` value types and packed
+  arrays, zero-annotation C host header calls (`--extern-header`),
+  `@forbid(Alloc)` zero-GC enforcement, `--report=alloc` loop/escape/large-copy
+  remarks, parallel SHA-256 shard caching, and C99/C11 host headers
+  (`--emit-header`). Target kits and packagers (`tork targets`, `tork doctor`,
+  `tork kit`) build native executables, static/shared libraries, macOS
+  universal binaries, iOS XCFrameworks, Emscripten WebAssembly, and zero-POSIX
+  C99 projects for consoles and custom engines, plus hybrid dev/release
+  workflows and per-frame GC profiling via `hosts/torkhost`
+  ([docs/toolchain/aot.md](docs/toolchain/aot.md)).
 - **Safe and hardenable.** Host-controlled sandboxes (`tk_sandbox`,
   `tk_sandboxthread`, memory limits, interrupts), static `@pure`, `@nothrow`,
-  `@bounded`, host `effect`/`@effect`/`@forbid` boundaries, and erased
-  `@requires`/`@ensures` contracts checked by `tork check`, plus release
-  bytecode hardening (`--strip`, `--symbol-map`, `--mangle`, `--profile`,
-  `--encrypt`) ([docs/toolchain/build.md](docs/toolchain/build.md#release-hardening)).
+  `@bounded`, host `effect`/`@effect`/`@forbid` boundaries (including built-in
+  `@forbid(Alloc)`), and erased `@requires`/`@ensures` contracts checked by
+  `tork check`, plus release bytecode hardening (`--strip`, `--symbol-map`,
+  `--mangle`, `--profile`, `--encrypt`) and compiler-free locked AOT releases
+  (`--release` with `TORK_NO_COMPILER`)
+  ([docs/toolchain/build.md](docs/toolchain/build.md#release-hardening)).
 - **A full toolchain.** The `tork` command has a REPL, packages, bytecode
   bundles, a test runner, benchmarks, a formatter, a linter, a type checker
   (with `--json`, `--explain`, `--verify`, and `--stdio` for tools and coding
@@ -128,7 +141,8 @@ binds userdata and runs tasks per frame, `embed-game-engine` is a live-reloading
 |---|---|
 | `libtork/` | the drop-in core: runtime, standard library, `task`, compiler |
 | `batteries/` | optional libraries (Math, Concurrency, Foundation, IO, System, Testing, Logging, Inspect) |
-| `toolchain/` | the `tork` command and its tools |
+| `hosts/` | standard hybrid host library (`torkhost`) for combining AOT C modules and hot-reloadable VM modules in one `tk_State` |
+| `toolchain/` | the `tork` command, static checker, AOT C99 compiler, target kits and packagers |
 | `tests/` | conformance, unit, toolchain and fuzz suites |
 | `examples/` | example programs and C hosts |
 | `skills/` | bundled AI agent skill (`skills/tork/SKILL.md`) |

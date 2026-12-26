@@ -1,16 +1,17 @@
 # Deployment architecture
 
-This is a technical design reference for deployment beyond the current
-embedding and bytecode tools. The target kits, standard host, appended
-executables, native backend, mobile packaging, generated bindings, worker
-module and remote development interfaces described here are **not implemented**.
-Commands, types, paths, formats, budgets and defaults below are illustrative
-design constraints or alternatives, not available APIs or confirmed choices.
+Tork ships both a bytecode deployment path (`tork build`, `--c-array`, release
+hardening) and an ahead-of-time **Tork -> TIR -> C99** multi-target pipeline
+(`tork targets`, `tork doctor`, `tork kit`, `tork build --aot --target <id>
+--kind <kind>`, and the standard hybrid host `hosts/torkhost/`).
 
-For supported behavior, use [embedding](README.md), [builds](../toolchain/build.md),
-[packages](../toolchain/packages.md), [Task](../library/task.md) and
-[debugging](../toolchain/debug.md). In particular, current libtork has no native
-code generator. A native-product design would require that separate component.
+Higher-level app shells (Xcode/Gradle templates), generated Swift/Kotlin
+bindings, multi-threaded worker states, and remote device debug channels
+described in the later sections of this reference remain future design notes.
+
+For the supported CLI and embedding APIs, see [embedding](README.md),
+[builds](../toolchain/build.md), [packages](../toolchain/packages.md),
+[Task](../library/task.md), and [debugging](../toolchain/debug.md).
 
 ## Overview
 
@@ -18,13 +19,16 @@ code generator. A native-product design would require that separate component.
 
 | Piece | Available behavior |
 |---|---|
-| Bytecode | `tork build --bytecode file.tork`; bundles (`.tkb`) per package product; C arrays (`--c-array`) ([build.md](../toolchain/build.md)) |
+| Bytecode | `tork build --bytecode file.tork`; bundles (`.tkb`) per package product; C arrays (`--c-array`); release hardening (`--strip`, `--profile`, `--encrypt`, `--mangle`) ([build.md](../toolchain/build.md)) |
 | Bundle loading | `tkL_loadbundle` + `tkL_openrequire`, also in hosts built with `TORK_NO_COMPILER` |
-| Native compilation | No native backend or native-object command is available; native interfaces below are design sketches. |
+| Ahead-of-time C99 (`--aot`) | `Tork -> TIR -> C99` with automatic type/effect unboxing, C-header direct host calls (`--extern-header`), `struct` packed arrays, `@forbid(Alloc)` verification, parallel SHA-256 shard caching, and C99/C11 host headers (`--emit-header`) |
+| Targets & kits | `tork targets`, `tork doctor`, `tork kit build\|list\|clean` building content-addressed per-target kits under `$TORK_HOME/kits/` (with `-DTORK_NO_COMPILER` for `--release`) |
+| Multi-target packaging | `--kind exe\|lib\|shared\|xcframework\|web\|c-project` for macOS (including universal `lipo`), iOS XCFrameworks, Linux, Windows, Android, WebAssembly (`web-wasm32`), and zero-POSIX console/engine exports (`portable-c99`) |
+| Hybrid host (`hosts/torkhost/`) | `tork_host.h` (`libtorkhost.a`) hosts AOT C modules and hot-reloadable VM modules (`mode: .hybrid` in `Package.tork`) inside one `tk_State`, while `--release` locks all targets to AOT with zero `.tkb` bytecode |
 | Task scheduling | the host drives `tk_taskstep(L, now, budget)` and `tk_tasknext(L)` ([task.md](../library/task.md)) |
-| WebAssembly | the Playground at [tork-lang.org](https://tork-lang.org): libtork + batteries built with Emscripten in a Web Worker |
+| WebAssembly | Playground at [tork-lang.org](https://tork-lang.org) and AOT `--target web-wasm32` (`emcc -fwasm-exceptions -sSUPPORT_LONGJMP=wasm`) |
 | Debugger | `tork debug`, `tork debug --dap`, in the `tork` process |
-| Platforms | See the current [embedding guide](README.md) and build configuration for available host builds. |
+| Platforms | See [embedding](README.md) and `tork targets` for the complete list of supported host and cross targets. |
 
 ### Architecture sketch
 

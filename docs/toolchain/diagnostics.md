@@ -232,6 +232,7 @@ the lint findings in its source results.
 | `W1029` | `EmptyCatch` | warning |
 | `W1030` | `UnusedParameter` | off |
 | `W1031` | `PreferForIn` | warning |
+| `W1032` | `AllocInLoop` | off |
 
 ## Inactive and internal allocations
 

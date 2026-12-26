@@ -106,3 +106,71 @@ when compiling `libtork` (including the bootstrap `embed` tool or
 `tork symbolicate <map> [trace-file]` reads crash text from `trace-file` (or
 stdin) and replaces stripped `<chunk>#<bcid>+<pc>` frames and mangled names
 using the off-device `.map` file.
+
+## Ahead-of-time C99 compilation (`--aot`)
+
+See [aot.md](aot.md) for the complete AOT guide (automatic specialization,
+`struct` packed arrays, `@forbid(Alloc)` zero-GC budgets, `--extern-header`
+automatic C host bindings, `--emit-header`, multi-target kits, and hybrid
+hot reload).
+
+`tork build --aot` compiles a single `.tork` file or a package's products
+ahead of time into portable C99 (`Tork -> TIR -> C99`) and links a native
+executable against `libtork`, `libtork_aot`, and the batteries:
+
+```sh
+tork build --aot file.tork [-o out]
+tork build --aot --emit-c build/out file.tork
+tork build --aot --keep-c [file.tork] [-o out]
+```
+
+| Flag | Effect |
+|---|---|
+| `--aot` | lowers canonical chunks through `TIR` to portable C99 and compiles/links with `$CC` (default `cc`) |
+| `--emit-c <dir>` | writes generated C99 module files (`mod_*.c`), cross-module leaf header (`tork_inlines.h` for packages), entry harness (`tork_aot_main.c`), and `tork_aot.h` into `<dir>` without invoking a C compiler |
+| `--keep-c` | retains the intermediate generated C99 directory alongside the linked binary |
+| `--interrupts=on\|off` | controls loop-back-edge interrupt polling (`on` by default, automatically elided in statically bounded `for` loops; `off` omits all loop interrupt checks for trusted game/release builds) |
+| `--no-specialize` | disables type/effect unboxing and direct-call specialization, emitting uniform boxed `tk_Value` code |
+| `--report=alloc` | prints `note[aot]` remarks for surviving heap allocations inside loops, escaped/boxed `struct` values (with exact escape line and reason), and large (`> 64 B`) `struct` copies inside loops |
+| `--extern-header <path>` | `#include`s a C host header and automatically lowers matching standard C `snake_case` prototypes (`arena_set_wave(...)` → `Arena.setWave`, top-level `add_fast(...)` → `addFast`, or `TORK_HOST(Mod, member)` / `TORK_HOST_GLOBAL(member)`) to direct zero-marshal C99 calls (auto-detecting leading `tk_State *L` with zero Tork annotations) |
+| `--kind exe\|lib\|shared\|xcframework\|web\|c-project` | selects output kind: executable (`exe`, default), static library (`lib`), shared library (`shared`), Apple XCFramework (`xcframework`), Emscripten WebAssembly (`web`), or zero-POSIX portable C99 project (`c-project`) |
+| `--target <id>` | selects a target profile (`macos-arm64`, `macos-x64`, `macos`, `ios-arm64`, `iossim-arm64`, `ios`, `android-arm64`, `android-x64`, `android`, `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`, `web-wasm32`, `portable-c99`; defaults to the host target) |
+| `--debug` / `--release` | selects dev (`--debug`, default; preserves `mode: .hybrid` VM modules) or locked ship (`--release`; compiles all targets to C99, links the `TORK_NO_COMPILER` kit, embeds zero `.tkb` bytecode, and omits `loadString`) |
+| `--modding` | with `--release`, links the modding kit so sandboxed `loadString` remains available for user mods |
+| `--emit-header <file.h>` | generates a self-contained C99/C11 host header with `typedef struct` layouts (`_Static_assert`-checked) for `public struct` types and direct typed C entrypoints for `public func`s |
+| `--shards=auto\|<N>` | controls multi-module C99 shard partitioning (`auto`: 1 shard per module in dev, weighted up to `min(cores, 16)` in `-O 2`) |
+| `--no-cache` | bypasses the content-addressed SHA-256 object cache under `.build/aot-cache/` |
+
+`tork build --aot` caches compiled shard `.o` files under `.build/aot-cache/`
+keyed on a SHA-256 digest of the target, configuration, compiler version, flags,
+emitted shard C, and headers, compiling only cache misses in parallel. Run
+`tork cache clean` to remove `.build/aot-cache/`.
+
+`--aot` honors `-O 0|1|2` and `--strip`, and rejects bytecode-only flags
+(`--c-array`, `--profile`, `--encrypt`). When linking locally, `tork` resolves
+the static libraries from a matching target kit under `$TORK_HOME/kits/`,
+`$TORK_LIB_DIR`, or relative to the `tork` binary's build directory.
+
+### Multi-target toolchains and kits
+
+```sh
+tork targets [--json]
+tork doctor [--json] [--write]
+tork kit build <target> [--debug|--release|--modding]
+tork kit list [--json]
+tork kit clean
+```
+
+- `tork targets` lists all supported target profiles, their supported `--kind`
+  outputs, and the host default.
+- `tork doctor` probes installed C99/SDK toolchains (Apple Clang/Xcode SDKs,
+  Emscripten `emcc`, Android NDK, host `cc`/`ar`) and with `--write` persists
+  `$TORK_HOME/toolchains.json`.
+- `tork kit build` compiles `libtork` (with `-DTORK_NO_COMPILER` for
+  `--release`), `libtork_aot.a`, `libtorkhost.a`, and the batteries for a
+  target into a content-addressed kit under
+  `$TORK_HOME/kits/<version>/<target>/<config>-<hash>/`.
+- `--target portable-c99 --kind c-project` emits a self-contained, zero-POSIX
+  C99 directory (`src/`, `include/`, `CMakeLists.txt`, `sources.json`) ready to
+  drop into console SDKs (Switch, PS5, Xbox), Unreal, Godot, or custom C/C++
+  build systems.

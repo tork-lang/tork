@@ -1,0 +1,142 @@
+# AOT Compiler, `struct` Layouts, C Interop & Allocation Visibility Reference
+
+`tork build --aot` lowers canonical Tork chunks through TIR into portable ISO C99 (`Tork -> TIR -> C99`) linked against `libtork` and `libtork_aot.a`. There are **zero AOT-only annotations**: specialization, finite-loop fast paths, packed `struct` arrays, and direct C host calls happen automatically from ordinary Tork types and C headers.
+
+---
+
+## 1. Automatic Specialization & Dual-ABI
+
+- **Scalar unboxing:** Concrete `Double` -> `double`, `Int` -> `int64_t` (wrapping arithmetic preserved), `Bool` -> `int`, `Vector` -> 12-byte `tka_Vec3`.
+- **Dual-ABI gradual typing:** Eligible functions emit both a typed C fast path (`pN_fast`, `static inline` for small leaves) and a boxed VM fallback (`pN_boxed(tk_State *L)`). Dynamic `Any` / VM callers enter a tag-guard thunk that runs `pN_fast` when runtime tags match and falls back to `pN_boxed` otherwise.
+- **Direct `<math.h>`:** Unshadowed `Math.sin`, `cos`, `tan`, `sqrt`, `abs`, `floor`, `ceil`, `round`, `min`, `max`, `clamped`, `atan2`, `exp`, `log`, `pow`, `sign` lower to `<math.h>` guarded by `TKI_TF_SAFEENV`.
+- **Automatic bounded-loop fast paths:** Finite numeric `for` loops (`for i in 1...n`, `for i in 1..<n`) in non-recursive functions automatically elide loop interrupt polls and compile as flat fast-ABI C99 functions. Unbounded `while`/`repeat` loops poll `g->interruptreq` unless `--interrupts=off` is passed.
+- **Coroutines:** Non-yielding functions compile as plain C99 functions; yielding functions emit resumable continuation state machines (`pN_cont`).
+
+---
+
+## 2. Value Types (`struct`) & Packed Arrays (`[MyStruct]`)
+
+```swift
+struct Vec2 {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+
+struct Bullet {
+    var pos: Vec2 = Vec2(x: 0.0, y: 0.0)
+    var vx: Double = 1.5
+    var vy: Double = -0.25
+    var dmg: Int = 10i
+    var active: Bool = true
+
+    func speedSq() -> Double { vx * vx + vy * vy }
+}
+```
+
+- **Allowed field types:** `Double`, `Int`, `Bool`, `Vector`, and nested `struct` (no cycles, no `String`/table/class/function fields).
+- **Disallowed on `struct`:** superclass inheritance (`E1130`), `deinit` (`E1125`), `subscript`, and `override` (`E1175`).
+- **Semantics:** Value-copy on assignment (`var b = a`), argument pass, return, and `var item = arr[i]` in **both** VM and AOT. Indexed field updates (`arr[i].pos.x += dt`) mutate in place without copying.
+- **AOT lowering:** Local `struct`s compile to C99 stack structs (0 B GC); typed `[Bullet]` arrays compile to contiguous `tka_PackedArr` buffers with direct `append`, `#arr`, `removeLast`, `removeAll`, and transparent `Any` boundary metamethods.
+- **Size rule of thumb:** Keep hot-path structs `<= 64 B` (<= 8 `Double`s). Structs over 64 B are flagged in `tork lsp` hover and `tork build --aot --report=alloc` when copied or passed by value inside loops; prefer updating elements in place inside `[MyStruct]` or using `class` for large mutable objects.
+
+---
+
+## 3. Direct C99 Host Bindings (`--extern-header`)
+
+Pass a C header via `--extern-header <host.h>` to `tork build --aot` or `tork disasm --tir`:
+
+```c
+/* host_extern.h */
+#include "tork.h"
+
+/* Standard C snake_case auto-maps to Module.camelCase:
+   arena_heal     -> Arena.heal
+   arena_set_wave -> Arena.setWave
+   Leading tk_State *L is auto-detected! */
+void arena_heal(tk_State *L, double amount);
+void arena_set_wave(tk_State *L, double wave);
+
+/* Plain C functions without tk_State *L also auto-bind (global or Module.member): */
+static inline double fast_mix(double a, double b) { return a * 2.0 + b; }
+
+/* Optional C-side mapping macros (empty macros in tork.h) for non-matching C names: */
+TORK_HOST(Arena, shake) void engine_camera_shake(tk_State *L, double amount);
+TORK_HOST_GLOBAL(logTick) void custom_log_tick(int64_t frame);
+```
+
+- **Supported direct ABI types:** `double` (`Double`), `int64_t`/`tk_Integer` (`Int`), `int`/`bool`/`_Bool` (`Bool`), `const char *` (`String`, runtime tag-guarded), `tka_Vec3` (`Vector`), and `void` return.
+- When `types.tork` is present, AOT cross-checks parameter counts/types and inherits `@pure`/`@nothrow`; incompatible or variadic signatures safely stay on the VM C-API bridge.
+
+---
+
+## 4. Exporting Tork to C/C++/Swift/Rust (`--emit-header`)
+
+```sh
+tork build --aot -O 2 --kind lib --emit-header sim.h sim.tork -o libsim.a
+```
+
+Emits a self-contained C99/C11 header with:
+- `typedef struct tork_<Name>` + C11 `_Static_assert(sizeof(...))` and `offsetof(...)` for every `public struct`.
+- Direct typed C99 entrypoints (`tork_<mod>_<func>(...)`) for eligible `public func`s (structs passed via `const tork_<Name> *`).
+- Module loader `tork_<mod>_load(tk_State *L, int env_idx)`.
+
+---
+
+## 5. Spotting Allocations, Boxed Escapes & Large Struct Copies
+
+Use Tork's four zero-annotation visibility layers together:
+
+1. **Editor (`tork lsp`):**
+   - `struct` emits semantic token `"struct"` and `SymbolKind.Struct` (`23`).
+   - Hover shows `struct` byte size (and warns when `> 64 B`), `class` heap-reference status (+ `consider struct` when all fields are scalar/struct), and function inferred `Alloc` vs `zero-alloc`.
+2. **Opt-in lint rule (`AllocInLoop` / `W1032`):**
+   - Enable in `.torkrc` (`{"lint": {"AllocInLoop": "warning"}}`) for gameplay/hot-path folders.
+   - Flags table/array literals, string `..`/`..=`/interpolation, closures/nested `func`, and `class` (not `struct`) constructors inside `for`/`while`/`repeat` loops.
+3. **AOT remarks (`tork build --aot --report=alloc`):**
+   - Prints `file:line: note[aot]: ...` after TIR specialization for:
+     - Surviving heap allocations inside loops (with `all fields are scalar; consider 'struct'` on eligible classes);
+     - Boxed/escaped `struct`s with the exact escape line and reason (`passed to dynamic or non-specialized call`, `stored in untyped table or array`, etc.);
+     - Large `struct` (`> 64 B`) value copies and by-value calls inside loops;
+     - One-line module summary (`alloc summary: N loop heap allocation(s), M boxed struct(s), K large struct copy(s) in loops`).
+4. **Dev-mode frame GC profiler (`hosts/torkhost/include/tork_host.h`):**
+
+```c
+#include "tork_host.h"
+
+tkh_FrameProfiler prof;
+tkh_frame_profiler_attach(L, &prof, 0, NULL, NULL); /* 0 B strict budget; warns to stderr */
+
+tkh_frame_begin(&prof);
+/* run per-frame Tork tick */
+if (tkh_frame_end(L, &prof)) {
+    /* prof.stats.bytes, prof.stats.allocs, prof.stats.hot_type ("table"/"string"/...) */
+}
+
+tkh_frame_profiler_detach(L, &prof);
+```
+
+---
+
+## 6. Multi-Target Builds, Kits, Shard Caching & Hybrid Hot Reload
+
+```sh
+tork targets [--json]                         # 15 canonical target profiles
+tork doctor [--json] [--write]                # probe clang, Xcode/iOS SDK, Android NDK, emcc
+tork kit build <target> [--debug|--release|--modding]
+tork kit list [--json] | clean
+tork cache clean                              # clear .build/aot-cache/ SHA-256 shard cache
+```
+
+| Target ID | Output kinds (`--kind`) | Notes |
+|---|---|---|
+| `macos-arm64`, `macos-x64`, `macos` | `exe`, `lib`, `shared` | `macos` builds universal `lipo` binary |
+| `ios-arm64`, `iossim-arm64`, `ios` | `lib`, `xcframework` | `ios` bundles device + simulator XCFramework + `module.modulemap` |
+| `android-arm64`, `android-x64`, `android` | `lib`, `shared` | Android NDK JNI-ready `.so` |
+| `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64` | `exe`, `lib`, `shared` | Desktop/server native |
+| `web-wasm32` | `web`, `lib` | Emscripten `.js` + `.wasm` |
+| `portable-c99` | `c-project` | Zero-POSIX ISO C99 + `CMakeLists.txt` + `sources.json` (consoles/engines) |
+
+Build configurations:
+- **`--debug` (default):** Keeps line info and `mode: .hybrid` VM modules for live reload via `tkh_reload_module` (preserving AOT core state across reloads with transactional rollback on error).
+- **`--release`:** Compiles all targets (including `.hybrid`) to AOT C99, links the `TORK_NO_COMPILER` kit, embeds 0 `.tkb` bytecode, and omits `loadString`.
+- **`--release --modding`:** Same locked AOT release for app code, while keeping sandboxed `loadString` for user mods.

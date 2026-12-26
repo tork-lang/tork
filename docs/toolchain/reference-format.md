@@ -199,7 +199,7 @@ against the installed compiler:
 | `func f() -> Int { return 1 }` | `return 1i` | `tork check`: `E1002` `'Double' is not 'Int'` |
 | `items[0]` | `items[1]` | **nothing**: runs and gives `nil` |
 | `a.count` | `#a` or `a.count()` | **nothing** on an untyped value (gives `nil`); `E1002` on a typed one, with a message about types, not about `count` |
-| `struct Point { … }` | `class Point { … }` (a reference) | compile error `E1067` "expected a newline or ';' after the statement, found 'Point'": correct but not explanatory |
+| `struct Box { var name: String }` | `class Box { var name: String }` (a reference) | `tork check`: `E1175` `struct` stored properties must be scalar (`Double`, `Int`, `Bool`, `Vector`) or nested `struct` |
 | `x++` | `x += 1` | compile error `E1067` "expected an expression, found '+'" |
 | `5 & 3` | `Bit32.bitAnd(5, 3)` | compile error `E1067`; bit operations use named functions |
 
@@ -207,10 +207,9 @@ Three kinds of rows:
 
 - **Precise diagnostics** (`E1014`, `W1013`, `E1120`): the reference cites
   the code.
-- **Generic diagnostics** (`E1067` for `struct`, `x++`, `&`): the reference
+- **Generic diagnostics** (`E1067` for `x++`, `&`): the reference
   shows the error and the fix. A targeted message would help agents
-  self-correct ("Tork has no `struct`: use `class`; instances are
-  references"). Each would be a new catalog allocation with its own wording,
+  self-correct. Each would be a new catalog allocation with its own wording,
   an unresolved design choice ([Design alternatives](#design-alternatives)).
 - **No diagnostic** (`items[0]`, `.count` on untyped values): the reference
   shows the behavior (the program runs and prints `nil`). A lint rule could

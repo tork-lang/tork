@@ -29,7 +29,7 @@ core form. Nothing is slower.
 | [Functions and closures](functions.md) | functions, varargs, multiple results, closures |
 | [Attributes, effects and contracts](attributes-effects-contracts.md) | `@pure`, `@nothrow`, `@bounded`, `effect`, `@effect`, `@forbid`, `@requires`, `@ensures` |
 | [Control flow](control-flow.md) | conditionals, optionals, loops, `switch` |
-| [Types](types.md) | `class`, `enum`, `extension`, `protocol`, method calls, metamethods, `deinit` |
+| [Types](types.md) | `class`, `struct`, `enum`, `extension`, `protocol`, method calls, metamethods, `deinit` |
 | [Values](values.md) | numbers, integers, collections, strings |
 | [Errors](errors.md) | `throw`, `do`/`catch`, `try?` |
 | [Concurrency](concurrency.md) | `async`/`await`, tasks |
@@ -46,7 +46,7 @@ Swift features Tork does not take, and features left out on purpose:
 | Checking modes (strict, nonstrict, nocheck) | The type checker has one gradual mode ([tork check](../toolchain/check.md)). |
 | Comment directives for optimization or checking modes | Settings live in `.torkrc` and the host's options. |
 | `@native`, `@checked`, `@deprecated` attributes | As above. |
-| Value semantics (copy on assign) | A copy on every assignment and argument pass, which the core form never pays. |
+| Copy-on-write collections (`[T]`, `[K: V]`) | Copying arrays/tables on mutation adds refcount overhead that the core table form never pays; `class` and tables stay reference-semantic, while `struct` provides opt-in value semantics for flat scalar data ([`struct`](types.md#struct)). |
 | Computed properties and property observers (`willSet`/`didSet`) | Each would need an `__index`/`__newindex` function on the type. `subscript` ([Metamethods in type declarations](types.md#metamethods-in-type-declarations)) already provides those functions explicitly. |
 | `defer` | Running cleanup during error unwinding needs a handler record on every scope that uses it. |
 | String `+` | `+` and `..` stay separate. Merging them would also stop `a .. b .. c` from compiling to one concatenation. |

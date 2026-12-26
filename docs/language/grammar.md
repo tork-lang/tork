@@ -10,10 +10,14 @@ stmt         = decl | "return" [ exprlist ] | "break" | "continue"
              | "throw" expr | ifstmt | guardstmt | whilestmt | repeatstmt
              | forstmt | switchstmt | dostmt | assign | callexpr ;
 
-decl         = [ "@discardableResult" ] [ "public" | "private" ]
-               ( binding | funcdecl | classdecl | enumdecl | extdecl
-               | protodecl | aliasdecl | typefuncdecl )
+decl         = { attr } [ "public" | "private" ]
+               ( binding | funcdecl | classdecl | structdecl | enumdecl
+               | extdecl | protodecl | aliasdecl | typefuncdecl | effectdecl )
              | importdecl ;
+attr         = "@discardableResult" | "@pure" | "@nothrow" | "@bounded"
+             | ( "@effect" | "@forbid" ) "(" name { "," name } ")"
+             | ( "@requires" | "@ensures" ) "(" expr [ "=>" expr ] ")" ;
+effectdecl   = "effect" name ;
 binding      = [ "async" ] ( "let" | "var" ) bindtarget [ ":" type ] [ "=" exprlist ]
                { "," bindtarget [ ":" type ] [ "=" exprlist ] } ;
 bindtarget   = name | "(" name { "," name } ")" ;
@@ -35,10 +39,11 @@ subscriptdecl= "subscript" "(" params ")" [ "->" type ]
                "{" ( "get" block [ "set" block ] | "set" block "get" block ) "}" ;
 
 classdecl    = "class"  name [ generics ] [ ":" typelist ] "{" { member sep } "}" ;
+structdecl   = "struct" name [ ":" typelist ] "{" { member sep } "}" ;
 enumdecl     = "enum"   name [ ":" type ] [ ":" typelist ] "{" { enummember sep } "}" ;
 extdecl      = "extension" name [ ":" typelist ] "{" { member sep } "}" ;
 protodecl    = "protocol" name [ generics ] [ ":" typelist ] "{" { protomember sep } "}" ;
-member       = [ "@discardableResult" ] [ "private" ]
+member       = { attr } [ "private" ]
                ( [ "static" ] binding | funcdecl | initdecl | deinitdecl | opdecl | subscriptdecl ) ;
 deinitdecl   = "deinit" block ;
 enummember   = "case" enumcase { "," enumcase } | member ;

@@ -149,7 +149,7 @@ print(heroX)
 
 ### Standard library and battery effects
 
-The standard library declares six global effects in its checker definitions
+The standard library declares seven global effects in its checker definitions
 (`toolchain/check/types.tork`), available in every file without an import, and
 batteries declare their own domain effects:
 
@@ -161,6 +161,7 @@ batteries declare their own domain effects:
 | `Debug` | stdlib (global) | `Debug.info`, `Debug.traceback` |
 | `Task` | stdlib (global) | `Task`, `Task.spawn`, `Task.delay`, `Task.sleep`, `Task.yield`, `Task.await`, `Task.isCancelled`, `TaskHandle.cancel`, `Concurrency.TaskGroup`, `Concurrency.withTimeout` |
 | `Coroutine` | stdlib (global) | `Coroutine.*` |
+| `Alloc` | stdlib (global) | Heap allocations: table/array literals, `class` construction (excluding `struct`), string concatenation/interpolation, closures, and allocating stdlib/buffer operations (`Buffer(...)`, `table.append`, `table.insert`, `table.concat`, `table.clone`, `String(...)`, `string.sub`, etc.) |
 | `Random` | `Math` | Global RNG (`Math.random`, `Math.seedRandom`, `Math.shuffle`, `Math.shuffled`, `Math.randomElement`) and `Foundation.UUID()`; isolated seeded `Math.RandomGenerator` instances do not carry `Random` |
 | `IORead` | `IO` | Reading files, listing directories, querying attributes, reading handles |
 | `IOWrite` | `IO` | Writing, creating, removing, moving or copying files/directories, writing/flushing handles |
@@ -189,6 +190,32 @@ func dampedSpeed(_ current: Double, _ target: Double, _ dt: Double) -> Double {
 
 print(dampedSpeed(0, 10, 0.25))
 ```
+
+## Zero-GC budgets (`@forbid(Alloc)`)
+
+Because `Alloc` is a built-in global effect, any hot-path function can declare
+`@forbid(Alloc)` to prohibit GC heap allocations across its entire call graph:
+
+```swift
+struct Particle {
+    var x: Double = 0.0
+    var vx: Double = 1.0
+}
+
+@pure
+@bounded
+@forbid(Alloc)
+func advance(_ p: Particle, _ dt: Double) -> Double {
+    return p.x + p.vx * dt
+}
+
+let p = Particle(x: 2.0, vx: 4.0)
+print(advance(p, 0.5))   // 4
+```
+
+Both `tork check` (`E1179`) and `tork build --aot` verify that no table/array
+literal, boxed `class` allocation, string concatenation, closure capture, or
+allocating helper is reachable from a `@forbid(Alloc)` function.
 
 ## Contracts (`@requires` and `@ensures`)
 
@@ -287,11 +314,49 @@ let model: DamageModel = HalfArmor()
 print(model.apply(30))
 ```
 
+## Value types (`struct`) and zero-GC budgets (`@forbid(Alloc)`)
+
+Declaring a `struct` defines a flat, fixed-layout value type whose stored
+properties are limited to scalar value types (`Double`, `Int`, `Bool`,
+`Vector`, or nested `struct` types), with no superclass, no `deinit`, and no
+`subscript`:
+
+```swift
+struct Bullet {
+    var x: Double = 0.0
+    var y: Double = 0.0
+    var vx: Double = 0.0
+    var vy: Double = 0.0
+}
+
+@bounded
+@forbid(Alloc)
+func stepBullets(_ bullets: [Bullet], _ count: Double, _ dt: Double) {
+    for i in 1...count {
+        bullets[i].x += bullets[i].vx * dt
+        bullets[i].y += bullets[i].vy * dt
+    }
+}
+```
+
+- In VM mode (`tork run`), `struct` values copy their fields (including nested
+  `struct` fields) on assignment and argument passing, preserving value
+  semantics without modifying the VM.
+- In AOT mode (`tork build --aot`), `struct` locals lower to stack C99 structs
+  (zero heap allocation), typed `[Bullet]` arrays lower to contiguous packed
+  C99 buffers with in-place field mutation, and `public struct` layouts can be
+  exported to C/C++/Swift/Rust hosts via `--emit-header`.
+- `@forbid(Alloc)` is verified statically by `tork check` (`E1179`) and
+  re-verified after lowering in `tork build --aot` so a zero-GC frame loop
+  cannot silently retain any heap allocation. Because `@pure` checks
+  referential transparency rather than memory allocation, `@pure` functions may
+  still allocate local values unless they also declare `@forbid(Alloc)`.
+
 ## Under the hood
 
 | Construct | Compiles to | Cost |
 |---|---|---|
 | `@discardableResult` | nothing: only the checker reads it | zero |
-| `@pure`, `@nothrow`, `@bounded`, `effect`, `@effect`, `@forbid` | nothing: checked statically, erased from bytecode | zero |
+| `@pure`, `@nothrow`, `@bounded`, `effect`, `@effect`, `@forbid` | nothing: checked statically, erased from bytecode (purely optional safety checks; `--aot` infers unboxed fast paths and bounded `for` loops automatically) | zero |
 | `@requires`, `@ensures` (default) | nothing: erased like type annotations | zero |
 | `@requires`, `@ensures` (`--check-contracts`) | runtime checks at function entry and `return` | opt-in |

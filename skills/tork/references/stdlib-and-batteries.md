@@ -16,7 +16,7 @@
 
 ## Global Capability Effects
 
-`Console`, `Clock`, `DynamicLoad`, `Debug`, `Task`, `Coroutine` are built-in global effects usable with `@forbid(...)` without any `import`.
+`Alloc`, `Console`, `Clock`, `DynamicLoad`, `Debug`, `Task`, `Coroutine` are built-in global effects usable with `@forbid(...)` without any `import`.
 
 ## Optional Batteries (require `import`)
 
@@ -28,6 +28,11 @@
 - **`Testing`**: `suite`, `test`, `beforeEach`, `afterEach`, `benchmark`, `expect`, `expectEqual`, `expectNotEqual`, `expectNil`, `expectNotNil`, `expectApproximatelyEqual`, `expectThrows`, `expectThrowsAsync`, `expectNoThrow`, `fail`, `skip`.
 - **`Logging`** (`effect Log`): `enum LogLevel` (`.trace`..`.critical`, `LogLevel.parse`, `LogLevel.rank`), typed `Logger`, `LoggingSystem`, `StreamLogHandler` (`@effect(Console, Clock)`), `MultiplexLogHandler`, `NoOpLogHandler` (`@pure @bounded`).
 - **`Inspect`**: `describe` (`@nothrow @bounded`, exact sparse/mixed table display, `Math.infinity`), `dump` (`@discardableResult @effect(Console)`).
+
+## Standard Hybrid Host (`hosts/torkhost/include/tork_host.h`, pure C99)
+
+- **Hybrid lifecycle:** `tkh_open_product(L, &prod)` registers AOT C modules, hot-reloadable VM modules, libraries, and aliases in one `tk_State`; `tkh_run_entry(L, &prod, argc, argv)` runs the entry and drives tasks; `tkh_reload_module(L, &prod, name)` / `tkh_reload_source(L, name, chunk, src, len)` transactionally hot-reload a `.hybrid` module while preserving AOT core state.
+- **Dev-mode frame GC profiler:** `tkh_frame_profiler_attach(L, &prof, budget_bytes, warn_fn, ud)`, `tkh_frame_begin(&prof)`, `tkh_frame_end(L, &prof)`, `tkh_frame_profiler_detach(L, &prof)`. Measures per-frame bytes/allocs broken down by `table`, `string`, `closure`, `userdata`, and `other`, computes `hot_type`, and warns when `bytes > budget_bytes`.
 
 ## Coordinates Cheat Sheet
 

@@ -33,7 +33,7 @@ let d = Vec2.dot(v, .zero)      // see language/types.md for implicit members
   ([Argument labels](functions.md#argument-labels)), and so does an `init`:
   a property with a default can be left out anywhere. A nil argument keeps
   the default.
-- A class is a reference, like every table. Assignment does not copy ([Not in Tork](README.md#not-in-tork)).
+- A class is a reference, like every table. Assignment does not copy (use [`struct`](#struct) for flat value-copy semantics).
 - `let` on a stored property is enforced by the compiler where it can see the
   assignment (inside the type's own methods and in the same module), and by
   the optional type checker elsewhere. It is not enforced at runtime.
@@ -192,6 +192,43 @@ let c = (make)(3)                        // ["circle", 3], an instance of Shape
 |---|---|---|
 | `public` enum, or one used as a value | one store into the type table per case, and one closure per case with associated values | at load only |
 | any other enum | no case entries | none |
+
+## `struct`
+
+A `struct` declares a flat, fixed-layout value type whose stored properties are
+typed scalars (`Double`, `Int`, `Bool`, `Vector`) or other `struct` types, with
+no superclass inheritance, no `deinit`, and no `subscript`:
+
+```swift
+struct Bullet {
+    var x: Double = 0.0
+    var y: Double = 0.0
+    var vx: Double = 0.0
+    var vy: Double = 0.0
+}
+
+var a = Bullet(x: 1.0, y: 2.0, vx: 3.0, vy: 4.0)
+var b = a
+b.x += b.vx
+print(a.x, b.x)   // 1	4
+```
+
+- **Value semantics in both VM and AOT.** Assigning a `struct`, passing it as a
+  function argument, or storing it into a collection copies its fields (including
+  nested `struct` fields), so mutating `b` never mutates `a`.
+- **Flat C99 layouts under `tork build --aot`.** `struct` locals lower directly
+  to C99 stack structs with zero GC heap allocation, and arrays typed `[Bullet]`
+  lower to contiguous packed C struct buffers (`tka_PackedArr`) rather than
+  tables of boxed objects.
+- `public struct` types are exported directly in C99/C11 host headers generated
+  by `tork build --aot --emit-header` with `_Static_assert` layout checks.
+- **Keep structs compact.** Because `struct` values copy on assignment and
+  call, keep hot-path structs at or below 64 bytes (or pass `[MyStruct]` arrays
+  and update elements in place). Hovering in `tork lsp` displays each `struct`'s
+  byte size and flags structs over 64 B, `tork build --aot --report=alloc`
+  reports boxed escapes, loop heap allocations, and large `struct` copies inside
+  loops, and the opt-in `AllocInLoop` (`W1032`) lint rule flags loop allocations
+  in editors ([Spotting allocations](../toolchain/aot.md#spotting-allocations-struct-vs-class-and-large-struct-copies)).
 
 ## `extension` and `protocol`
 

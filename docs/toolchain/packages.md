@@ -70,13 +70,16 @@ Products, dependencies and targets are enum case values
 | `.executable(name: n, targets: [t])` | a product: an executable built from target `t` |
 | `.library(name: n, targets: [t, ...])` | a product: a library of those targets |
 | `.package(path: p)` | a dependency: the package in the folder `p`, relative to this one's ([Dependencies](#dependencies)) |
-| `.executable(name: n, dependencies: [...])` | a target in `Sources/n/` with a `main.tork` |
-| `.library(name: n, dependencies: [...])` | a target in `Sources/n/` |
+| `.executable(name: n, dependencies: [...], mode: .aot\|.hybrid)` | a target in `Sources/n/` with a `main.tork`; optional `mode:` selects AOT or hybrid VM hot-reload in `--aot --debug` builds |
+| `.library(name: n, dependencies: [...], mode: .aot\|.hybrid)` | a target in `Sources/n/`; optional `mode:` defaults to `.aot` |
 | `.test(name: n, dependencies: [...])` | a target in `Tests/n/` |
 
-An unknown case, a target whose folder is missing, a dependency on a target
-that does not exist or a cycle among dependencies is an error that names the
-manifest.
+An unknown case, an unknown `mode:`, a target whose folder is missing, a
+dependency on a target that does not exist or a cycle among dependencies is an
+error that names the manifest. In `--aot --debug` builds, `.aot` targets
+compile to native C99 while `.hybrid` targets stay hot-reloadable inside the
+same `tk_State` via `torkhost`. In `--aot --release` builds, all targets
+compile to locked native C99 with zero `.tkb` bytecode payload.
 
 ## Dependencies
 

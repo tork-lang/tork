@@ -1444,7 +1444,7 @@ print(Buffer("abc").count())   // 3
 ### Buffer.count
 
 ```swift
-@pure @bounded count: (Double) -> Buffer
+@pure @bounded @effect(Alloc) count: (Double) -> Buffer
 ```
 
 Returns a zero-filled buffer, written `Buffer(count: n)`.
@@ -1482,7 +1482,7 @@ print(Buffer.packedSize(format: "<i4d"))   // 12
 ### Buffer.packing
 
 ```swift
-@pure @bounded packing: (String, Any...) -> Buffer
+@pure @bounded @effect(Alloc) packing: (String, Any...) -> Buffer
 ```
 
 Packs values into a buffer, written `Buffer(packing: f, ...)`.
@@ -1989,7 +1989,7 @@ print("Hello".uppercased())   // HELLO
 ### t.append
 
 ```swift
-@bounded append: <V>([V], V) -> ()
+@bounded @effect(Alloc) append: <V>([V], V) -> ()
 ```
 
 Adds a value at the end of an array.
@@ -2009,7 +2009,7 @@ print(xs.joined(separator: ","))   // 1,2,3
 ### t.appendContents
 
 ```swift
-@bounded appendContents: <V>([V], of: [V]) -> ()
+@bounded @effect(Alloc) appendContents: <V>([V], of: [V]) -> ()
 ```
 
 Adds the elements of another array at the end, written `xs.appendContents(of: ys)`.
@@ -2048,7 +2048,7 @@ print([1, 2].contains(2), [1, 2].contains(3))   // true false
 ### t.copy
 
 ```swift
-@pure @bounded copy: <T>(T) -> T
+@pure @bounded @effect(Alloc) copy: <T>(T) -> T
 ```
 
 Returns a shallow copy of a table, with the same metatable.
@@ -2081,7 +2081,7 @@ print([a: 1, b: 2].count(), [1, 2, 3].count())   // 2 3
 ### t.dropFirst
 
 ```swift
-@pure @bounded dropFirst: <V>([V], Double?) -> [V]
+@pure @bounded @effect(Alloc) dropFirst: <V>([V], Double?) -> [V]
 ```
 
 Returns an array without its first elements.
@@ -2099,7 +2099,7 @@ print([1, 2, 3].dropFirst().joined(separator: ","))   // 2,3
 ### t.dropLast
 
 ```swift
-@pure @bounded dropLast: <V>([V], Double?) -> [V]
+@pure @bounded @effect(Alloc) dropLast: <V>([V], Double?) -> [V]
 ```
 
 Returns an array without its last elements.
@@ -2136,7 +2136,7 @@ print(["a", "b"].firstIndex(of: "b"))   // 2
 ### t.insert
 
 ```swift
-@bounded insert: <V>([V], V, at: Double) -> ()
+@bounded @effect(Alloc) insert: <V>([V], V, at: Double) -> ()
 ```
 
 Inserts a value at a position, written `xs.insert(v, at: i)`.
@@ -2172,7 +2172,7 @@ print([:].isEmpty(), [1].isEmpty())   // true false
 ### t.joined
 
 ```swift
-@pure @bounded joined: ([Any], separator: String?) -> String
+@pure @bounded @effect(Alloc) joined: ([Any], separator: String?) -> String
 ```
 
 Returns the elements' text joined, written `xs.joined(separator: sep)`.

@@ -16,12 +16,17 @@ debugger.
 | `tork run [--check-contracts] file.tork [args...]` | compiles the file in memory and runs it (`--check-contracts` enables runtime `@requires`/`@ensures` checks) |
 | `tork run --bytecode file.tkb [args...]` | runs a bytecode file or bundle; bytecode is trusted ([Sandbox](../embedding/sandbox.md)), so without `--bytecode` a file holding it is refused |
 | `tork run [product] [args...]` | in a package, runs an executable product ([Running](packages.md#running)) |
-| `tork build [--bytecode] [--c-array] [-o dir]` | in a package, writes a bundle per product to `.build/`, or to `dir` ([Bytecode](build.md)) |
+| `tork build [--bytecode] [--c-array] [-o dir]` | in a package, writes a bundle per product to `.build/`, or to `dir` ([Builds](build.md)) |
 | `tork build --bytecode file.tork [-O level] [-o out]` | writes one file's bytecode, `file.tkb` by default |
-| `tork symbolicate <map> [trace-file]` | decodes stripped `<chunk>#<bcid>+<pc>` frames and mangled names using an off-device symbol map ([Bytecode](build.md#symbolicating-stripped-traces)) |
+| `tork build --aot [--target id] [--kind kind] [--debug\|--release] [--modding] [--extern-header file.h] [--emit-header file.h] [--report=alloc] [file.tork] [-o out]` | compiles ahead of time to portable C99 and builds a native executable, library, XCFramework, WebAssembly module, or portable C99 project ([AOT compiler](aot.md)) |
+| `tork targets [--json]` | lists all supported AOT target profiles and output kinds |
+| `tork doctor [--json] [--write]` | probes installed native and cross-compilation toolchains |
+| `tork kit build <target> [--debug\|--release\|--modding] \| list \| clean` | builds and manages per-target runtime kits under `$TORK_HOME/kits/` |
+| `tork cache clean` | removes cached AOT shard objects under `.build/aot-cache/` |
+| `tork symbolicate <map> [trace-file]` | decodes stripped `<chunk>#<bcid>+<pc>` frames and mangled names using an off-device symbol map ([Builds](build.md#symbolicating-stripped-traces)) |
 | `tork test [paths...] [--filter text] [--check-contracts] [--json [--list]]` | runs test files through Testing ([tork test](test.md#tork-test)) |
 | `tork bench [paths...] [--filter text]` | runs benchmarks and prints the report ([tork bench](test.md#tork-bench)) |
-| `tork disasm file.tork... [-O level]` | prints the bytecode of every function in the files ([tork disasm](disasm.md)) |
+| `tork disasm [--tir [--no-specialize] [--extern-header file.h]] file.tork... [-O level]` | prints the bytecode or AOT TIR of every function in the files ([tork disasm](disasm.md)) |
 | `tork new name` | creates a package ([tork new name](packages.md#tork-new-name)) |
 | `tork fmt [paths...] [--check]` | formats source files in place ([tork fmt](fmt.md)) |
 | `tork lint [paths...] [--fix]` | runs the lint rules and optionally applies safe fixes ([tork lint](lint.md)) |
@@ -79,15 +84,20 @@ language feature comes from the `tork` command:
 
 | Output | Command | Consumer |
 |---|---|---|
-| bytecode file (`.tkb`) | `tork build --bytecode` | hosted apps load it with `tk_load` |
+| bytecode file (`.tkb`) | `tork build --bytecode` | hosted apps load it with `tk_load` or `tkL_loadbundle` |
 | embedded bytecode (C array) | `tork build --bytecode --c-array` | hosts that compile scripts into their own binary |
+| native executable / library | `tork build --aot [--kind exe\|lib\|shared]` | standalone binaries, static/shared libraries with C99/C11 headers (`--emit-header`) |
+| mobile & web packages | `tork build --aot --target ios\|web-wasm32\|macos` | iOS XCFrameworks, Emscripten WebAssembly modules, macOS universal binaries |
+| portable C99 project | `tork build --aot --target portable-c99 --kind c-project` | consoles (Switch, PS5, Xbox), Unreal, Godot, and custom C/C++ build systems |
 
-One compiler produces all of them.
+One compiler front end produces all of them.
 
 ## Standalone executables
 
-Standalone executables (`tork build --exe`) come in a later
-release; until then, standalone programs run with `tork run`.
+`tork build --aot` compiles a standalone script or a package's executable
+product into a native executable (use `--release` for an optimized,
+compiler-free binary linked with `TORK_NO_COMPILER`). During development, the
+same program can also be run directly with `tork run`.
 
 A standalone program's entry point is the top-level code of its main file, as
 in Swift's `main.swift`:
