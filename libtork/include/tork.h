@@ -28,6 +28,16 @@ extern "C" {
 /* A thread of execution. The first thread of a state is the state itself. */
 typedef struct tk_State tk_State;
 
+/* Optional AOT direct-binding tags for host C headers (--extern-header).
+   Zero-cost in C; lets a C function with a custom symbol name bind to
+   `Mod.name` or top-level `name` without any Tork-side annotations. */
+#ifndef TORK_HOST
+#define TORK_HOST(mod, name)
+#endif
+#ifndef TORK_HOST_GLOBAL
+#define TORK_HOST_GLOBAL(name)
+#endif
+
 /* The host's allocator (docs/internals/values.md). nsize == 0 frees ptr; otherwise it
    behaves like realloc, with osize the old size (0 when ptr is NULL). */
 typedef void *(*tk_Alloc)(void *ud, void *ptr, size_t osize, size_t nsize);

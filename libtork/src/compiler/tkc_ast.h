@@ -179,6 +179,7 @@ typedef struct tkc_EType { tkc_Node h; tkc_Node *path; } tkc_EType;
 typedef struct tkc_Bind {
     tkc_Name *name;
     tkc_Name *tname;
+    tkc_Name *elem_tname;       /* [T]: simple element type name for struct value-copy */
     struct tkc_Type *ty;        /* its annotation, with the type hook set (docs/toolchain/check.md) */
     uint32_t pos;
     struct tkc_Local *local;
@@ -352,6 +353,7 @@ typedef struct tkc_Member {
     uint32_t nassoc;            /* TKC_MCASE: associated values */
     tkc_Name **labels;          /* TKC_MCASE: their labels (entries may be NULL) */
     struct tkc_TypeInfo *owner;
+    struct tkc_TypeInfo *vtype; /* property's struct value type, if any */
 } tkc_Member;
 
 typedef struct tkc_SType {
@@ -366,9 +368,11 @@ typedef struct tkc_SType {
        and, for an extension, the extended type as an expression. */
     tkc_Func *ctor;             /* the type metatable's __call */
     tkc_Func *fill;             /* __fill(self, all): field defaults */
+    tkc_Func *copy;             /* __copy(T, src): struct value-copy helper */
     tkc_Func *index;            /* __index looking in the type before the subscript getter */
     tkc_Node *target;
     struct tkc_SType *nextctor; /* module types whose constructor waits for the end of the module */
+    uint8_t is_value;           /* struct: flat fixed-layout value type */
 } tkc_SType;
 
 typedef struct tkc_SImport {
@@ -551,6 +555,8 @@ typedef struct tkc_Local {
     struct tkc_Local *shadow;   /* the binding this one hides */
     tkc_Func *func;             /* the function it belongs to */
     struct tkc_TypeInfo *type;  /* TKC_LF_TYPE */
+    struct tkc_TypeInfo *vtype; /* local/param statically known to hold a struct value */
+    struct tkc_TypeInfo *elem_vtype; /* local/param statically known to hold [Struct] */
     union {
         tkc_Node *konst;        /* TKC_LF_CONST: let literal */
         tkc_SImport *import;    /* TKC_LF_IMPORT: alias declaration, or NULL for root */
@@ -588,6 +594,7 @@ typedef struct tkc_TypeInfo {
     uint8_t escapes;                /* used as a value, not only called or read from */
     uint8_t ispublic;
     uint8_t needfields;             /* keeps __fields (docs/language/types.md) */
+    uint8_t is_value;               /* struct: flat fixed-layout value type */
 } tkc_TypeInfo;
 
 /* Parses a chunk into its main function. */

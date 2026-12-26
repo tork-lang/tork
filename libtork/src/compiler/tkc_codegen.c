@@ -3799,6 +3799,8 @@ static TKC_NOINLINE void typedecl(FS *fs, tkc_SType *s)
         }
         if (s->fill)
             addkey(fs, tp, cname(fs, "__fill"));
+        if (s->copy)
+            addkey(fs, tp, cname(fs, "__copy"));
         if (t->needfields)
             addkey(fs, tp, cname(fs, "__fields"));
         if (parent) {
@@ -3923,6 +3925,8 @@ static TKC_NOINLINE void typedecl(FS *fs, tkc_SType *s)
     }
     if (s->fill)
         closureinto(fs, s->fill, treg, cname(fs, "__fill"), NULL);
+    if (s->copy)
+        closureinto(fs, s->copy, treg, cname(fs, "__copy"), NULL);
     if (pr >= 0) {
         /* The parent's metamethods this class does not declare. */
         for (i = 0; i < sizeof metanames / sizeof metanames[0]; i++) {
