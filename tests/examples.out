@@ -6,6 +6,10 @@ frame 16: wave 3, enemy at 6.8
 player reached 6.4
 scene loaded: 7 objects, 1 shaded pixels
 live edit reload #2: 8 objects, 1 shaded pixels
+gear swarm loaded: wave 1, 3 kills, 1 orbitals
+gear swarm reload #2: wave 1, 4 kills, 1 orbitals
+obby loaded: 22 parts, grounded=0, coins=1
+obby reload #2: 22 parts, grounded=1
 22 words, 13 distinct
   1  the      5
   2  dog      3

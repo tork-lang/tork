@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
 ** embed-game-engine: shared types for the 3D software renderer, in-game live
-** Tork editor, and libtork hot-reload host.
+** Tork editor (examples/common/live_editor.h), and libtork hot-reload host.
 */
 #ifndef EMBED_ENGINE_H
 #define EMBED_ENGINE_H
@@ -10,13 +10,20 @@
 #include <stdint.h>
 
 #include "tork.h"
+#include "live_editor.h"
 
-#define ENGINE_WIN_W 1280
-#define ENGINE_WIN_H 720
-#define ENGINE_EDITOR_W 540
+#define ENGINE_WIN_W        EX_WIN_W
+#define ENGINE_WIN_H        EX_WIN_H
+#define ENGINE_EDITOR_W     EX_EDITOR_W
 #define ENGINE_MAX_ENTITIES 256
-#define ENGINE_FONT_W 8
-#define ENGINE_FONT_H 8
+#define ENGINE_FONT_W       EX_FONT_W
+#define ENGINE_FONT_H       EX_FONT_H
+
+enum {
+    ED_ACT_ADD_CUBE = ED_ACT_USER,
+    ED_ACT_ADD_PYRAMID,
+    ED_ACT_ADD_SPHERE
+};
 
 typedef enum MeshKind {
     MESH_CUBE = 0,
@@ -58,52 +65,6 @@ typedef struct Scene {
     int paused;
 } Scene;
 
-typedef struct Framebuffer {
-    int w, h;
-    uint32_t *pixels; /* 0xAARRGGBB (SDL_PIXELFORMAT_ARGB8888) */
-    float *zbuf;
-    int zcap;
-} Framebuffer;
-
-typedef struct EditorButton {
-    int x, y, w, h;
-    const char *label;
-    int action;
-} EditorButton;
-
-enum {
-    ED_ACT_NONE = 0,
-    ED_ACT_RUN,
-    ED_ACT_SAVE,
-    ED_ACT_ADD_CUBE,
-    ED_ACT_ADD_PYRAMID,
-    ED_ACT_ADD_SPHERE,
-    ED_ACT_RESET
-};
-
-typedef struct Editor {
-    char *buf;
-    size_t len, cap;
-    size_t cursor;
-    size_t sel_anchor;
-    int scroll_line;
-    int scroll_col;
-    int follow_cursor;
-    int visible;
-    int focused;
-    int dragging_sel;
-    int dragging_vbar;
-    int dragging_hbar;
-    int drag_grab;
-    int dirty;
-    int spawn_seq;
-    double blink;
-    char status[256];
-    int status_err;
-    EditorButton buttons[6];
-    int nbuttons;
-} Editor;
-
 typedef struct Host {
     tk_State *L;
     Scene *scene;
@@ -112,42 +73,12 @@ typedef struct Host {
 } Host;
 
 /* ---- render.c ---- */
-void fb_init(Framebuffer *fb, int w, int h);
-void fb_free(Framebuffer *fb);
-void fb_fill_rect(Framebuffer *fb, int x, int y, int w, int h, uint32_t col);
-void fb_stroke_rect(Framebuffer *fb, int x, int y, int w, int h, uint32_t col);
-void fb_draw_char(Framebuffer *fb, int x, int y, char c, uint32_t col, int scale);
-void fb_draw_text(Framebuffer *fb, int x, int y, const char *s, uint32_t col, int scale);
-void fb_draw_text_clipped(Framebuffer *fb, int x, int y, const char *s, size_t n, uint32_t col, int max_x);
 uint32_t render_scene(Framebuffer *fb, const Scene *scene, int vp_w, int vp_h);
 void render_hud(Framebuffer *fb, const Scene *scene, const Host *host, const Editor *ed,
                 int vp_w, int vp_h, double fps);
 
-/* ---- editor.c ---- */
-void editor_init(Editor *ed);
-void editor_free(Editor *ed);
-void editor_set_text(Editor *ed, const char *text, size_t len);
-void editor_set_status(Editor *ed, int is_err, const char *msg);
-void editor_insert_text(Editor *ed, const char *text, size_t len);
-void editor_backspace(Editor *ed);
-void editor_delete(Editor *ed);
-void editor_newline(Editor *ed);
-void editor_move_left(Editor *ed, int extend, int by_word);
-void editor_move_right(Editor *ed, int extend, int by_word);
-void editor_move_up(Editor *ed, int extend);
-void editor_move_down(Editor *ed, int extend);
-void editor_move_home(Editor *ed, int extend);
-void editor_move_end(Editor *ed, int extend);
-void editor_move_page(Editor *ed, int delta_lines, int extend);
-void editor_select_all(Editor *ed);
-char *editor_copy_selection(const Editor *ed);
-int editor_delete_selection(Editor *ed);
-void editor_scroll(Editor *ed, int delta_lines, int delta_cols);
+/* ---- main.c ---- */
 void editor_append_spawn(Editor *ed, const char *kind);
-int editor_click(Editor *ed, int mx, int my, int x0, int y0, int w, int h, int extend);
-void editor_drag(Editor *ed, int mx, int my, int x0, int y0, int w, int h);
-void editor_release(Editor *ed);
-void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h);
 
 /* ---- host.c ---- */
 void scene_init(Scene *s);

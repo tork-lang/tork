@@ -1,0 +1,131 @@
+// Host module types for examples/embed-obby (docs/toolchain/packages.md).
+effect WorldWrite
+
+/// A 3D blocky part inside the Obby workspace.
+protocol Part {
+    /// Center position `(x, y, z)`.
+    var position: Vector
+    /// Full box extents `(width, height, depth)`.
+    var size: Vector
+    /// RGB color components in `0...1`.
+    var color: Vector
+    /// Whether the player collides with this part.
+    var solid: Bool
+    /// Whether the part is rendered.
+    var visible: Bool
+    /// Y-axis rotation in radians (used for sweepers and spinning coins).
+    var rotationY: Double
+
+    /// Registers an async callback invoked when the player touches this part.
+    ///
+    /// - Parameter handler: Called in a `Task` coroutine with the touching `Player`.
+    @effect(WorldWrite)
+    func onTouched(_ handler: (Player) async -> ())
+
+    /// Removes the part from the workspace.
+    @effect(WorldWrite)
+    func remove()
+}
+
+/// The playable 3rd-person blocky character.
+protocol Player {
+    /// Current world position `(x, y, z)`.
+    var position: Vector
+    /// Current velocity `(vx, vy, vz)`.
+    var velocity: Vector
+    /// Horizontal movement speed in units per second.
+    var speed: Double
+    /// Vertical jump impulse.
+    var jumpPower: Double
+    /// Active checkpoint index.
+    let checkpoint: Double
+    /// Collected coin count.
+    let coins: Double
+
+    /// Launches the player upward with an optional custom impulse.
+    ///
+    /// - Parameter power: Vertical velocity impulse (defaults to `jumpPower`).
+    @effect(WorldWrite)
+    func jump(_ power: Double? = nil)
+
+    /// Teleports the player back to the active checkpoint.
+    @effect(WorldWrite)
+    func respawn()
+
+    /// Updates the player's respawn checkpoint when `index` advances.
+    ///
+    /// - Parameters:
+    ///   - index: Stage checkpoint number.
+    ///   - position: Spawn coordinates above the checkpoint pad.
+    @effect(WorldWrite)
+    func setCheckpoint(_ index: Double, _ position: Vector)
+
+    /// Adds coins to the player's score.
+    ///
+    /// - Parameter amount: Coins to add (defaults to `1`).
+    @effect(WorldWrite)
+    func addCoin(_ amount: Double? = nil)
+
+    /// Marks the obstacle course complete and records the finish time.
+    @effect(WorldWrite)
+    func finish()
+}
+
+/// Spawns a 3D part into the workspace.
+///
+/// - Parameters:
+///   - position: Center position `(x, y, z)`.
+///   - size: Box extents `(w, h, d)`.
+///   - color: RGB color in `0...1`.
+///   - material: `"studs"`, `"neon"`, or `"smooth"`.
+///   - solid: Whether the player collides with the part (default `true`).
+///   - shape: `"block"`, `"pad"`, or `"coin"`.
+/// - Returns: The created `Part` handle.
+@discardableResult
+@effect(WorldWrite)
+let addPart: (position: Vector, size: Vector? = nil, color: Vector? = nil, material: String? = nil, solid: Bool? = nil, shape: String? = nil) -> Part
+
+/// Sets the initial spawn point and resets checkpoint 0 to it.
+///
+/// - Parameter position: World coordinates `(x, y, z)`.
+@effect(WorldWrite)
+let setSpawn: (Vector) -> ()
+
+/// Sets downward gravity acceleration (default `32`).
+///
+/// - Parameter gravity: Positive downward acceleration.
+@effect(WorldWrite)
+let setGravity: (Double) -> ()
+
+/// Sets the sky dome top and horizon RGB colors.
+///
+/// - Parameters:
+///   - top: Zenith RGB color in `0...1`.
+///   - bottom: Horizon RGB color in `0...1`.
+@effect(WorldWrite)
+let setSky: (top: Vector, bottom: Vector) -> ()
+
+/// Shows a temporary banner message at the top of the viewport.
+///
+/// - Parameter text: Banner text.
+@effect(WorldWrite)
+let announce: (String) -> ()
+
+/// Returns the playable `Player` handle.
+///
+/// - Returns: The character handle.
+let player: () -> Player
+
+/// Returns elapsed run time in seconds.
+///
+/// - Returns: Elapsed seconds.
+let time: () -> Double
+
+/// Returns the number of active parts in the workspace.
+///
+/// - Returns: Active part count.
+let partCount: () -> Double
+
+/// Removes all parts from the workspace.
+@effect(WorldWrite)
+let clear: () -> ()

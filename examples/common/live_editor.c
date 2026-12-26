@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
-** Simple in-game live Tork code editor rendered directly into the framebuffer.
-** Supports Shift+arrow/Home/End/PageUp/PageDown selection, word navigation,
-** mouse-drag selection, Cmd/Ctrl+A/C/X/V, auto-indent, syntax highlighting,
-** and interactive vertical & horizontal scrollbars.
+** Shared framebuffer, original 8x8 bitmap font, 2D drawing helpers, and
+** in-window live Tork script editor for interactive SDL3 examples.
 */
 #include <ctype.h>
 #include <math.h>
@@ -11,15 +9,326 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine.h"
+#ifndef __EMSCRIPTEN__
+#include <sys/stat.h>
+#endif
+
+#include "live_editor.h"
 
 #define ED_TOOLBAR_H 34
-#define ED_STATUS_H 28
-#define ED_GUTTER_W 36
-#define ED_SCROLL_W 11
-#define ED_LINE_H 14
-#define ED_PAD_X 6
+#define ED_STATUS_H  28
+#define ED_GUTTER_W  36
+#define ED_SCROLL_W  11
+#define ED_LINE_H    14
+#define ED_PAD_X     6
 #define ED_THUMB_MIN 24
+
+/* ---- Framebuffer & 2D drawing ---- */
+
+void fb_init(Framebuffer *fb, int w, int h)
+{
+    memset(fb, 0, sizeof *fb);
+    fb->w = w;
+    fb->h = h;
+    fb->pixels = (uint32_t *)calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    fb->zcap = w * h;
+    fb->zbuf = (float *)malloc((size_t)fb->zcap * sizeof(float));
+}
+
+void fb_free(Framebuffer *fb)
+{
+    free(fb->pixels);
+    free(fb->zbuf);
+    memset(fb, 0, sizeof *fb);
+}
+
+void fb_blend_pixel(Framebuffer *fb, int x, int y, uint32_t col, int alpha)
+{
+    uint32_t dst;
+    int r, g, b, ia;
+    if (x < 0 || y < 0 || x >= fb->w || y >= fb->h || alpha <= 0) return;
+    if (alpha >= 255) {
+        fb->pixels[y * fb->w + x] = col | 0xFF000000u;
+        return;
+    }
+    dst = fb->pixels[y * fb->w + x];
+    ia = 255 - alpha;
+    r = (((int)((col >> 16) & 255) * alpha) + ((int)((dst >> 16) & 255) * ia)) / 255;
+    g = (((int)((col >> 8) & 255) * alpha) + ((int)((dst >> 8) & 255) * ia)) / 255;
+    b = (((int)(col & 255) * alpha) + ((int)(dst & 255) * ia)) / 255;
+    fb->pixels[y * fb->w + x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+void fb_fill_rect(Framebuffer *fb, int x, int y, int w, int h, uint32_t col)
+{
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > fb->w ? fb->w : x + w;
+    int y1 = y + h > fb->h ? fb->h : y + h;
+    int py, px;
+    for (py = y0; py < y1; py++) {
+        uint32_t *row = fb->pixels + py * fb->w;
+        for (px = x0; px < x1; px++)
+            row[px] = col;
+    }
+}
+
+void fb_blend_rect(Framebuffer *fb, int x, int y, int w, int h, uint32_t col, int alpha)
+{
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > fb->w ? fb->w : x + w;
+    int y1 = y + h > fb->h ? fb->h : y + h;
+    int py, px;
+    if (alpha >= 255) { fb_fill_rect(fb, x, y, w, h, col); return; }
+    for (py = y0; py < y1; py++)
+        for (px = x0; px < x1; px++)
+            fb_blend_pixel(fb, px, py, col, alpha);
+}
+
+void fb_stroke_rect(Framebuffer *fb, int x, int y, int w, int h, uint32_t col)
+{
+    fb_fill_rect(fb, x, y, w, 1, col);
+    fb_fill_rect(fb, x, y + h - 1, w, 1, col);
+    fb_fill_rect(fb, x, y, 1, h, col);
+    fb_fill_rect(fb, x + w - 1, y, 1, h, col);
+}
+
+void fb_fill_circle(Framebuffer *fb, int cx, int cy, int r, uint32_t col, int alpha)
+{
+    int y0, y1, dy, dx, px, x0, x1;
+    if (r <= 0 || alpha <= 0) return;
+    y0 = cy - r < 0 ? 0 : cy - r;
+    y1 = cy + r >= fb->h ? fb->h - 1 : cy + r;
+    for (dy = y0; dy <= y1; dy++) {
+        int d = dy - cy;
+        int rr = r * r - d * d;
+        if (rr < 0) continue;
+        dx = (int)sqrtf((float)rr);
+        x0 = cx - dx < 0 ? 0 : cx - dx;
+        x1 = cx + dx >= fb->w ? fb->w - 1 : cx + dx;
+        if (alpha >= 255) {
+            uint32_t *row = fb->pixels + dy * fb->w;
+            for (px = x0; px <= x1; px++) row[px] = col;
+        } else {
+            for (px = x0; px <= x1; px++) fb_blend_pixel(fb, px, dy, col, alpha);
+        }
+    }
+}
+
+void fb_stroke_circle(Framebuffer *fb, int cx, int cy, int r, uint32_t col, int alpha)
+{
+    int x = r, y = 0, err = 1 - r;
+    if (r <= 0 || alpha <= 0) return;
+    while (x >= y) {
+        fb_blend_pixel(fb, cx + x, cy + y, col, alpha);
+        fb_blend_pixel(fb, cx + y, cy + x, col, alpha);
+        fb_blend_pixel(fb, cx - y, cy + x, col, alpha);
+        fb_blend_pixel(fb, cx - x, cy + y, col, alpha);
+        fb_blend_pixel(fb, cx - x, cy - y, col, alpha);
+        fb_blend_pixel(fb, cx - y, cy - x, col, alpha);
+        fb_blend_pixel(fb, cx + y, cy - x, col, alpha);
+        fb_blend_pixel(fb, cx + x, cy - y, col, alpha);
+        y++;
+        if (err < 0) err += 2 * y + 1;
+        else { x--; err += 2 * (y - x + 1); }
+    }
+}
+
+void fb_draw_line(Framebuffer *fb, int x0, int y0, int x1, int y1, uint32_t col, int alpha)
+{
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    int steps = dx + abs(y1 - y0) + 1;
+    if (steps > 8192) steps = 8192;
+    while (steps-- > 0) {
+        int e2;
+        fb_blend_pixel(fb, x0, y0, col, alpha);
+        if (x0 == x1 && y0 == y1) break;
+        e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+void fb_fill_poly(Framebuffer *fb, const int *xs, const int *ys, int n, uint32_t col, int alpha)
+{
+    int min_y, max_y, i, y, nodes[32];
+    if (n < 3 || n > 32 || alpha <= 0) return;
+    min_y = max_y = ys[0];
+    for (i = 1; i < n; i++) {
+        if (ys[i] < min_y) min_y = ys[i];
+        if (ys[i] > max_y) max_y = ys[i];
+    }
+    if (min_y < 0) min_y = 0;
+    if (max_y >= fb->h) max_y = fb->h - 1;
+    for (y = min_y; y <= max_y; y++) {
+        int nn = 0, j = n - 1, k;
+        for (i = 0; i < n; i++) {
+            if ((ys[i] < y && ys[j] >= y) || (ys[j] < y && ys[i] >= y)) {
+                if (nn < 32)
+                    nodes[nn++] = xs[i] + (y - ys[i]) * (xs[j] - xs[i]) / (ys[j] - ys[i]);
+            }
+            j = i;
+        }
+        for (i = 0; i < nn - 1; i++) {
+            for (k = i + 1; k < nn; k++) {
+                if (nodes[k] < nodes[i]) {
+                    int t = nodes[i];
+                    nodes[i] = nodes[k];
+                    nodes[k] = t;
+                }
+            }
+        }
+        for (i = 0; i + 1 < nn; i += 2) {
+            int x0 = nodes[i] < 0 ? 0 : nodes[i];
+            int x1 = nodes[i + 1] >= fb->w ? fb->w - 1 : nodes[i + 1];
+            for (k = x0; k <= x1; k++) fb_blend_pixel(fb, k, y, col, alpha);
+        }
+    }
+}
+
+/* Original 8x8 monochrome bitmap font for ASCII 32..126 (row-major, bit 7 = leftmost). */
+static const uint8_t FONT_8X8[95][8] = {
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+    {0x18,0x18,0x18,0x18,0x18,0x00,0x18,0x00}, /* '!' */
+    {0x66,0x66,0x24,0x00,0x00,0x00,0x00,0x00}, /* '"' */
+    {0x36,0x7F,0x36,0x36,0x7F,0x36,0x00,0x00}, /* '#' */
+    {0x18,0x3E,0x60,0x3C,0x06,0x7C,0x18,0x00}, /* '$' */
+    {0x62,0x64,0x08,0x10,0x26,0x46,0x00,0x00}, /* '%' */
+    {0x38,0x6C,0x38,0x76,0xDC,0xCC,0x76,0x00}, /* '&' */
+    {0x18,0x18,0x30,0x00,0x00,0x00,0x00,0x00}, /* '\'' */
+    {0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00}, /* '(' */
+    {0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00}, /* ')' */
+    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, /* '*' */
+    {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00}, /* '+' */
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x30}, /* ',' */
+    {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00}, /* '-' */
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, /* '.' */
+    {0x02,0x04,0x08,0x10,0x20,0x40,0x00,0x00}, /* '/' */
+    {0x3C,0x66,0x6E,0x76,0x66,0x66,0x3C,0x00}, /* '0' */
+    {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00}, /* '1' */
+    {0x3C,0x66,0x06,0x1C,0x30,0x60,0x7E,0x00}, /* '2' */
+    {0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00}, /* '3' */
+    {0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00}, /* '4' */
+    {0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00}, /* '5' */
+    {0x3C,0x60,0x7C,0x66,0x66,0x66,0x3C,0x00}, /* '6' */
+    {0x7E,0x06,0x0C,0x18,0x30,0x30,0x30,0x00}, /* '7' */
+    {0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00}, /* '8' */
+    {0x3C,0x66,0x66,0x3E,0x06,0x0C,0x38,0x00}, /* '9' */
+    {0x00,0x18,0x18,0x00,0x18,0x18,0x00,0x00}, /* ':' */
+    {0x00,0x18,0x18,0x00,0x18,0x18,0x30,0x00}, /* ';' */
+    {0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x00}, /* '<' */
+    {0x00,0x00,0x7E,0x00,0x7E,0x00,0x00,0x00}, /* '=' */
+    {0x30,0x18,0x0C,0x06,0x0C,0x18,0x30,0x00}, /* '>' */
+    {0x3C,0x66,0x06,0x1C,0x18,0x00,0x18,0x00}, /* '?' */
+    {0x3C,0x66,0x6E,0x6E,0x60,0x62,0x3C,0x00}, /* '@' */
+    {0x18,0x3C,0x66,0x66,0x7E,0x66,0x66,0x00}, /* 'A' */
+    {0x7C,0x66,0x66,0x7C,0x66,0x66,0x7C,0x00}, /* 'B' */
+    {0x3C,0x66,0x60,0x60,0x60,0x66,0x3C,0x00}, /* 'C' */
+    {0x78,0x6C,0x66,0x66,0x66,0x6C,0x78,0x00}, /* 'D' */
+    {0x7E,0x60,0x60,0x78,0x60,0x60,0x7E,0x00}, /* 'E' */
+    {0x7E,0x60,0x60,0x78,0x60,0x60,0x60,0x00}, /* 'F' */
+    {0x3C,0x66,0x60,0x6E,0x66,0x66,0x3E,0x00}, /* 'G' */
+    {0x66,0x66,0x66,0x7E,0x66,0x66,0x66,0x00}, /* 'H' */
+    {0x3C,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, /* 'I' */
+    {0x1E,0x0C,0x0C,0x0C,0x6C,0x6C,0x38,0x00}, /* 'J' */
+    {0x66,0x6C,0x78,0x70,0x78,0x6C,0x66,0x00}, /* 'K' */
+    {0x60,0x60,0x60,0x60,0x60,0x60,0x7E,0x00}, /* 'L' */
+    {0x63,0x77,0x7F,0x6B,0x63,0x63,0x63,0x00}, /* 'M' */
+    {0x66,0x76,0x7E,0x7E,0x6E,0x66,0x66,0x00}, /* 'N' */
+    {0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00}, /* 'O' */
+    {0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00}, /* 'P' */
+    {0x3C,0x66,0x66,0x66,0x6A,0x6C,0x36,0x00}, /* 'Q' */
+    {0x7C,0x66,0x66,0x7C,0x6C,0x66,0x66,0x00}, /* 'R' */
+    {0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00}, /* 'S' */
+    {0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00}, /* 'T' */
+    {0x66,0x66,0x66,0x66,0x66,0x66,0x3C,0x00}, /* 'U' */
+    {0x66,0x66,0x66,0x66,0x66,0x3C,0x18,0x00}, /* 'V' */
+    {0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00}, /* 'W' */
+    {0x66,0x66,0x3C,0x18,0x3C,0x66,0x66,0x00}, /* 'X' */
+    {0x66,0x66,0x66,0x3C,0x18,0x18,0x18,0x00}, /* 'Y' */
+    {0x7E,0x06,0x0C,0x18,0x30,0x60,0x7E,0x00}, /* 'Z' */
+    {0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00}, /* '[' */
+    {0x40,0x20,0x10,0x08,0x04,0x02,0x00,0x00}, /* '\\' */
+    {0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00}, /* ']' */
+    {0x18,0x3C,0x66,0x00,0x00,0x00,0x00,0x00}, /* '^' */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x7E,0x00}, /* '_' */
+    {0x30,0x18,0x0C,0x00,0x00,0x00,0x00,0x00}, /* '`' */
+    {0x00,0x00,0x3C,0x06,0x3E,0x66,0x3E,0x00}, /* 'a' */
+    {0x60,0x60,0x7C,0x66,0x66,0x66,0x7C,0x00}, /* 'b' */
+    {0x00,0x00,0x3C,0x60,0x60,0x60,0x3C,0x00}, /* 'c' */
+    {0x06,0x06,0x3E,0x66,0x66,0x66,0x3E,0x00}, /* 'd' */
+    {0x00,0x00,0x3C,0x66,0x7E,0x60,0x3C,0x00}, /* 'e' */
+    {0x1C,0x30,0x7C,0x30,0x30,0x30,0x30,0x00}, /* 'f' */
+    {0x00,0x00,0x3E,0x66,0x66,0x3E,0x06,0x3C}, /* 'g' */
+    {0x60,0x60,0x7C,0x66,0x66,0x66,0x66,0x00}, /* 'h' */
+    {0x18,0x00,0x38,0x18,0x18,0x18,0x3C,0x00}, /* 'i' */
+    {0x0C,0x00,0x1C,0x0C,0x0C,0x0C,0x6C,0x38}, /* 'j' */
+    {0x60,0x60,0x66,0x6C,0x78,0x6C,0x66,0x00}, /* 'k' */
+    {0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, /* 'l' */
+    {0x00,0x00,0x66,0x7F,0x7F,0x6B,0x63,0x00}, /* 'm' */
+    {0x00,0x00,0x7C,0x66,0x66,0x66,0x66,0x00}, /* 'n' */
+    {0x00,0x00,0x3C,0x66,0x66,0x66,0x3C,0x00}, /* 'o' */
+    {0x00,0x00,0x7C,0x66,0x66,0x7C,0x60,0x60}, /* 'p' */
+    {0x00,0x00,0x3E,0x66,0x66,0x3E,0x06,0x06}, /* 'q' */
+    {0x00,0x00,0x7C,0x66,0x60,0x60,0x60,0x00}, /* 'r' */
+    {0x00,0x00,0x3E,0x60,0x3C,0x06,0x7C,0x00}, /* 's' */
+    {0x30,0x30,0x7C,0x30,0x30,0x30,0x1C,0x00}, /* 't' */
+    {0x00,0x00,0x66,0x66,0x66,0x66,0x3E,0x00}, /* 'u' */
+    {0x00,0x00,0x66,0x66,0x66,0x3C,0x18,0x00}, /* 'v' */
+    {0x00,0x00,0x63,0x6B,0x7F,0x3E,0x36,0x00}, /* 'w' */
+    {0x00,0x00,0x66,0x3C,0x18,0x3C,0x66,0x00}, /* 'x' */
+    {0x00,0x00,0x66,0x66,0x66,0x3E,0x06,0x3C}, /* 'y' */
+    {0x00,0x00,0x7E,0x0C,0x18,0x30,0x7E,0x00}, /* 'z' */
+    {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00}, /* '{' */
+    {0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x00}, /* '|' */
+    {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, /* '}' */
+    {0x32,0x4C,0x00,0x00,0x00,0x00,0x00,0x00}  /* '~' */
+};
+
+void fb_draw_char(Framebuffer *fb, int x, int y, char c, uint32_t col, int scale)
+{
+    int idx = (unsigned char)c - 32;
+    int r, b, sy, sx;
+    if (idx < 0 || idx >= 95 || scale <= 0) return;
+    for (r = 0; r < 8; r++) {
+        uint8_t row = FONT_8X8[idx][r];
+        if (!row) continue;
+        for (b = 0; b < 8; b++) {
+            if (!(row & (0x80u >> b))) continue;
+            for (sy = 0; sy < scale; sy++) {
+                int py = y + r * scale + sy;
+                if (py < 0 || py >= fb->h) continue;
+                for (sx = 0; sx < scale; sx++) {
+                    int px = x + b * scale + sx;
+                    if (px >= 0 && px < fb->w)
+                        fb->pixels[py * fb->w + px] = col;
+                }
+            }
+        }
+    }
+}
+
+void fb_draw_text(Framebuffer *fb, int x, int y, const char *s, uint32_t col, int scale)
+{
+    int cx = x;
+    for (; *s; s++) {
+        fb_draw_char(fb, cx, y, *s, col, scale);
+        cx += EX_FONT_W * scale;
+    }
+}
+
+void fb_draw_text_clipped(Framebuffer *fb, int x, int y, const char *s, size_t n, uint32_t col, int max_x)
+{
+    size_t i;
+    int cx = x;
+    for (i = 0; i < n && cx + EX_FONT_W <= max_x; i++) {
+        fb_draw_char(fb, cx, y, s[i], col, 1);
+        cx += EX_FONT_W;
+    }
+}
+
+/* ---- Live Tork code editor ---- */
 
 typedef struct EdLayout {
     int code_x, code_y, code_w, code_h;
@@ -34,8 +343,9 @@ typedef struct EdLayout {
 
 static void ensure_cap(Editor *ed, size_t need)
 {
+    size_t ncap;
     if (need <= ed->cap) return;
-    size_t ncap = ed->cap ? ed->cap * 2 : 4096;
+    ncap = ed->cap ? ed->cap * 2 : 4096;
     while (ncap < need) ncap *= 2;
     ed->buf = (char *)realloc(ed->buf, ncap);
     ed->cap = ncap;
@@ -93,7 +403,7 @@ static EdLayout compute_layout(const Editor *ed, int x0, int y0, int w, int h)
 
     L.vis_lines = (L.code_h - 8) / ED_LINE_H;
     if (L.vis_lines < 1) L.vis_lines = 1;
-    L.vis_cols = (L.code_w - 2 * ED_PAD_X) / ENGINE_FONT_W;
+    L.vis_cols = (L.code_w - 2 * ED_PAD_X) / EX_FONT_W;
     if (L.vis_cols < 1) L.vis_cols = 1;
 
     doc_metrics(ed, &L.total_lines, &L.max_cols);
@@ -131,12 +441,27 @@ static EdLayout compute_layout(const Editor *ed, int x0, int y0, int w, int h)
 
 void editor_init(Editor *ed)
 {
+    static const EditorButtonSpec defaults[3] = {
+        {"Run ^R", 64, ED_ACT_RUN},
+        {"Save ^S", 70, ED_ACT_SAVE},
+        {"Reset", 54, ED_ACT_RESET}
+    };
     memset(ed, 0, sizeof *ed);
     ed->visible = 1;
-    ed->focused = 1;
+    ed->focused = 0;
     ed->follow_cursor = 1;
+    editor_set_buttons(ed, defaults, 3);
     ensure_cap(ed, 4096);
     ed->buf[0] = '\0';
+}
+
+void editor_set_buttons(Editor *ed, const EditorButtonSpec *specs, int count)
+{
+    int i;
+    if (count > ED_MAX_BUTTONS) count = ED_MAX_BUTTONS;
+    if (count < 0) count = 0;
+    ed->nspecs = count;
+    for (i = 0; i < count; i++) ed->specs[i] = specs[i];
 }
 
 void editor_free(Editor *ed)
@@ -424,64 +749,25 @@ void editor_scroll(Editor *ed, int delta_lines, int delta_cols)
     ed->follow_cursor = 0;
 }
 
-/* Inserts a fresh Engine.spawn(...) line right before `public func update` (or at EOF). */
-void editor_append_spawn(Editor *ed, const char *kind)
-{
-    char snippet[256];
-    float angle, r, x, y, z, cr, cg, cb;
-    const char *anchor;
-    size_t pos;
-    ed->spawn_seq++;
-    angle = (float)ed->spawn_seq * 1.15f;
-    r = 1.6f + (float)(ed->spawn_seq % 4) * 0.65f;
-    x = cosf(angle) * r;
-    z = sinf(angle) * r;
-    y = 0.6f + (float)(ed->spawn_seq % 3) * 0.7f;
-    cr = 0.35f + 0.60f * fabsf(sinf(angle * 1.3f));
-    cg = 0.35f + 0.60f * fabsf(cosf(angle * 0.9f));
-    cb = 0.35f + 0.60f * fabsf(sinf(angle * 0.7f + 1.1f));
-    snprintf(snippet, sizeof snippet,
-             "Engine.spawn(kind: \"%s\", position: Vector(%.1f, %.1f, %.1f), color: Vector(%.2f, %.2f, %.2f))\n",
-             kind, x, y, z, cr, cg, cb);
-    anchor = strstr(ed->buf, "/// Animates");
-    if (!anchor) anchor = strstr(ed->buf, "public func update");
-    pos = anchor ? (size_t)(anchor - ed->buf) : ed->len;
-    ed->cursor = ed->sel_anchor = pos;
-    if (pos > 0 && ed->buf[pos - 1] != '\n') {
-        editor_insert_text(ed, "\n", 1);
-        pos++;
-    }
-    ed->cursor = ed->sel_anchor = pos;
-    editor_insert_text(ed, snippet, strlen(snippet));
-}
-
 static void layout_buttons(Editor *ed, int x0, int y0)
 {
-    static const struct { const char *label; int w; int act; } specs[6] = {
-        {"Run ^R", 64, ED_ACT_RUN},
-        {"Save ^S", 70, ED_ACT_SAVE},
-        {"+Cube", 56, ED_ACT_ADD_CUBE},
-        {"+Pyr", 48, ED_ACT_ADD_PYRAMID},
-        {"+Sphere", 72, ED_ACT_ADD_SPHERE},
-        {"Reset", 54, ED_ACT_RESET}
-    };
     int bx = x0 + 8, i;
-    ed->nbuttons = 6;
-    for (i = 0; i < 6; i++) {
+    ed->nbuttons = ed->nspecs;
+    for (i = 0; i < ed->nspecs; i++) {
         ed->buttons[i].x = bx;
         ed->buttons[i].y = y0 + 6;
-        ed->buttons[i].w = specs[i].w;
+        ed->buttons[i].w = ed->specs[i].w;
         ed->buttons[i].h = 22;
-        ed->buttons[i].label = specs[i].label;
-        ed->buttons[i].action = specs[i].act;
-        bx += specs[i].w + 6;
+        ed->buttons[i].label = ed->specs[i].label;
+        ed->buttons[i].action = ed->specs[i].action;
+        bx += ed->specs[i].w + 6;
     }
 }
 
 static size_t offset_from_mouse(const Editor *ed, int mx, int my, const EdLayout *L)
 {
     int line = ed->scroll_line + (my - L->code_y - 4) / ED_LINE_H;
-    int col = ed->scroll_col + (mx - (L->code_x + ED_PAD_X) + ENGINE_FONT_W / 2) / ENGINE_FONT_W;
+    int col = ed->scroll_col + (mx - (L->code_x + ED_PAD_X) + EX_FONT_W / 2) / EX_FONT_W;
     return offset_for_line_col(ed, line, col);
 }
 
@@ -521,7 +807,6 @@ int editor_click(Editor *ed, int mx, int my, int x0, int y0, int w, int h, int e
             return b->action;
     }
     L = compute_layout(ed, x0, y0, w, h);
-    /* Vertical scrollbar hit */
     if (mx >= L.vbar_x && mx < L.vbar_x + L.vbar_w && my >= L.vbar_y && my < L.vbar_y + L.vbar_h) {
         ed->follow_cursor = 0;
         ed->dragging_vbar = 1;
@@ -533,7 +818,6 @@ int editor_click(Editor *ed, int mx, int my, int x0, int y0, int w, int h, int e
         }
         return ED_ACT_NONE;
     }
-    /* Horizontal scrollbar hit */
     if (mx >= L.hbar_x && mx < L.hbar_x + L.hbar_w && my >= L.hbar_y && my < L.hbar_y + L.hbar_h) {
         ed->follow_cursor = 0;
         ed->dragging_hbar = 1;
@@ -545,7 +829,6 @@ int editor_click(Editor *ed, int mx, int my, int x0, int y0, int w, int h, int e
         }
         return ED_ACT_NONE;
     }
-    /* Code area hit */
     if (my >= L.code_y && my < L.code_y + L.code_h && mx < L.vbar_x) {
         ed->cursor = offset_from_mouse(ed, mx, my, &L);
         if (!extend) ed->sel_anchor = ed->cursor;
@@ -587,8 +870,9 @@ void editor_release(Editor *ed)
 static int is_keyword(const char *s, size_t n)
 {
     static const char *const kws[] = {
-        "import", "let", "var", "func", "public", "private", "class", "for", "in",
-        "if", "else", "guard", "while", "return", "true", "false", "nil", "effect"
+        "import", "let", "var", "func", "public", "private", "class", "enum", "switch", "case",
+        "for", "in", "if", "else", "guard", "while", "return", "true", "false", "nil",
+        "effect", "async", "await"
     };
     size_t i;
     for (i = 0; i < sizeof kws / sizeof kws[0]; i++)
@@ -627,8 +911,8 @@ static void draw_code_line(Framebuffer *fb, int x, int y, const char *s, size_t 
         for (k = 0; k < len; k++) {
             int vc = (int)(i + k) - scroll_col;
             if (vc < 0) continue;
-            if (x + vc * ENGINE_FONT_W + ENGINE_FONT_W > max_x) return;
-            fb_draw_char(fb, x + vc * ENGINE_FONT_W, y, s[i + k], col, 1);
+            if (x + vc * EX_FONT_W + EX_FONT_W > max_x) return;
+            fb_draw_char(fb, x + vc * EX_FONT_W, y, s[i + k], col, 1);
         }
         i += len;
     }
@@ -649,16 +933,13 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
     } else {
         clamp_scroll(ed, &L);
     }
-    /* Recompute thumb positions after scroll clamp. */
     L = compute_layout(ed, x0, y0, w, h);
     cursor_line_col(ed, &cur_line, &cur_col);
     sel_bounds(ed, &sel_a, &sel_b);
 
-    /* Panel background + left divider */
     fb_fill_rect(fb, x0, y0, w, h, 0xFF141A24u);
-    fb_fill_rect(fb, x0, y0, 2, h, ed->focused ? 0xFF4A8FD9u : 0xFF2B3748u);
+    fb_fill_rect(fb, x0, y0, 2, h, ed->focused ? 0xFFE85E24u : 0xFF2B3748u);
 
-    /* Toolbar */
     fb_fill_rect(fb, x0 + 2, y0, w - 2, ED_TOOLBAR_H, 0xFF1B2330u);
     fb_fill_rect(fb, x0 + 2, y0 + ED_TOOLBAR_H - 1, w - 2, 1, 0xFF2C384Au);
     for (i = 0; i < ed->nbuttons; i++) {
@@ -671,10 +952,8 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
         fb_draw_text(fb, b->x + 6, b->y + 7, b->label, 0xFFEAF2FAu, 1);
     }
 
-    /* Gutter */
     fb_fill_rect(fb, x0 + 2, L.code_y, ED_GUTTER_W - 2, L.code_h + ED_SCROLL_W, 0xFF10151Eu);
 
-    /* Lines */
     while (p <= ed->len) {
         size_t eol = p;
         while (eol < ed->len && ed->buf[eol] != '\n') eol++;
@@ -685,14 +964,13 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
             char num[16];
             if (line == cur_line && ed->focused && sel_a == sel_b)
                 fb_fill_rect(fb, L.code_x, ly - 2, L.code_w, ED_LINE_H, 0xFF1E2838u);
-            /* Selection highlight on this line */
             if (sel_a < sel_b && sel_b > p && sel_a <= eol) {
                 int hs = (int)(sel_a > p ? sel_a - p : 0) - ed->scroll_col;
                 int he = (int)((sel_b < eol ? sel_b - p : (eol - p) + (sel_b > eol ? 1 : 0))) - ed->scroll_col;
                 if (hs < 0) hs = 0;
                 if (he > hs) {
-                    int sx = text_x + hs * ENGINE_FONT_W;
-                    int ex = text_x + he * ENGINE_FONT_W;
+                    int sx = text_x + hs * EX_FONT_W;
+                    int ex = text_x + he * EX_FONT_W;
                     if (sx < max_x) {
                         if (ex > max_x) ex = max_x;
                         if (ex > sx)
@@ -706,7 +984,7 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
             if (line == cur_line && ed->focused && fmod(ed->blink, 1.0) < 0.55) {
                 int vc = cur_col - ed->scroll_col;
                 if (vc >= 0) {
-                    int cx = text_x + vc * ENGINE_FONT_W;
+                    int cx = text_x + vc * EX_FONT_W;
                     if (cx + 2 < max_x)
                         fb_fill_rect(fb, cx, ly - 1, 2, ED_LINE_H - 2, 0xFF7CC4FAu);
                 }
@@ -717,24 +995,20 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
         line++;
     }
 
-    /* Vertical scrollbar */
     fb_fill_rect(fb, L.vbar_x, L.vbar_y, L.vbar_w, L.vbar_h, 0xFF0E131Cu);
     fb_fill_rect(fb, L.vbar_x, L.vbar_y, 1, L.vbar_h, 0xFF222D3Eu);
     fb_fill_rect(fb, L.vbar_x + 2, L.vthumb_y + 1, L.vbar_w - 4,
                  L.vthumb_h > 2 ? L.vthumb_h - 2 : L.vthumb_h,
                  ed->dragging_vbar ? 0xFF5FA3EAu : (L.max_scroll_line > 0 ? 0xFF394C66u : 0xFF202A38u));
 
-    /* Horizontal scrollbar */
     fb_fill_rect(fb, L.hbar_x, L.hbar_y, L.hbar_w, L.hbar_h, 0xFF0E131Cu);
     fb_fill_rect(fb, L.hbar_x, L.hbar_y, L.hbar_w, 1, 0xFF222D3Eu);
     fb_fill_rect(fb, L.hthumb_x + 1, L.hbar_y + 2,
                  L.hthumb_w > 2 ? L.hthumb_w - 2 : L.hthumb_w, L.hbar_h - 4,
                  ed->dragging_hbar ? 0xFF5FA3EAu : (L.max_scroll_col > 0 ? 0xFF394C66u : 0xFF202A38u));
 
-    /* Scrollbar corner */
     fb_fill_rect(fb, L.vbar_x, L.hbar_y, L.vbar_w, L.hbar_h, 0xFF101620u);
 
-    /* Status / error bar */
     fb_fill_rect(fb, x0 + 2, y0 + h - ED_STATUS_H, w - 2, ED_STATUS_H,
                  ed->status_err ? 0xFF4A1820u : 0xFF192330u);
     fb_fill_rect(fb, x0 + 2, y0 + h - ED_STATUS_H, w - 2, 1,
@@ -742,3 +1016,41 @@ void editor_render(Framebuffer *fb, Editor *ed, int x0, int y0, int w, int h)
     fb_draw_text_clipped(fb, x0 + 10, y0 + h - ED_STATUS_H + 10, ed->status, strlen(ed->status),
                          ed->status_err ? 0xFFFFD4D4u : 0xFF8BE2A8u, x0 + w - 10);
 }
+
+#ifndef __EMSCRIPTEN__
+char *ex_read_file(const char *path, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    long sz;
+    char *buf;
+    size_t n;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    rewind(f);
+    buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    n = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+    fclose(f);
+    buf[n] = '\0';
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+int ex_write_file(const char *path, const char *data, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    int ok;
+    if (!f) return 0;
+    ok = fwrite(data, 1, len, f) == len;
+    fclose(f);
+    return ok;
+}
+
+time_t ex_file_mtime(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? st.st_mtime : 0;
+}
+#endif

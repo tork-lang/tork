@@ -1,0 +1,90 @@
+// Gear Swarm — live Tork gameplay & Task coroutine waves!
+// Edit fireDelay, shots, orbitals, or waves and hot-reload mid-run.
+import Arena
+import Math
+
+Arena.setPlayer(speed: 225, maxHp: 100)
+Arena.setOrbitals(count: 1, radius: 58, speed: 3.8, damage: 18)
+Arena.announce("WAVE 1 · GEAR SWARM")
+
+var fireDelay = 0.26
+var shots = 2
+var pierce = 1
+var boltDmg = 18.0
+
+// Weapon coroutine: fires spinning saw-gears on host game time.
+Task { () async in
+    while true {
+        let (px, py) = Arena.playerPos()
+        let (ax, ay) = Arena.aimDir()
+        let base = Math.atan2(ay, ax)
+        let fan = 0.14
+        for i in 1...shots {
+            let off = (i - (shots + 1) / 2) * fan
+            let a = base + off
+            Arena.spawnBolt(
+                x: px + Math.cos(a) * 16,
+                y: py + Math.sin(a) * 16,
+                vx: Math.cos(a) * 470,
+                vy: Math.sin(a) * 470,
+                damage: boltDmg,
+                radius: 8.5,
+                pierce: pierce,
+                style: "saw"
+            )
+        }
+        await Task.sleep(fireDelay)
+    }
+}
+
+// Wave director coroutine: escalates drones, chargers, splitters and bosses.
+Task { () async in
+    var wave = 1
+    while true {
+        Arena.setWave(wave)
+        if wave > 1 {
+            Arena.announce("WAVE \(wave)")
+        }
+        let count = 5 + wave * 3
+        for i in 1...count {
+            let (sx, sy) = Arena.ringPos(320)
+            let kind = (wave >= 3 && i % 5 == 0) ? "splitter" : ((wave >= 2 && i % 3 == 0) ? "charger" : "drone")
+            Arena.spawnEnemy(kind: kind, x: sx, y: sy, hp: 20 + wave * 5, speed: 88 + wave * 6)
+            await Task.sleep(0.55)
+        }
+        if wave % 3 == 0 {
+            let (bx, by) = Arena.ringPos(340)
+            Arena.announce("BOSS CORE INCOMING!")
+            Arena.spawnEnemy(kind: "boss", x: bx, y: by, hp: 320 + wave * 60, speed: 62, radius: 30)
+        }
+        await Task.sleep(2.4)
+        wave += 1
+    }
+}
+
+/// Called by the C99 host whenever the player core levels up.
+///
+/// - Parameter lvl: New player level.
+public func onLevelUp(_ lvl: Double) {
+    Arena.heal(18)
+    shots = lvl >= 4 ? 4 : (lvl >= 2 ? 3 : 2)
+    pierce = lvl >= 3 ? 2 : 1
+    fireDelay = Math.max(0.13, 0.26 - (lvl - 1) * 0.025)
+    let orbs = lvl >= 5 ? 4 : (lvl >= 3 ? 3 : 2)
+    Arena.setOrbitals(count: orbs, radius: 64, speed: 4.2, damage: 22)
+    let (px, py) = Arena.playerPos()
+    for i in 1...10 {
+        let a = i * (Math.pi * 2 / 10)
+        Arena.spawnBolt(
+            x: px,
+            y: py,
+            vx: Math.cos(a) * 420,
+            vy: Math.sin(a) * 420,
+            damage: 26,
+            radius: 9,
+            pierce: 2,
+            style: "nova"
+        )
+    }
+    Arena.announce("LEVEL \(lvl) · OVERCLOCK!")
+}

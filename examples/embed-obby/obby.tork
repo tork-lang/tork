@@ -1,0 +1,180 @@
+// Tork Obby — Roblox-style 3D obstacle course scripted with Workspace,
+// Part.onTouched async callbacks, and cooperative Task coroutines.
+import Math
+import Workspace
+
+Workspace.setGravity(32)
+Workspace.setSky(top: Vector(0.14, 0.36, 0.72), bottom: Vector(0.68, 0.85, 0.98))
+Workspace.setSpawn(Vector(0, 2.2, 0))
+Workspace.announce("STAGE 1 · SKY OBBY")
+
+let p = Workspace.player()
+p.speed = 9.6
+p.jumpPower = 13.0
+
+// Helper: spawning a collectible spinning coin using onTouched.
+func addCoin(at pos: Vector) {
+    let coin = Workspace.addPart(
+        position: pos,
+        size: Vector(0.85, 0.85, 0.28),
+        color: Vector(1.0, 0.80, 0.18),
+        material: "neon",
+        solid: false,
+        shape: "coin"
+    )
+    var taken = false
+    coin.onTouched { (pl) async in
+        if taken {
+            return
+        }
+        taken = true
+        coin.visible = false
+        pl.addCoin(1)
+    }
+    Task { () async in
+        var t = 0.0
+        while !taken {
+            t += 0.05
+            coin.rotationY = t * 2.8
+            await Task.sleep(0.05)
+        }
+    }
+}
+
+// Helper: glowing checkpoint pad.
+func addCheckpoint(_ id: Double, at pos: Vector) {
+    let pad = Workspace.addPart(
+        position: pos,
+        size: Vector(5.5, 0.7, 5.5),
+        color: Vector(0.92, 0.90, 0.86),
+        material: "studs"
+    )
+    let beacon = Workspace.addPart(
+        position: pos + Vector(0, 0.42, 0),
+        size: Vector(2.4, 0.16, 2.4),
+        color: Vector(0.24, 0.85, 0.54),
+        material: "neon",
+        solid: false,
+        shape: "pad"
+    )
+    let _ = pad
+    beacon.onTouched { (pl) async in
+        if pl.checkpoint < id {
+            pl.setCheckpoint(id, pos + Vector(0, 2.2, 0))
+            beacon.color = Vector(0.32, 0.72, 1.0)
+            Workspace.announce("CHECKPOINT \(id) REACHED!")
+        }
+    }
+}
+
+// Stage 1: Spawn platform + stepping stones + coins
+Workspace.addPart(position: Vector(0, 0, 0), size: Vector(7, 1, 7), color: Vector(0.86, 0.84, 0.80))
+Workspace.addPart(position: Vector(0, 0.4, -7.2), size: Vector(3.6, 0.8, 3.6), color: Vector(0.95, 0.46, 0.22))
+addCoin(at: Vector(0, 2.0, -7.2))
+Workspace.addPart(position: Vector(2.2, 1.0, -12.6), size: Vector(3.4, 0.8, 3.4), color: Vector(0.25, 0.72, 0.94))
+addCoin(at: Vector(2.2, 2.6, -12.6))
+Workspace.addPart(position: Vector(0, 1.6, -18.2), size: Vector(4.2, 0.8, 4.2), color: Vector(0.95, 0.46, 0.22))
+
+// Bounce pad launching up to Stage 2
+let bounce = Workspace.addPart(
+    position: Vector(0, 2.15, -18.2),
+    size: Vector(2.2, 0.3, 2.2),
+    color: Vector(1.0, 0.56, 0.12),
+    material: "neon",
+    solid: false,
+    shape: "pad"
+)
+bounce.onTouched { (pl) async in
+    pl.jump(19.5)
+    Workspace.announce("BOOST!")
+}
+
+// Stage 2: High checkpoint + Disappearing Bridge (onTouched + Task.sleep!)
+addCheckpoint(1, at: Vector(0, 5.2, -25.0))
+
+for i in 1...4 {
+    let z = -30.5 - (i - 1) * 4.4
+    let tile = Workspace.addPart(
+        position: Vector(0, 5.2, z),
+        size: Vector(3.4, 0.65, 3.2),
+        color: Vector(0.30, 0.78, 0.92),
+        material: "studs"
+    )
+    var busy = false
+    tile.onTouched { (_) async in
+        if busy {
+            return
+        }
+        busy = true
+        tile.color = Vector(0.98, 0.32, 0.22)
+        await Task.sleep(0.55)
+        tile.solid = false
+        tile.visible = false
+        await Task.sleep(2.2)
+        tile.color = Vector(0.30, 0.78, 0.92)
+        tile.solid = true
+        tile.visible = true
+        busy = false
+    }
+}
+
+// Stage 3: Checkpoint 2 + Moving Elevator + Spinning Lava Sweeper
+addCheckpoint(2, at: Vector(0, 5.2, -49.2))
+
+let mover = Workspace.addPart(
+    position: Vector(0, 5.2, -56.5),
+    size: Vector(4.4, 0.75, 4.4),
+    color: Vector(0.96, 0.68, 0.20),
+    material: "studs"
+)
+Task { () async in
+    while true {
+        let t = Workspace.time()
+        mover.position = Vector(Math.sin(t * 1.35) * 3.6, 5.2 + Math.sin(t * 0.9) * 0.7, -56.5)
+        await Task.sleep(0.016)
+    }
+}
+
+// Sweeper arena platform + rotating neon lava beam
+Workspace.addPart(position: Vector(0, 5.5, -66.5), size: Vector(9.5, 0.9, 9.5), color: Vector(0.32, 0.36, 0.44))
+addCoin(at: Vector(-2.8, 7.1, -66.5))
+addCoin(at: Vector(2.8, 7.1, -66.5))
+
+let sweeper = Workspace.addPart(
+    position: Vector(0, 6.65, -66.5),
+    size: Vector(8.8, 0.55, 0.55),
+    color: Vector(1.0, 0.20, 0.24),
+    material: "neon",
+    solid: false
+)
+sweeper.onTouched { (pl) async in
+    Workspace.announce("ZAPPED BY SWEEPER!")
+    pl.respawn()
+}
+Task { () async in
+    while true {
+        sweeper.rotationY = Workspace.time() * 1.55
+        await Task.sleep(0.016)
+    }
+}
+
+// Finish Platform + Golden Trophy
+Workspace.addPart(position: Vector(0, 6.0, -76.5), size: Vector(7.5, 1.0, 7.5), color: Vector(0.95, 0.85, 0.32))
+let trophy = Workspace.addPart(
+    position: Vector(0, 7.9, -76.5),
+    size: Vector(1.4, 2.2, 1.4),
+    color: Vector(1.0, 0.82, 0.16),
+    material: "neon",
+    solid: false,
+    shape: "coin"
+)
+trophy.onTouched { (pl) async in
+    pl.finish()
+    Workspace.announce("OBBY COMPLETE!")
+}
+Task { () async in
+    while true {
+        trophy.rotationY = Workspace.time() * 2.2
+        await Task.sleep(0.03)
+    }
+}

@@ -1,0 +1,6 @@
+let package = Package(
+    name: "EmbedObby",
+    types: [
+        Workspace: ["Workspace/types.tork"],
+    ],
+)

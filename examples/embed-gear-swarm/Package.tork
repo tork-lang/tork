@@ -1,0 +1,6 @@
+let package = Package(
+    name: "EmbedGearSwarm",
+    types: [
+        Arena: ["Arena/types.tork"],
+    ],
+)

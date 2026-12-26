@@ -34,8 +34,8 @@ if [ "${1:-}" = "--wasm" ]; then
         -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=33554432 \
         -sFILESYSTEM=0 -sENVIRONMENT=web,node \
         -sEXPORTED_RUNTIME_METHODS=cwrap,UTF8ToString,HEAPU8 \
-        -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" \
-        "$DIR"/*.c "$WASM_BUILD/libtork/libtork.a" "$WASM_BUILD/batteries/libtork_math.a" \
+        -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" -I"$ROOT/examples/common" \
+        "$DIR"/*.c "$ROOT/examples/common/live_editor.c" "$WASM_BUILD/libtork/libtork.a" "$WASM_BUILD/batteries/libtork_math.a" \
         -o "$WASM_OUT/engine.js"
     echo "built $WASM_OUT/engine.js and $WASM_OUT/engine.wasm"
     if [ "${1:-}" = "--out" ] && [ -n "${2:-}" ]; then
@@ -52,9 +52,9 @@ mkdir -p "$OUT"
 
 if [ "${1:-}" != "--headless" ] && command -v pkg-config >/dev/null 2>&1 && pkg-config --exists sdl3; then
     # shellcheck disable=SC2046
-    ${CC:-cc} -std=c99 -O2 -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" \
+    ${CC:-cc} -std=c99 -O2 -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" -I"$ROOT/examples/common" \
         $(pkg-config --cflags sdl3) \
-        "$DIR"/*.c "$ROOT/build/make/libtork/libtork.a" "$ROOT/build/make/batteries/libtork_math.a" \
+        "$DIR"/*.c "$ROOT/examples/common/live_editor.c" "$ROOT/build/make/libtork/libtork.a" "$ROOT/build/make/batteries/libtork_math.a" \
         $(pkg-config --libs sdl3) -lm \
         -o "$OUT/embed-game-engine"
     cd "$DIR"
@@ -69,8 +69,8 @@ else
     else
         shift
     fi
-    ${CC:-cc} -std=c99 -O2 -DENGINE_HEADLESS -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" \
-        "$DIR"/*.c "$ROOT/build/make/libtork/libtork.a" "$ROOT/build/make/batteries/libtork_math.a" \
+    ${CC:-cc} -std=c99 -O2 -DENGINE_HEADLESS -I"$ROOT/libtork/include" -I"$ROOT/batteries/math/include" -I"$ROOT/examples/common" \
+        "$DIR"/*.c "$ROOT/examples/common/live_editor.c" "$ROOT/build/make/libtork/libtork.a" "$ROOT/build/make/batteries/libtork_math.a" \
         -lm -o "$OUT/embed-game-engine-headless"
     cd "$DIR"
     exec "$OUT/embed-game-engine-headless" --headless "${1:-scene.tork}"

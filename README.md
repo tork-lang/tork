@@ -119,7 +119,8 @@ Every generated file goes under `build/`.
 To embed Tork, start with [libtork/README.md](libtork/README.md) and the
 hosts in [examples/](examples): `embed-c` is a minimal host, `embed-game`
 binds userdata and runs tasks per frame, `embed-game-engine` is a live-reloading
-3D scripting host, and `cli-tool` is a program run with `tork run`.
+3D scripting host, `embed-gear-swarm` is a `Task`-driven 2D arena game host,
+`embed-obby` is a 3D blocky obstacle-course host, and `cli-tool` is a program run with `tork run`.
 
 ## Repository
 

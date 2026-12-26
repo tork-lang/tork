@@ -1,6 +1,6 @@
 # examples: agent instructions
 
-Small, complete programs that show how Tork is used: `embed-c/` (minimal C host), `embed-game/` (userdata bindings and per-frame tasks), `embed-game-engine/` (real-time 3D demo with SDL3 software rasterizer, in-game live Tork script editor, file hot-reload and `--headless` mode), `cli-tool/` (command-line program run with `tork run`).
+Small, complete programs that show how Tork is used: `common/` (shared framebuffer, 8x8 bitmap font, and in-window live Tork script editor for SDL3 hosts), `embed-c/` (minimal C host), `embed-game/` (userdata bindings and per-frame tasks), `embed-game-engine/` (real-time 3D demo with SDL3 software rasterizer, in-game live Tork script editor, file hot-reload and `--headless` mode), `embed-gear-swarm/` (SDL3 + `--headless` + WebAssembly 2D arena game host with cooperative `Task` coroutines and mid-run hot-reload), `embed-obby/` (SDL3 + `--headless` + WebAssembly 3D blocky obstacle-course host with `Workspace`/`Part` userdata and `onTouched` async coroutines), `cli-tool/` (command-line program run with `tork run`).
 
 ## Rules for all work (docs/contributing.md)
 

@@ -1,0 +1,111 @@
+// Host module types for examples/embed-gear-swarm (docs/toolchain/packages.md).
+effect ArenaWrite
+
+/// Configures the player core's movement speed and maximum health.
+///
+/// - Parameters:
+///   - speed: Movement speed in arena units per second.
+///   - maxHp: Maximum health points.
+@effect(ArenaWrite)
+let setPlayer: (speed: Double? = nil, maxHp: Double? = nil) -> ()
+
+/// Restores health to the player core, clamped to maximum health.
+///
+/// - Parameter amount: Health points to restore.
+@effect(ArenaWrite)
+let heal: (Double) -> ()
+
+/// Returns the player core's current `(x, y)` coordinates.
+///
+/// - Returns: The player's `(x, y)` position in arena units.
+let playerPos: () -> (Double, Double)
+
+/// Returns the normalized `(dx, dy)` aim direction.
+///
+/// - Returns: Unit direction vector toward the cursor or nearest enemy.
+let aimDir: () -> (Double, Double)
+
+/// Finds the nearest active enemy to the player core.
+///
+/// - Returns: The enemy's `(x, y, distance)`, or `nil` when no enemy is active.
+let nearestEnemy: () -> (Double?, Double?, Double?)
+
+/// Returns a random `(x, y)` point on a ring around the player core.
+///
+/// - Parameter distance: Ring radius in arena units.
+/// - Returns: Clamped `(x, y)` coordinates inside the arena.
+let ringPos: (Double? = nil) -> (Double, Double)
+
+/// Returns live simulation statistics.
+///
+/// - Returns: `(level, wave, kills, score, hp, elapsedSeconds)`.
+let stats: () -> (Double, Double, Double, Double, Double, Double)
+
+/// Sets the current wave number displayed in the HUD.
+///
+/// - Parameter wave: Positive wave index.
+@effect(ArenaWrite)
+let setWave: (Double) -> ()
+
+/// Displays a temporary centered announcement banner in the arena HUD.
+///
+/// - Parameter text: Banner message.
+@effect(ArenaWrite)
+let announce: (String) -> ()
+
+/// Returns the number of currently active enemies.
+///
+/// - Returns: Active enemy count.
+let enemyCount: () -> Double
+
+/// Spawns an enemy into the arena (`"drone"`, `"charger"`, `"splitter"`, or `"boss"`).
+///
+/// - Parameters:
+///   - kind: Enemy archetype name.
+///   - x: Initial X coordinate.
+///   - y: Initial Y coordinate.
+///   - hp: Hit points.
+///   - speed: Movement speed.
+///   - radius: Collision radius.
+@effect(ArenaWrite)
+let spawnEnemy: (kind: String, x: Double? = nil, y: Double? = nil, hp: Double? = nil, speed: Double? = nil, radius: Double? = nil) -> ()
+
+/// Fires a projectile bolt (`"saw"`, `"plasma"`, or `"nova"`).
+///
+/// - Parameters:
+///   - x: Starting X coordinate.
+///   - y: Starting Y coordinate.
+///   - vx: X velocity.
+///   - vy: Y velocity.
+///   - damage: Damage dealt per hit.
+///   - radius: Projectile collision radius.
+///   - pierce: Number of enemies the bolt can pass through.
+///   - style: Visual style (`"saw"`, `"plasma"`, or `"nova"`).
+@effect(ArenaWrite)
+let spawnBolt: (x: Double, y: Double, vx: Double, vy: Double, damage: Double? = nil, radius: Double? = nil, pierce: Double? = nil, style: String? = nil) -> ()
+
+/// Configures spinning saw-blades orbiting the player core.
+///
+/// - Parameters:
+///   - count: Number of orbital blades.
+///   - radius: Orbit radius around the core.
+///   - speed: Angular speed in radians per second.
+///   - damage: Damage per contact.
+@effect(ArenaWrite)
+let setOrbitals: (count: Double, radius: Double? = nil, speed: Double? = nil, damage: Double? = nil) -> ()
+
+/// Emits a radial burst of hit sparks at `(x, y)`.
+///
+/// - Parameters:
+///   - x: Burst X coordinate.
+///   - y: Burst Y coordinate.
+///   - count: Number of spark particles.
+///   - color: Palette color index (`0...4`).
+@effect(ArenaWrite)
+let burst: (x: Double, y: Double, count: Double? = nil, color: Double? = nil) -> ()
+
+/// Triggers camera hit-shake of the given amplitude.
+///
+/// - Parameter amount: Shake magnitude in pixels.
+@effect(ArenaWrite)
+let shake: (Double) -> ()

@@ -12,7 +12,47 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#endif
+
+#if !defined(__EMSCRIPTEN__) && !defined(ENGINE_HEADLESS)
+#include <stdbool.h>
+#include <SDL3/SDL.h>
+#include "sdl_editor.h"
+#endif
+
 #include "engine.h"
+
+void editor_append_spawn(Editor *ed, const char *kind)
+{
+    char snippet[256];
+    float angle, r, x, y, z, cr, cg, cb;
+    const char *anchor;
+    size_t pos;
+    ed->spawn_seq++;
+    angle = (float)ed->spawn_seq * 1.15f;
+    r = 1.6f + (float)(ed->spawn_seq % 4) * 0.65f;
+    x = cosf(angle) * r;
+    z = sinf(angle) * r;
+    y = 0.6f + (float)(ed->spawn_seq % 3) * 0.7f;
+    cr = 0.35f + 0.60f * fabsf(sinf(angle * 1.3f));
+    cg = 0.35f + 0.60f * fabsf(cosf(angle * 0.9f));
+    cb = 0.35f + 0.60f * fabsf(sinf(angle * 0.7f + 1.1f));
+    snprintf(snippet, sizeof snippet,
+             "Engine.spawn(kind: \"%s\", position: Vector(%.1f, %.1f, %.1f), color: Vector(%.2f, %.2f, %.2f))\n",
+             kind, x, y, z, cr, cg, cb);
+    anchor = strstr(ed->buf, "/// Animates");
+    if (!anchor) anchor = strstr(ed->buf, "public func update");
+    pos = anchor ? (size_t)(anchor - ed->buf) : ed->len;
+    ed->cursor = ed->sel_anchor = pos;
+    if (pos > 0 && ed->buf[pos - 1] != '\n') {
+        editor_insert_text(ed, "\n", 1);
+        pos++;
+    }
+    ed->cursor = ed->sel_anchor = pos;
+    editor_insert_text(ed, snippet, strlen(snippet));
+}
+
+#ifdef __EMSCRIPTEN__
 
 static Scene g_scene;
 static Host g_host;
@@ -182,57 +222,10 @@ EMSCRIPTEN_KEEPALIVE const char *wasm_append_spawn(const char *src, const char *
 
 #else /* Native desktop (SDL3) or headless CLI */
 
-#include <sys/stat.h>
-
-#ifndef ENGINE_HEADLESS
-#include <stdbool.h>
-#include <SDL3/SDL.h>
-#endif
-
-#include "engine.h"
-
-static char *read_file(const char *path, size_t *out_len)
-{
-    FILE *f = fopen(path, "rb");
-    long sz;
-    char *buf;
-    size_t n;
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    sz = ftell(f);
-    if (sz < 0) { fclose(f); return NULL; }
-    rewind(f);
-    buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); return NULL; }
-    n = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    buf[n] = '\0';
-    *out_len = n;
-    return buf;
-}
-
-#ifndef ENGINE_HEADLESS
-static int write_file(const char *path, const char *data, size_t len)
-{
-    FILE *f = fopen(path, "wb");
-    int ok;
-    if (!f) return 0;
-    ok = fwrite(data, 1, len, f) == len;
-    fclose(f);
-    return ok;
-}
-
-static time_t file_mtime(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 ? st.st_mtime : 0;
-}
-#endif
-
 static int run_headless(const char *path, int frames)
 {
     size_t len = 0;
-    char *src = read_file(path, &len);
+    char *src = ex_read_file(path, &len);
     Scene scene;
     Host host;
     Editor ed;
@@ -299,9 +292,9 @@ static void handle_action(int act, Host *host, Editor *ed, const char *path, tim
     if (act == ED_ACT_RUN) {
         do_reload(host, ed, path);
     } else if (act == ED_ACT_SAVE) {
-        if (write_file(path, ed->buf, ed->len)) {
+        if (ex_write_file(path, ed->buf, ed->len)) {
             ed->dirty = 0;
-            *last_mtime = file_mtime(path);
+            *last_mtime = ex_file_mtime(path);
             do_reload(host, ed, path);
         } else {
             editor_set_status(ed, 1, "Failed to write script file");
@@ -317,11 +310,11 @@ static void handle_action(int act, Host *host, Editor *ed, const char *path, tim
         do_reload(host, ed, path);
     } else if (act == ED_ACT_RESET) {
         size_t len = 0;
-        char *src = read_file(path, &len);
+        char *src = ex_read_file(path, &len);
         if (src) {
             editor_set_text(ed, src, len);
             free(src);
-            *last_mtime = file_mtime(path);
+            *last_mtime = ex_file_mtime(path);
             do_reload(host, ed, path);
         }
     }
@@ -336,9 +329,17 @@ static int run_interactive(const char *path)
     Host host;
     Editor ed;
     Framebuffer fb;
+    static const EditorButtonSpec buttons[6] = {
+        {"Run ^R", 64, ED_ACT_RUN},
+        {"Save ^S", 70, ED_ACT_SAVE},
+        {"+Cube", 56, ED_ACT_ADD_CUBE},
+        {"+Pyr", 48, ED_ACT_ADD_PYRAMID},
+        {"+Sphere", 72, ED_ACT_ADD_SPHERE},
+        {"Reset", 54, ED_ACT_RESET}
+    };
     size_t len = 0;
-    char *src = read_file(path, &len);
-    time_t last_mtime = file_mtime(path);
+    char *src = ex_read_file(path, &len);
+    time_t last_mtime = ex_file_mtime(path);
     int running = 1, dragging = 0;
     uint64_t last_ns, freq_check_ns;
     double fps = 60.0;
@@ -368,6 +369,8 @@ static int run_interactive(const char *path)
     scene_init(&scene);
     host_init(&host, &scene);
     editor_init(&ed);
+    ed.focused = 1;
+    editor_set_buttons(&ed, buttons, 6);
     editor_set_text(&ed, src, len);
     free(src);
     do_reload(&host, &ed, path);
@@ -430,56 +433,17 @@ static int run_interactive(const char *path)
                 SDL_Keycode key = ev.key.key;
                 SDL_Keymod mod = ev.key.mod;
                 int cmd = (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
-                int shift = (mod & SDL_KMOD_SHIFT) != 0;
-                int word = (mod & SDL_KMOD_ALT) != 0;
                 if (key == SDLK_ESCAPE) {
                     running = 0;
                 } else if (key == SDLK_F1) {
                     ed.visible = !ed.visible;
                     ed.focused = ed.visible;
-                } else if (cmd && key == SDLK_R) {
+                } else if (cmd && (key == SDLK_R || key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
                     handle_action(ED_ACT_RUN, &host, &ed, path, &last_mtime);
                 } else if (cmd && key == SDLK_S) {
                     handle_action(ED_ACT_SAVE, &host, &ed, path, &last_mtime);
-                } else if (ed.visible && ed.focused) {
-                    if (cmd && key == SDLK_A) {
-                        editor_select_all(&ed);
-                    } else if (cmd && key == SDLK_C) {
-                        char *sel = editor_copy_selection(&ed);
-                        if (sel) { SDL_SetClipboardText(sel); free(sel); }
-                    } else if (cmd && key == SDLK_X) {
-                        char *sel = editor_copy_selection(&ed);
-                        if (sel) { SDL_SetClipboardText(sel); free(sel); editor_delete_selection(&ed); }
-                    } else if (cmd && key == SDLK_V) {
-                        char *clip = SDL_GetClipboardText();
-                        if (clip) { editor_insert_text(&ed, clip, strlen(clip)); SDL_free(clip); }
-                    } else if (key == SDLK_BACKSPACE) {
-                        editor_backspace(&ed);
-                    } else if (key == SDLK_DELETE) {
-                        editor_delete(&ed);
-                    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                        editor_newline(&ed);
-                    } else if (key == SDLK_TAB) {
-                        editor_insert_text(&ed, "    ", 4);
-                    } else if (key == SDLK_LEFT) {
-                        if (cmd) editor_move_home(&ed, shift);
-                        else editor_move_left(&ed, shift, word);
-                    } else if (key == SDLK_RIGHT) {
-                        if (cmd) editor_move_end(&ed, shift);
-                        else editor_move_right(&ed, shift, word);
-                    } else if (key == SDLK_UP) {
-                        editor_move_up(&ed, shift);
-                    } else if (key == SDLK_DOWN) {
-                        editor_move_down(&ed, shift);
-                    } else if (key == SDLK_HOME) {
-                        editor_move_home(&ed, shift);
-                    } else if (key == SDLK_END) {
-                        editor_move_end(&ed, shift);
-                    } else if (key == SDLK_PAGEUP) {
-                        editor_move_page(&ed, -15, shift);
-                    } else if (key == SDLK_PAGEDOWN) {
-                        editor_move_page(&ed, 15, shift);
-                    }
+                } else if (editor_handle_sdl_key(&ed, key, mod)) {
+                    /* handled by shared live editor */
                 } else if (key == SDLK_SPACE) {
                     scene.paused = !scene.paused;
                 }
@@ -502,10 +466,10 @@ static int run_interactive(const char *path)
 
         /* Auto hot-reload if scene.tork was modified externally on disk. */
         if (now_ns - freq_check_ns > 250000000ULL) {
-            time_t mt = file_mtime(path);
+            time_t mt = ex_file_mtime(path);
             freq_check_ns = now_ns;
             if (mt != 0 && mt != last_mtime) {
-                char *nsrc = read_file(path, &len);
+                char *nsrc = ex_read_file(path, &len);
                 last_mtime = mt;
                 if (nsrc) {
                     editor_set_text(&ed, nsrc, len);
