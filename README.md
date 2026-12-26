@@ -1,139 +1,140 @@
+<div align="center">
+
 # Tork
 
-Tork is a small, fast, embeddable, dynamically typed scripting language with
-a Swift-inspired syntax. Its core, `libtork`, is written from zero in pure C99.
+**Small to embed. Fast to run.**
 
-Website & Playground: **[tork-lang.org](https://tork-lang.org)**
+A scripting language for games, apps, and tools, with Swift-inspired syntax and a pure C99 runtime.
 
-```swift
-import Math
-enum Shape {
-    case circle(radius: Double)
-    case rect(w: Double, h: Double)
+[Website](https://tork-lang.org) · [Playground](https://tork-lang.org/playground.html) · [Install](#install) · [Embed](#embed-tork) · [Docs](docs/README.md) · [Examples](examples/)
 
-    func area() -> Double {
-        switch self {
-        case .circle(let r): return Math.pi * r * r
-        case .rect(let w, let h): return w * h
-        }
-    }
-}
+https://github.com/user-attachments/assets/94cd752c-3c8d-4c7b-aae5-6f6f6093fd3d
 
-class Inventory {
-    var items: [String: Double] = [:]
+</div>
 
-    func add(_ name: String, _ count: Double = 1) {
-        items[name] = (items[name] ?? 0) + count
-    }
-}
+Tork lets you put the rules of your game or application in scripts. Your host
+decides which functions and data those scripts can access. The language is
+dynamically typed, and you can check types, effects, and contracts before you run.
 
-let shapes = [Shape.circle(radius: 1), Shape.rect(w: 2, h: 3)]
-for s in shapes {
-    print("area: \(s.area())")
-}
-
-var bag = Inventory()
-bag.add("apple", 3)
-print("apples: \(bag.items["apple"] ?? 0)")
-```
+**[Try Gear Swarm in your browser](https://tork-lang.org/demo.html)**. Change
+`shots` from `2` to `7` and reload the script. Your next volley fires seven
+projectiles, and you keep your score.
 
 ## What it is
 
-- **A small dynamic core, Swift's spelling.** Tables, metatables, closures,
-  coroutines, an incremental generational collector, sandboxing and
-  interrupts ([docs/language](docs/language/README.md)). Classes, enums,
-  `switch`, optionals, string interpolation and `async`/`await` compile to
-  plain tables, closures and calls, at no extra cost.
-- **Embeddable.** `libtork` is a drop-in core: the runtime, the standard
-  library, the `task` scheduler and the compiler, as one C file and one
-  header if you like. It has no dependencies, and every part beyond the
-  runtime can be left out ([docs/embedding](docs/embedding/README.md)).
-- **Safe and hardenable.** Host-controlled sandboxes (`tk_sandbox`,
-  `tk_sandboxthread`, memory limits, interrupts), static `@pure`, `@nothrow`,
-  `@bounded`, host `effect`/`@effect`/`@forbid` boundaries, and erased
-  `@requires`/`@ensures` contracts checked by `tork check`, plus release
-  bytecode hardening (`--strip`, `--symbol-map`, `--mangle`, `--profile`,
-  `--encrypt`) ([docs/toolchain/build.md](docs/toolchain/build.md#release-hardening)).
-- **A full toolchain.** The `tork` command has a REPL, packages, bytecode
-  bundles, a test runner, benchmarks, a formatter, a linter, a type checker
-  (with `--json`, `--explain`, `--verify`, and `--stdio` for tools and coding
-  agents), a language server (`tork lsp`), a documentation generator and a
-  debugger (`tork debug --dap`) ([docs/toolchain](docs/toolchain/README.md)).
-- **Batteries.** Optional libraries beyond the standard library: Math,
-  Concurrency, Foundation, IO, System, Testing, Logging and Inspect
-  ([docs/batteries](docs/batteries/README.md)).
-- **Measured.** Performance is tracked against other languages in the
-  companion benchmark suite,
-  [tork-lang/tork-benchmarks](https://github.com/tork-lang/tork-benchmarks).
+- **Write expressive scripts.** Use [classes, enums, pattern matching, and optionals](docs/language/README.md)
+  to model game state. Schedule work across frames with [`async` and `await`](docs/library/task.md).
+- **Embed two files.** Add `tork.c` and `tork.h` to your project. The core has
+  no external dependencies. Choose which libraries to include, or ship
+  precompiled scripts and leave out the compiler.
+- **Set boundaries.** Cap memory per runtime, interrupt long-running scripts,
+  and use [effects and contracts](docs/language/attributes-effects-contracts.md)
+  to catch invalid calls before deployment.
+- **Check a fix before applying it.** Editors and coding agents can ask
+  [`tork check`](docs/toolchain/check.md) for a JSON explanation, then verify
+  a proposed patch in memory without changing files.
 
-## Status
-
-Tork 0.2.0 is the current release.
-
-- **Platforms.** Built and tested in CI on **macOS** (arm64, x64), **Linux**
-  (x64, arm64), and **Windows** (x64, MSVC). `libtork` also targets
-  WebAssembly (used by the Playground on [tork-lang.org](https://tork-lang.org)).
-- **Releases.** Prebuilt `tork` CLI binaries and the two-file `libtork`
-  amalgamation are published on
-  [GitHub Releases](https://github.com/tork-lang/tork/releases).
-- **Compatibility.** There is no compatibility promise yet: the bytecode
-  format, the C API and the language may change between versions.
-- **Security.** Scripts compiled from source run in a sandbox the host
-  sets up; bytecode is trusted like native code. Read
-  [docs/embedding/sandbox.md](docs/embedding/sandbox.md) before running code
-  you do not control.
+The [benchmark suite](https://github.com/tork-lang/tork-benchmarks/blob/main/results.md)
+compares Tork, Lua, and Luau across 32 workloads. It reports execution time,
+memory use, and bytecode size for each workload.
 
 ## Install
 
-Install a prebuilt `tork` binary from [GitHub Releases](https://github.com/tork-lang/tork/releases):
+Download a [prebuilt CLI](https://github.com/tork-lang/tork/releases) or use
+the installer for your platform.
 
-**macOS & Linux** (arm64, x64):
+**macOS and Linux** (arm64, x64)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tork-lang/tork/main/scripts/install.sh | sh
 ```
 
-**Windows** (PowerShell, x64):
+**Windows** (PowerShell, x64)
 
 ```powershell
 irm https://raw.githubusercontent.com/tork-lang/tork/main/scripts/install.ps1 | iex
 ```
 
-Each release also ships direct platform archives, `SHA256SUMS.txt`, and the
-two-file `libtork` amalgamation (`tork.c` + `tork.h`).
+Release downloads include platform archives, checksums in `SHA256SUMS.txt`,
+and the two-file C distribution.
 
-For VS Code support, see [tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode).
+## Run your first script
+
+Save this as `score.tork`, or paste it into the [Playground](https://tork-lang.org/playground.html).
+
+```swift
+func awardBonus(_ scores: [String: Double], player: String) -> Double {
+    let score = scores[player] ?? 0
+    return score + 10
+}
+
+let scores = ["Sam": 30]
+print(awardBonus(scores, player: "Sam")) // 40
+print(awardBonus(scores, player: "Ada")) // 10
+```
+
+A missing key returns `nil`. The `??` operator gives Ada a starting score of
+zero, so she gets the same ten-point bonus as Sam.
+
+```sh
+tork check score.tork
+tork run score.tork
+```
+
+Run `tork` on its own to open the REPL. The [toolchain](docs/toolchain/README.md)
+also includes a formatter, linter, test runner, benchmarks, package support,
+documentation generator, language server, and debugger.
+
+## Embed Tork
+
+Start with the [minimal C host](examples/embed-c/README.md). It exposes a C
+function to a script, then calls a function the script defines. The
+[embedding guide](docs/embedding/README.md) covers the C API and runtime
+configuration.
+
+| Example | What it demonstrates |
+|---|---|
+| [Game loop](examples/embed-game/README.md) | Bind native objects and advance script tasks each frame. |
+| [Gear Swarm](examples/embed-gear-swarm/README.md) | Reload weapon and enemy logic during a live game. |
+| [3D engine](examples/embed-game-engine/README.md) | Edit a running 3D scene from an in-game script editor. |
+| [Tork Obby](examples/embed-obby/README.md) | Trigger scripted events when a player touches a platform. |
+| [CLI tool](examples/cli-tool/README.md) | Build a command-line program in Tork. |
+
+### Running and shipping scripts
+
+Your host sets up the [sandbox](docs/embedding/sandbox.md) for scripts
+compiled from source. **Treat bytecode like native code. Only load it from
+trusted sources.**
+
+For release builds, you can strip debug information, shorten internal names,
+encrypt bytecode at rest, and keep a separate symbol map to decode crash
+reports. See [release hardening](docs/toolchain/build.md#release-hardening).
 
 ## Build and run
 
+From the repository root, build the CLI and run the test suite with Make.
+
 ```sh
-make                                     # everything, into build/make/
-build/make/toolchain/tork run file.tork  # run a program
-build/make/toolchain/tork                # the REPL
-make test                                # unit, conformance, toolchain, batteries and examples
+make
+build/make/toolchain/tork --version
+make test
 ```
 
-CMake works too: `cmake -S . -B build/cmake && cmake --build build/cmake`.
-Every generated file goes under `build/`.
-
-To embed Tork, start with [libtork/README.md](libtork/README.md) and the
-hosts in [examples/](examples): `embed-c` is a minimal host, `embed-game`
-binds userdata and runs tasks per frame, `embed-game-engine` is a live-reloading
-3D scripting host, `embed-gear-swarm` is a `Task`-driven 2D arena game host,
-`embed-obby` is a 3D blocky obstacle-course host, and `cli-tool` is a program run with `tork run`.
+To build with CMake, run `cmake -S . -B build/cmake && cmake --build build/cmake`.
+Both build systems write their output under `build/`.
 
 ## Repository
 
 | Folder | Contents |
 |---|---|
-| `libtork/` | the drop-in core: runtime, standard library, `task`, compiler |
-| `batteries/` | optional libraries (Math, Concurrency, Foundation, IO, System, Testing, Logging, Inspect) |
+| `libtork/` | [Runtime, standard library, task scheduler, and compiler](libtork/README.md) |
+| `batteries/` | [Optional libraries](docs/batteries/README.md) including Math, Concurrency, Foundation, IO, System, Testing, Logging, and Inspect |
 | `toolchain/` | the `tork` command and its tools |
 | `tests/` | conformance, unit, toolchain and fuzz suites |
 | `examples/` | example programs and C hosts |
-| `skills/` | bundled AI agent skill (`skills/tork/SKILL.md`) |
+| `skills/` | [Tork skill for coding agents](skills/tork/SKILL.md) |
 | `scripts/` | cross-platform CLI installer scripts (`install.sh`, `install.ps1`) |
-| `docs/` | the documentation: start with [docs/README.md](docs/README.md) |
+| `docs/` | [Documentation index](docs/README.md) |
 
 ### Related repositories
 
@@ -143,5 +144,4 @@ binds userdata and runs tasks per frame, `embed-game-engine` is a live-reloading
 
 ## License
 
-Tork is released under the Apache License 2.0: see [LICENSE](LICENSE) and
-[NOTICE](NOTICE).
+Tork is available under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
