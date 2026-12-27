@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
-** Tork AOT compiler internal interface (toolchain/native/).
+** Tork AOT compiler internal interface (toolchain/aot/).
 */
 #ifndef TORK_AOT_COMPILER_H
 #define TORK_AOT_COMPILER_H
@@ -26,6 +26,7 @@ typedef struct AotBuildOpt {
     int no_cache;             /* 1 = bypass content-addressed SHA-256 shard object cache */
     int report_alloc;         /* 1 = print AOT loop allocation, struct escape & large-copy remarks */
     const char *target;       /* canonical target ID (NULL = host default) */
+    const char *backend;      /* AOT backend name (--backend=c|tork2c; NULL = default "c") */
     const char *cc;           /* C compiler override (--cc=cc|ftlc|/path; NULL = TORK_AOT_CC/CC/cc) */
     const char *emit_c;       /* non-NULL: emit C only into this directory */
     const char *emit_header;  /* non-NULL: emit self-contained C99/C11 host header to this path */
@@ -92,25 +93,7 @@ void aot_refine_effects(tkt_TirModule *m, int interrupts_on);
 /* Natural loop analysis, invariant packed-array pointer hoisting & preheader BCE. */
 void aot_analyze_loops(tkt_TirModule *m);
 
-/* Emits one portable C99 translation unit for m into out.
-   mod_sym is the C identifier prefix (e.g. "tork_aot_mod_0").
-   export_mod_alias: if non-NULL, also emits public C99 wrappers and `tork_<alias>_load`. */
-int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
-                        int strip_lines, const char *extern_header,
-                        int has_inlines_h, const char *export_mod_alias,
-                        Buf *out);
-
-/* Emits cross-module static inline leaf helpers (tork_inlines.h) for a set of modules. */
-int aot_emit_inlines_h(const tkt_TirModule *const *mods, const char *const *syms,
-                       uint32_t nmods, Buf *out);
-
-/* Emits self-contained C99/C11 host header with _Static_assert struct layouts
-   and direct typed C entrypoints for public functions (emit_header.c). */
-int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_syms,
-                      const char *const *mod_aliases, uint32_t nmods,
-                      const char *header_path, Buf *out);
-
-/* Emits a standalone CLI/package entry harness C99 file into out. */
+/* Package module metadata passed from shared AOT frontend to backends. */
 typedef struct AotPkgMod {
     const char *name;      /* registered module name (without .tork) */
     const char *sym;       /* C symbol name of opener (tork_aot_mod_N) */
@@ -135,35 +118,6 @@ typedef struct AotPkgHybridMod {
     size_t bc_len;
 } AotPkgHybridMod;
 
-typedef struct AotPkgSpec {
-    const AotPkgMod *mods;
-    uint32_t nmods;
-    const AotPkgHybridMod *hybrid_mods;
-    uint32_t nhybrid_mods;
-    const AotPkgLib *libs;
-    uint32_t nlibs;
-    const AotPkgAlias *aliases;
-    uint32_t naliases;
-    int entry_kind;        /* 'f'/'F' (file) or 'l' (library) */
-    const char *entry_name;
-    int is_single_file;    /* 1: single script (file require + script varargs) */
-    int is_portable_c99;   /* 1: zero-POSIX entry harness (for portable-c99 c-project) */
-    int is_release;        /* 1: locked release (omit loadString unless allow_modding) */
-    int allow_modding;     /* 1: keep loadString when compiler is linked */
-} AotPkgSpec;
-
-int aot_emit_main_c99(const AotPkgSpec *spec, Buf *out);
-
-/* Content-addressed SHA-256 shard object cache & parallel compiler (aot_cache.c). */
-int aot_compile_shards_for_target(const char *root, const char *cdir,
-                                  const char *const *cfiles, uint32_t ncfiles,
-                                  const char *target_id, const char *cc,
-                                  const char *sysroot, const char *kit_incdir,
-                                  const char *target_cflags, const AotBuildOpt *opt,
-                                  char **out_objs);
-int aot_compile_and_link_cached(const char *root, const char *cdir,
-                                const char *const *cfiles, uint32_t ncfiles,
-                                const char *out_path, const AotBuildOpt *opt);
 int aot_cache_clean(const char *cache_dir);
 
 /* Driver entrypoints invoked by `tork build --aot`, `tork disasm --tir`, and `tork cache clean`. */

@@ -1,18 +1,30 @@
-# Ahead-of-time C99 compiler (`tork build --aot`)
+# Ahead-of-time compiler (`tork build --aot`)
 
-`tork build --aot` compiles Tork scripts and packages ahead of time into
-portable ISO C99 (`Tork → TIR → C99`) and builds native executables, static or
-shared libraries, Apple XCFrameworks, Emscripten WebAssembly modules, or
-zero-POSIX C99 projects for consoles and custom game engines.
+`tork build --aot` is Tork's umbrella Ahead-Of-Time compilation mode (as
+opposed to bytecode VM execution). It lowers Tork scripts and packages through
+a shared TIR optimization pipeline and dispatches to a pluggable backend
+selected with `--backend=<name>` (default: `c` / `tork2c`).
+
+The default **`tork2c`** backend (`--backend=c`, alias `--backend=tork2c`)
+emits portable ISO C99 (`Tork → TIR → C99`) with zero LLVM dependency and
+builds native executables (via `cc` or `--cc=ftlc`), static or shared
+libraries, Apple XCFrameworks, Emscripten WebAssembly modules, or zero-POSIX
+C99 projects for consoles and custom game engines. Future direct compilers
+(such as `--backend=llvm` or `--backend=native`) slot beneath the same `--aot`
+umbrella and TIR pipeline without naming collisions.
 
 Compiled code runs with the **exact same semantics** as `tork run` — tables,
 closures, metatables, coroutines, `async`/`await`, `do`/`catch`, `deinit`,
 sandboxes, and labeled calls — while automatically specializing typed hot paths
-into unboxed C99 structs, scalar loops, and direct C calls.
+into unboxed structs, scalar loops, packed containers, and direct C calls.
 
 ```sh
-# Standalone native executable
+# Standalone native executable (default backend: c / tork2c)
 tork build --aot -O 2 main.tork -o app
+tork build --aot --backend=c -O 2 main.tork -o app
+
+# Compile with FTLC whole-program C backend
+tork build --aot --backend=c --cc=ftlc -O 2 main.tork -o app
 
 # Inspect the lowered TIR or generated C99
 tork disasm --tir main.tork
@@ -34,13 +46,16 @@ tork build --aot --release -O 2 -o dist/
        │
        ├──► Effect & yield analysis (coro state machines, bounded loop pruning)
        ├──► Specialization (unboxed scalars, Dual-ABI, structs, packed arrays,
-       │                    <math.h> & direct C host calls)
-       ├──► @forbid(Alloc) verification
+       │                    flat classes, string/map containers, <math.h> & host C calls)
+       ├──► Loop analysis (int64 counters, BCE, guarded accumulators, StrBuf)
+       ├──► @forbid(Alloc) verification & --report=alloc
        │
-       ▼  emit_c99.c / emit_header.c
-  Portable ISO C99 (mod_*.c, tork_aot.h, optional C99/C11 host header)
+       ▼  AotBackend dispatch (--backend=c / tork2c; future: llvm, native)
+  tork2c (toolchain/aot/backends/tork2c/)
        │
-       ▼  SHA-256 shard cache + target kit + packager
+       ├──► Portable ISO C99 (mod_*.c, tork_aot.h, optional C99/C11 host header)
+       └──► cc shard cache | --cc=ftlc | target kit & packager
+              ▼
   exe | lib | shared | xcframework | web-wasm32 | portable-c99 c-project
 ```
 

@@ -5,7 +5,7 @@ CFLAGS ?= -O2
 BUILD  ?= ../build/make/toolchain
 TORK_CFLAGS = -std=c99 -Wall -Wextra -pedantic $(if $(TORK_WERROR),-Werror) -MMD -MP
 
-TOOLS := cli repl build check fmt lint doc debug lsp package native target
+TOOLS := cli repl build check fmt lint doc debug lsp package aot aot/backends/tork2c target
 SRC   := $(filter-out %win32.c,$(foreach t,$(TOOLS),$(wildcard $(t)/*.c)))
 # The developer tools' front end (docs/toolchain/README.md) lives beside the
 # compiler but is built into this command only.
@@ -31,7 +31,7 @@ BLIBS := $(foreach b,$(PRESENT_B),../build/make/batteries/libtork_$(word 1,$(sub
 LIBS  := $(BLIBS) $(LIBTORK)
 
 AR     ?= ar
-AOT_BUILD ?= ../build/make/native
+AOT_BUILD ?= ../build/make/aot
 AOT_LIB   := $(AOT_BUILD)/libtork_aot.a
 AOT_OBJ   := $(AOT_BUILD)/tork_aot_rt.o
 HOST_BUILD ?= ../build/make/hosts
@@ -40,9 +40,9 @@ HOST_OBJ   := $(HOST_BUILD)/tork_host.o
 
 all: $(if $(OBJ),$(BUILD)/tork) $(AOT_LIB) $(HOST_LIB)
 
-$(AOT_OBJ): native/runtime/tork_aot_rt.c native/runtime/tork_aot.h
+$(AOT_OBJ): aot/runtime/tork_aot_rt.c aot/runtime/tork_aot.h
 	@mkdir -p $(@D)
-	$(CC) $(TORK_CFLAGS) $(CFLAGS) -I../libtork/include -I../libtork/src/vm -I../libtork/src/bytecode -Inative/runtime -c $< -o $@
+	$(CC) $(TORK_CFLAGS) $(CFLAGS) -I../libtork/include -I../libtork/src/vm -I../libtork/src/bytecode -Iaot/runtime -c $< -o $@
 
 $(AOT_LIB): $(AOT_OBJ)
 	rm -f $@

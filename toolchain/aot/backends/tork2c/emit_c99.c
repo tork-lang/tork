@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "aot.h"
+#include "tork2c.h"
 
 /* ---- Formatting helpers ---- */
 

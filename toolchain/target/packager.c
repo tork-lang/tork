@@ -176,7 +176,7 @@ static int package_c_project(const TorkPackagerInput *in)
         snprintf(sp, sizeof sp, "%s/libtork/src/compiler", in->root);
         copy_dir_ext(sp, incdir, ".h", NULL, NULL, "include");
     }
-    snprintf(sp, sizeof sp, "%s/toolchain/native/runtime/tork_aot.h", in->root);
+    snprintf(sp, sizeof sp, "%s/toolchain/aot/runtime/tork_aot.h", in->root);
     snprintf(dp, sizeof dp, "%s/tork_aot.h", incdir);
     (void)pkg_copy_file(sp, dp);
     snprintf(sp, sizeof sp, "%s/hosts/torkhost/include/tork_host.h", in->root);
@@ -206,7 +206,7 @@ static int package_c_project(const TorkPackagerInput *in)
     }
 
     /* Copy AOT runtime & standard hybrid host. */
-    snprintf(sp, sizeof sp, "%s/toolchain/native/runtime/tork_aot_rt.c", in->root);
+    snprintf(sp, sizeof sp, "%s/toolchain/aot/runtime/tork_aot_rt.c", in->root);
     snprintf(dp, sizeof dp, "%s/tork_aot_rt.c", srcdir);
     if (pkg_copy_file(sp, dp)) {
         const char *r = "src/tork_aot_rt.c";

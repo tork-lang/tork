@@ -107,26 +107,31 @@ when compiling `libtork` (including the bootstrap `embed` tool or
 stdin) and replaces stripped `<chunk>#<bcid>+<pc>` frames and mangled names
 using the off-device `.map` file.
 
-## Ahead-of-time C99 compilation (`--aot`)
+## Ahead-of-time compilation (`--aot`)
 
-See [aot.md](aot.md) for the complete AOT guide (automatic specialization,
-`struct` packed arrays, `@forbid(Alloc)` zero-GC budgets, `--extern-header`
-automatic C host bindings, `--emit-header`, multi-target kits, and hybrid
-hot reload).
+See [aot.md](aot.md) for the complete AOT guide (backend architecture,
+automatic specialization, `struct` packed arrays, `@forbid(Alloc)` zero-GC
+budgets, `--extern-header` automatic C host bindings, `--emit-header`,
+multi-target kits, and hybrid hot reload).
 
-`tork build --aot` compiles a single `.tork` file or a package's products
-ahead of time into portable C99 (`Tork -> TIR -> C99`) and links a native
-executable against `libtork`, `libtork_aot`, and the batteries:
+`tork build --aot` is the umbrella Ahead-Of-Time compilation mode. It lowers a
+single `.tork` file or a package's products through the shared `TIR` pipeline
+and dispatches to the selected backend (default `--backend=c` / `tork2c`, the
+portable ISO C99 backend linking against `libtork`, `libtork_aot`, and the
+batteries):
 
 ```sh
-tork build --aot file.tork [-o out]
+tork build --aot [--backend=c] file.tork [-o out]
+tork build --aot --cc=ftlc file.tork [-o out]
 tork build --aot --emit-c build/out file.tork
 tork build --aot --keep-c [file.tork] [-o out]
 ```
 
 | Flag | Effect |
 |---|---|
-| `--aot` | lowers canonical chunks through `TIR` to portable C99 and compiles/links with `$CC` (default `cc`) |
+| `--aot` | enables Ahead-Of-Time compilation through `TIR` using the selected backend (default: `c` / `tork2c`) |
+| `--backend <name>` | selects the AOT codegen backend (`c` / `tork2c` default; pluggable for future backends) |
+| `--cc <cc\|ftlc\|path>` | with `--backend=c`, selects the host C compiler (`cc`, `ftlc` whole-program mode for standalone executables, or an explicit path; overrides `$TORK_AOT_CC` / `$CC`) |
 | `--emit-c <dir>` | writes generated C99 module files (`mod_*.c`), cross-module leaf header (`tork_inlines.h` for packages), entry harness (`tork_aot_main.c`), and `tork_aot.h` into `<dir>` without invoking a C compiler |
 | `--keep-c` | retains the intermediate generated C99 directory alongside the linked binary |
 | `--interrupts=on\|off` | controls loop-back-edge interrupt polling (`on` by default, automatically elided in statically bounded `for` loops; `off` omits all loop interrupt checks for trusted game/release builds) |

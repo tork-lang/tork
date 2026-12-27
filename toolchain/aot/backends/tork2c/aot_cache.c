@@ -24,9 +24,7 @@
 #endif
 
 #include "tork.h"
-#include "aot.h"
-
-#define AOT_CACHE_ABI_TAG "tork-aot-shard-v6"
+#include "tork2c.h"
 
 static int find_lib_dir_cache(const char *root, char *libdir, size_t cap)
 {
@@ -258,7 +256,7 @@ static void build_base_cflags(const char *cc, const char *root, const char *cdir
     snprintf(inc, sizeof inc, "-I%s/libtork/include", root); av_push(flags, inc);
     snprintf(inc, sizeof inc, "-I%s/libtork/src/vm", root); av_push(flags, inc);
     snprintf(inc, sizeof inc, "-I%s/libtork/src/bytecode", root); av_push(flags, inc);
-    snprintf(inc, sizeof inc, "-I%s/toolchain/native/runtime", root); av_push(flags, inc);
+    snprintf(inc, sizeof inc, "-I%s/toolchain/aot/runtime", root); av_push(flags, inc);
     for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
         snprintf(inc, sizeof inc, "-I%s/batteries/%s/include", root, bats[i]);
         av_push(flags, inc);
@@ -274,6 +272,27 @@ static void hash_file_into(AotSha256 *ctx, const char *path)
         free(data);
     }
     aot_sha256_update(ctx, "\0", 1);
+}
+
+static void hash_aot_headers(AotSha256 *ctx, const char *root)
+{
+    static const char *const hdrs[] = {
+        "toolchain/aot/runtime/tork_aot.h",
+        "libtork/include/tork.h",
+        "libtork/src/vm/tk_value.h",
+        "libtork/src/vm/tk_state.h",
+        "libtork/src/vm/tk_table.h",
+        "libtork/src/vm/tk_string.h",
+        "libtork/src/vm/tk_func.h",
+        "libtork/src/vm/tk_gc.h",
+        "libtork/src/vm/tk_vmops.h"
+    };
+    uint32_t i;
+    char p[CLI_MAXPATH];
+    for (i = 0; i < sizeof(hdrs) / sizeof(hdrs[0]); i++) {
+        snprintf(p, sizeof p, "%s/%s", root, hdrs[i]);
+        hash_file_into(ctx, p);
+    }
 }
 
 typedef struct CompileJob {
@@ -292,7 +311,7 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
                                   char **out_objs)
 {
     char cc_ver[512], cache_root[CLI_MAXPATH], shard_dir[CLI_MAXPATH];
-    char aot_hdr_path[CLI_MAXPATH], inc[CLI_MAXPATH];
+    char inc[CLI_MAXPATH];
     const char *extra_cflags = getenv("TORK_AOT_CFLAGS");
     ArgVec base_flags = {0};
     AotSha256 env_ctx;
@@ -335,12 +354,11 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
     snprintf(inc, sizeof inc, "-I%s/libtork/include", root); av_push(&base_flags, inc);
     snprintf(inc, sizeof inc, "-I%s/libtork/src/vm", root); av_push(&base_flags, inc);
     snprintf(inc, sizeof inc, "-I%s/libtork/src/bytecode", root); av_push(&base_flags, inc);
-    snprintf(inc, sizeof inc, "-I%s/toolchain/native/runtime", root); av_push(&base_flags, inc);
+    snprintf(inc, sizeof inc, "-I%s/toolchain/aot/runtime", root); av_push(&base_flags, inc);
 
     query_cc_version(cc, cc_ver, sizeof cc_ver);
 
     aot_sha256_init(&env_ctx);
-    aot_sha256_update(&env_ctx, AOT_CACHE_ABI_TAG, strlen(AOT_CACHE_ABI_TAG) + 1);
     aot_sha256_update(&env_ctx, TORK_VERSION, strlen(TORK_VERSION) + 1);
     if (target_id && target_id[0])
         aot_sha256_update(&env_ctx, target_id, strlen(target_id) + 1);
@@ -349,8 +367,7 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
         if (strncmp(base_flags.v[i], "-I", 2) != 0 || strcmp(base_flags.v[i] + 2, cdir) != 0)
             aot_sha256_update(&env_ctx, base_flags.v[i], strlen(base_flags.v[i]) + 1);
     }
-    snprintf(aot_hdr_path, sizeof aot_hdr_path, "%s/toolchain/native/runtime/tork_aot.h", root);
-    hash_file_into(&env_ctx, aot_hdr_path);
+    hash_aot_headers(&env_ctx, root);
     if (opt->extern_header && opt->extern_header[0])
         hash_file_into(&env_ctx, opt->extern_header);
 
@@ -565,7 +582,7 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
     snprintf(path, sizeof path, "-I%s/libtork/include", root); av_push(&fargv, path);
     snprintf(path, sizeof path, "-I%s/libtork/src/vm", root); av_push(&fargv, path);
     snprintf(path, sizeof path, "-I%s/libtork/src/bytecode", root); av_push(&fargv, path);
-    snprintf(path, sizeof path, "-I%s/toolchain/native/runtime", root); av_push(&fargv, path);
+    snprintf(path, sizeof path, "-I%s/toolchain/aot/runtime", root); av_push(&fargv, path);
     for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
         snprintf(path, sizeof path, "-I%s/batteries/%s/include", root, bats[i]);
         av_push(&fargv, path);
@@ -573,7 +590,7 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
 
     for (i = 0; i < ncfiles; i++)
         av_push(&fargv, cfiles[i]);
-    snprintf(path, sizeof path, "%s/toolchain/native/runtime/tork_aot_rt.c", root);
+    snprintf(path, sizeof path, "%s/toolchain/aot/runtime/tork_aot_rt.c", root);
     av_push(&fargv, path);
     snprintf(path, sizeof path, "%s/libtork/src/vm", root);
     av_push_dir_cfiles(&fargv, path);
@@ -616,7 +633,6 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     };
     const char *cc = (opt && opt->cc && opt->cc[0]) ? opt->cc : getenv("TORK_AOT_CC");
     char cc_ver[512], libdir[CLI_MAXPATH], cache_root[CLI_MAXPATH], shard_dir[CLI_MAXPATH];
-    char aot_hdr_path[CLI_MAXPATH];
     ArgVec base_flags = {0};
     AotSha256 env_ctx;
     CompileJob *jobs = NULL;
@@ -637,9 +653,8 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     build_base_cflags(cc, root, cdir, opt, &base_flags);
     query_cc_version(cc, cc_ver, sizeof cc_ver);
 
-    /* Compute shared environment digest prefix (Tork version + ABI + CC version + exact flags + headers). */
+    /* Compute shared environment digest prefix (Tork version + CC version + exact flags + headers). */
     aot_sha256_init(&env_ctx);
-    aot_sha256_update(&env_ctx, AOT_CACHE_ABI_TAG, strlen(AOT_CACHE_ABI_TAG) + 1);
     aot_sha256_update(&env_ctx, TORK_VERSION, strlen(TORK_VERSION) + 1);
     aot_sha256_update(&env_ctx, cc_ver, strlen(cc_ver) + 1);
     for (i = 0; i < base_flags.n; i++) {
@@ -647,8 +662,7 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
         if (i == 0 || strncmp(base_flags.v[i], "-I", 2) != 0 || strcmp(base_flags.v[i] + 2, cdir) != 0)
             aot_sha256_update(&env_ctx, base_flags.v[i], strlen(base_flags.v[i]) + 1);
     }
-    snprintf(aot_hdr_path, sizeof aot_hdr_path, "%s/toolchain/native/runtime/tork_aot.h", root);
-    hash_file_into(&env_ctx, aot_hdr_path);
+    hash_aot_headers(&env_ctx, root);
     if (opt->extern_header && opt->extern_header[0])
         hash_file_into(&env_ctx, opt->extern_header);
 
@@ -831,9 +845,9 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
         for (i = 0; i < ncfiles; i++)
             av_push(&largv, jobs[i].objpath);
 
-        snprintf(aot_lib, sizeof aot_lib, "%s/native/libtork_aot.a", libdir);
+        snprintf(aot_lib, sizeof aot_lib, "%s/aot/libtork_aot.a", libdir);
         if (!cli_isfile(aot_lib))
-            snprintf(aot_lib, sizeof aot_lib, "%s/toolchain/native/runtime/tork_aot_rt.c", root);
+            snprintf(aot_lib, sizeof aot_lib, "%s/toolchain/aot/runtime/tork_aot_rt.c", root);
         av_push(&largv, aot_lib);
 
         for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {

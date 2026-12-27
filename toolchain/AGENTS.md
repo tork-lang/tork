@@ -12,7 +12,7 @@ The toolchain is the `tork` command and its tools (docs/toolchain/), built on li
 
 ## Focus
 
-- Commands and behaviour exactly as in docs/toolchain/. `tork build --exe` and `native/` are not built yet; do not start them without the owner.
+- Commands and behaviour exactly as in docs/toolchain/. Ahead-Of-Time compilation lives under `aot/` (shared TIR pipeline + `AotBackend` registry + `runtime/`) with backends under `aot/backends/` (currently `tork2c` for `--backend=c`).
 - One lexer and parser, the one in `libtork/src/compiler`. The formatter, linter, checker, doc generator and LSP all use it; the formatter, linter, doc generator, type checker and language server through `libtork/src/compiler/tools/` (`tkt_tools.h`), which is built into this command only.
 - Tools start fast and use little memory. `tork run` and the REPL are never slower than a compared language's command at the same task (R1).
 - Portable C99 per tool folder; platform code (terminal, files, processes) stays in clearly named platform files.

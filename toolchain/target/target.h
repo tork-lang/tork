@@ -10,7 +10,8 @@
 #include <stdint.h>
 
 #include "../cli/cli.h"
-#include "../native/aot.h"
+#include "../aot/aot.h"
+#include "../aot/backends/tork2c/tork2c.h"
 
 /* Output kinds for `tork build --aot --kind <kind>`. */
 typedef enum TorkBuildKind {

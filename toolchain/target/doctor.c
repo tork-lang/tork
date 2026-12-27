@@ -20,6 +20,7 @@
 #endif
 
 #include "target.h"
+#include "../aot/aot_backend.h"
 
 static void trim_trailing(char *s)
 {
@@ -454,10 +455,32 @@ int cmd_doctor(int argc, char **argv)
     json_quote(&jb, TORK_VERSION, strlen(TORK_VERSION));
     json_str_kv(&jb, "host", host, 1);
     json_str_kv(&jb, "torkHome", home, 1);
+    {
+        uint32_t bi, nb = 0;
+        const AotBackend *const *bes = aot_backends_all(&nb);
+        buf_add(&jb, ",\"backends\":[", 13);
+        for (bi = 0; bi < nb; bi++) {
+            if (bi > 0)
+                buf_add(&jb, ",", 1);
+            buf_add(&jb, "{", 1);
+            json_str_kv(&jb, "name", bes[bi]->name, 0);
+            if (bes[bi]->alias)
+                json_str_kv(&jb, "alias", bes[bi]->alias, 1);
+            json_str_kv(&jb, "summary", bes[bi]->summary, 1);
+            buf_add(&jb, "}", 1);
+        }
+        buf_add(&jb, "]", 1);
+    }
     buf_add(&jb, ",\"targets\":[", 12);
 
-    if (!json)
+    if (!json) {
+        uint32_t bi, nb = 0;
+        const AotBackend *const *bes = aot_backends_all(&nb);
         printf("Tork %s toolchain doctor (host: %s, TORK_HOME: %s)\n", TORK_VERSION, host, home);
+        for (bi = 0; bi < nb; bi++) {
+            printf("  [be] %-15s %s\n", bes[bi]->name, bes[bi]->summary);
+        }
+    }
 
     for (ti = 0; ti < tork_target_count(); ti++) {
         const TorkTargetProfile *p = tork_target_at(ti);

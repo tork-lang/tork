@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """AOT conformance, automatic specialization, C-header host bindings, structs, zero-GC, cache, C11 headers & Wasm verification suite."""
 
+import json
 import os
 import re
 import shutil
@@ -542,7 +543,7 @@ def main():
             f"-I{repo}/batteries/concurrency/include",
             os.path.join(hdir, "mod_000.c"),
             vm_host_c,
-            os.path.join(repo, "build/make/native/libtork_aot.a"),
+            os.path.join(repo, "build/make/aot/libtork_aot.a"),
             os.path.join(repo, "build/make/batteries/libtork_math.a"),
             os.path.join(repo, "build/make/batteries/libtork_concurrency.a"),
             os.path.join(repo, "build/make/libtork/libtork.a"),
@@ -587,7 +588,7 @@ def main():
         f"-I{repo}/libtork/src/bytecode",
         os.path.join(ms_dir, "mod_000.c"),
         ms_host,
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", ms_bin,
     ], cwd=repo, env=env)
@@ -714,7 +715,7 @@ def main():
         f"-I{repo}/libtork/src/bytecode",
         os.path.join(ext_cdir, "mod_000.c"),
         ext_host_c,
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", ext_bin,
     ], cwd=repo, env=env)
@@ -809,7 +810,7 @@ int main(void) {
         f"-I{repo}/libtork/src/bytecode",
         os.path.join(st_cdir, "mod_000.c"),
         st_host,
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", st_bin,
     ], cwd=repo, env=env)
@@ -1086,7 +1087,7 @@ int main(void)
         f"-I{repo}/libtork/src/bytecode",
         os.path.join(noalloc_cdir, "mod_000.c"),
         noalloc_host,
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", noalloc_bin,
     ], cwd=repo, env=env)
@@ -1228,7 +1229,7 @@ int main(void)
         f"-I{repo}/libtork/include",
         c11_host,
         hdr_a,
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", c11_bin,
     ], cwd=repo, env=env)
@@ -1986,7 +1987,35 @@ print(ssum, del_cnt, rem_cnt, rem_sum, sm_miss, sm_nil_err, zero_val, nm_miss, n
             assert got.stdout == vm_out, f"FTLC {tag} mismatch:\nVM:   {vm_out!r}\nFTLC: {got.stdout!r}"
         print(f"  [PASS] FTLC backend (--cc=ftlc): {len(ftlc_suites)} conformance + Tier 4 suites", flush=True)
 
+    # 13e. Explicit backend selection (--backend=c, --backend=tork2c) + doctor JSON backends.
+    be_dir = os.path.join(out_dir, "backend_sel")
+    os.makedirs(be_dir, exist_ok=True)
+    for bflag in ("--backend=c", "--backend=tork2c"):
+        bexe = os.path.join(be_dir, bflag.split("=")[1])
+        run([tork, "build", "--aot", bflag, "-O", "2", os.path.join(conf_dir, "structs.tork"), "-o", bexe],
+            cwd=repo, env=env)
+        run([bexe], cwd=repo, env=env)
+    doc_j = json.loads(run([tork, "doctor", "--json"], cwd=repo, env=env).stdout)
+    assert any(b.get("name") == "c" and b.get("alias") == "tork2c" for b in doc_j["data"].get("backends", [])), \
+        f"expected c/tork2c backend in tork doctor --json, got {doc_j}"
+    print("  [PASS] AOT backend selection (--backend=c, --backend=tork2c) + doctor --json", flush=True)
+
     # 14. Incompatible flag rejection check.
+    bad_be_noaot = run(
+        [tork, "build", "--backend=c", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_be_noaot.returncode == 2, f"expected exit 2 for --backend without --aot, got {bad_be_noaot.returncode}"
+    bad_be = run(
+        [tork, "build", "--aot", "--backend=bogus", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_be.returncode == 2 and "available: c" in bad_be.stderr, \
+        f"expected exit 2 listing available backends, got rc={bad_be.returncode} stderr={bad_be.stderr!r}"
     bad = run(
         [tork, "build", "--aot", "--c-array", os.path.join(conf_dir, "control.tork")],
         cwd=repo,

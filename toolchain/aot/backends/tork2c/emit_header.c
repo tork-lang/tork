@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "aot.h"
+#include "tork2c.h"
 
 static void hf(Buf *b, const char *fmt, ...)
 {

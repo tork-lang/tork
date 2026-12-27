@@ -8,7 +8,7 @@ if(NOT TARGET tork_public)
 endif()
 
 # One executable from every tool folder (docs/toolchain/README.md).
-set(TORK_TOOLS cli repl build check fmt lint doc debug lsp package native target)
+set(TORK_TOOLS cli repl build check fmt lint doc debug lsp package aot aot/backends/tork2c target)
 set(sources)
 foreach(tool ${TORK_TOOLS})
   file(GLOB tool_sources CONFIGURE_DEPENDS ${tool}/*.c)
@@ -85,9 +85,9 @@ if(sources)
   endif()
 endif()
 
-add_library(tork_aot STATIC native/runtime/tork_aot_rt.c)
+add_library(tork_aot STATIC aot/runtime/tork_aot_rt.c)
 target_include_directories(tork_aot
-  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/native/runtime
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/aot/runtime
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../libtork/src/vm

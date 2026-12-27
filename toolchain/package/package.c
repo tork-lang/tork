@@ -11,7 +11,8 @@
 #include "tork_compile.h"
 #include "../cli/cli.h"
 #include "../check/check.h"
-#include "../native/aot.h"
+#include "../aot/aot.h"
+#include "../aot/aot_backend.h"
 #include "../target/target.h"
 #include "symmap.h"
 
@@ -1579,6 +1580,14 @@ int cmd_build(int argc, char **argv)
             }
             aopt.kind = (int)k;
             aopt.kind_lib = (k == TORK_KIND_LIB || k == TORK_KIND_SHARED || k == TORK_KIND_XCFRAMEWORK);
+        } else if (strncmp(argv[i], "--backend=", 10) == 0) {
+            if (!argv[i][10]) {
+                fprintf(stderr, "tork build: --backend requires a backend name (e.g. c)\n");
+                return 2;
+            }
+            aopt.backend = argv[i] + 10;
+        } else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            aopt.backend = argv[++i];
         } else if (strncmp(argv[i], "--cc=", 5) == 0) {
             if (!argv[i][5]) {
                 fprintf(stderr, "tork build: --cc requires a compiler name or path\n");
@@ -1674,6 +1683,19 @@ int cmd_build(int argc, char **argv)
     }
     if (!aot && aopt.cc != NULL) {
         fprintf(stderr, "tork build: --cc requires --aot\n");
+        return 2;
+    }
+    if (!aot && aopt.backend != NULL) {
+        fprintf(stderr, "tork build: --backend requires --aot\n");
+        return 2;
+    }
+    if (aot && aopt.backend != NULL && !aot_backend_find(aopt.backend)) {
+        uint32_t bi, nb = 0;
+        const AotBackend *const *all = aot_backends_all(&nb);
+        fprintf(stderr, "tork build: unknown --backend '%s' (available:", aopt.backend);
+        for (bi = 0; bi < nb; bi++)
+            fprintf(stderr, "%s %s", bi ? "," : "", all[bi]->name);
+        fprintf(stderr, ")\n");
         return 2;
     }
     if (aot) {

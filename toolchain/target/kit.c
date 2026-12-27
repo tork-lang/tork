@@ -193,7 +193,7 @@ static int kit_compile_units(const TorkTargetProfile *p, const TorkResolvedTool 
             snprintf(inc, sizeof inc, "-I%s/libtork/include", root); kav_push(&av, inc);
             snprintf(inc, sizeof inc, "-I%s/libtork/src/vm", root); kav_push(&av, inc);
             snprintf(inc, sizeof inc, "-I%s/libtork/src/bytecode", root); kav_push(&av, inc);
-            snprintf(inc, sizeof inc, "-I%s/toolchain/native/runtime", root); kav_push(&av, inc);
+            snprintf(inc, sizeof inc, "-I%s/toolchain/aot/runtime", root); kav_push(&av, inc);
             snprintf(inc, sizeof inc, "-I%s/hosts/torkhost/include", root); kav_push(&av, inc);
             if (units[ui].extra_inc[0])
                 kav_push_words(&av, units[ui].extra_inc);
@@ -337,7 +337,7 @@ static void compute_kit_hash(const char *root, const TorkTargetProfile *p,
         snprintf(path, sizeof path, "%s/libtork/src/compiler", root);
         kit_hash_dir_c(&ctx, path);
     }
-    snprintf(path, sizeof path, "%s/toolchain/native/runtime", root); kit_hash_dir_c(&ctx, path);
+    snprintf(path, sizeof path, "%s/toolchain/aot/runtime", root); kit_hash_dir_c(&ctx, path);
     snprintf(path, sizeof path, "%s/hosts/torkhost/include", root); kit_hash_dir_c(&ctx, path);
     snprintf(path, sizeof path, "%s/hosts/torkhost/src", root); kit_hash_dir_c(&ctx, path);
 
@@ -450,7 +450,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     aot_start = nunits;
     {
         char s[CLI_MAXPATH], o[CLI_MAXPATH];
-        snprintf(s, sizeof s, "%s/toolchain/native/runtime/tork_aot_rt.c", root);
+        snprintf(s, sizeof s, "%s/toolchain/aot/runtime/tork_aot_rt.c", root);
         snprintf(o, sizeof o, "%s/tork_aot_rt.o", obj_dir);
         add_one_unit(s, o, NULL, &units, &nunits, &capunits);
     }
@@ -526,7 +526,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         snprintf(src, sizeof src, "%s/libtork/include", root); copy_dir_headers(src, inc_dir);
         snprintf(src, sizeof src, "%s/libtork/src/vm", root); copy_dir_headers(src, inc_dir);
         snprintf(src, sizeof src, "%s/libtork/src/bytecode", root); copy_dir_headers(src, inc_dir);
-        snprintf(src, sizeof src, "%s/toolchain/native/runtime/tork_aot.h", root);
+        snprintf(src, sizeof src, "%s/toolchain/aot/runtime/tork_aot.h", root);
         snprintf(dst, sizeof dst, "%s/tork_aot.h", inc_dir);
         (void)copy_file_bytes(src, dst);
         snprintf(src, sizeof src, "%s/hosts/torkhost/include/tork_host.h", root);

@@ -51,8 +51,8 @@ if [ "${1:-}" = "--wasm" ]; then
             -sEXPORTED_RUNTIME_METHODS=cwrap,UTF8ToString,HEAPF32 \
             -I"$DIR" -I"$AOT_DIR" \
             -I"$ROOT/libtork/include" -I"$ROOT/libtork/src/vm" -I"$ROOT/libtork/src/bytecode" \
-            -I"$ROOT/toolchain/native/runtime" -I"$ROOT/batteries/math/include" \
-            "$DIR/swarm.c" "$AOT_DIR/mod_000.c" "$ROOT/toolchain/native/runtime/tork_aot_rt.c" \
+            -I"$ROOT/toolchain/aot/runtime" -I"$ROOT/batteries/math/include" \
+            "$DIR/swarm.c" "$AOT_DIR/mod_000.c" "$ROOT/toolchain/aot/runtime/tork_aot_rt.c" \
             "$WASM_BUILD/libtork-aot/libtork.a" "$WASM_BUILD/batteries/libtork_math.a" \
             -o "$WASM_OUT/swarm.js"
         echo "built AOT $WASM_OUT/swarm.js and $WASM_OUT/swarm.wasm"
@@ -109,11 +109,11 @@ if [ "$USE_AOT" -eq 1 ]; then
         # shellcheck disable=SC2046
         ${CC:-cc} -std=c99 -Wall -Wextra -pedantic -Werror -O3 -DTORK_AOT_SWARM \
             -I"$DIR" -I"$AOT_DIR" -I"$ROOT/libtork/include" -I"$ROOT/libtork/src/vm" \
-            -I"$ROOT/libtork/src/bytecode" -I"$ROOT/toolchain/native/runtime" \
+            -I"$ROOT/libtork/src/bytecode" -I"$ROOT/toolchain/aot/runtime" \
             -I"$ROOT/batteries/math/include" -I"$ROOT/examples/common" \
             $(pkg-config --cflags sdl3) \
             "$DIR/swarm.c" "$DIR/desktop.c" "$ROOT/examples/common/live_editor.c" "$AOT_DIR/mod_000.c" \
-            "$ROOT/build/make/native/libtork_aot.a" "$ROOT/build/make/libtork/libtork.a" \
+            "$ROOT/build/make/aot/libtork_aot.a" "$ROOT/build/make/libtork/libtork.a" \
             "$ROOT/build/make/batteries/libtork_math.a" \
             $(pkg-config --libs sdl3) -lm \
             -o "$OUT/embed-gear-swarm-aot"
@@ -122,10 +122,10 @@ if [ "$USE_AOT" -eq 1 ]; then
     else
         ${CC:-cc} -std=c99 -Wall -Wextra -pedantic -Werror -O3 -DENGINE_HEADLESS -DTORK_AOT_SWARM \
             -I"$DIR" -I"$AOT_DIR" -I"$ROOT/libtork/include" -I"$ROOT/libtork/src/vm" \
-            -I"$ROOT/libtork/src/bytecode" -I"$ROOT/toolchain/native/runtime" \
+            -I"$ROOT/libtork/src/bytecode" -I"$ROOT/toolchain/aot/runtime" \
             -I"$ROOT/batteries/math/include" \
             "$DIR/swarm.c" "$AOT_DIR/mod_000.c" \
-            "$ROOT/build/make/native/libtork_aot.a" "$ROOT/build/make/libtork/libtork.a" \
+            "$ROOT/build/make/aot/libtork_aot.a" "$ROOT/build/make/libtork/libtork.a" \
             "$ROOT/build/make/batteries/libtork_math.a" \
             -lm -o "$OUT/embed-gear-swarm-aot-headless"
         cd "$DIR"

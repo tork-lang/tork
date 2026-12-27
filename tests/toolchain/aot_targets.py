@@ -352,11 +352,11 @@ def main():
          f"-I{os.path.join(repo, 'libtork/include')}",
          f"-I{os.path.join(repo, 'libtork/src/vm')}",
          f"-I{os.path.join(repo, 'libtork/src/bytecode')}",
-         f"-I{os.path.join(repo, 'toolchain/native/runtime')}",
+         f"-I{os.path.join(repo, 'toolchain/aot/runtime')}",
          f"-I{os.path.join(repo, 'hosts/torkhost/include')}",
          harness_c, os.path.join(hyb_cdir, "mod_000.c"),
          os.path.join(repo, "hosts/torkhost/src/tork_host.c"),
-         os.path.join(repo, "toolchain/native/runtime/tork_aot_rt.c"),
+         os.path.join(repo, "toolchain/aot/runtime/tork_aot_rt.c"),
          os.path.join(repo, "build/make/libtork/libtork.a"),
          "-lm", "-o", hyb_test_bin], env=env)
     ht_out = run([hyb_test_bin, gameplay_path], env=env).stdout.strip().splitlines()
@@ -526,7 +526,7 @@ int main(void) {
         os.path.join(prof_cdir, "mod_000.c"),
         prof_host,
         os.path.join(repo, "build/make/hosts/libtorkhost.a"),
-        os.path.join(repo, "build/make/native/libtork_aot.a"),
+        os.path.join(repo, "build/make/aot/libtork_aot.a"),
         os.path.join(repo, "build/make/libtork/libtork.a"),
         "-lm", "-lpthread", "-o", prof_bin,
     ], cwd=repo, env=env)
