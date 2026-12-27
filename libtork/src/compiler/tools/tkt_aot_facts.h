@@ -68,8 +68,11 @@ typedef struct tkt_AotClassFact {
     char *chunkname;
     char *name;
     uint32_t linedefined;
+    int16_t parent_class;    /* index into facts.classes if parent in same file, else -1 */
     uint8_t is_leaf;
     uint8_t has_open_parent;
+    uint8_t has_deinit;
+    uint8_t has_sub;
     uint8_t is_value;
     uint8_t is_struct_eligible;
     uint8_t is_public;

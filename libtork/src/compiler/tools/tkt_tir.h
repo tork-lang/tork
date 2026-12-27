@@ -60,14 +60,49 @@ typedef enum tkt_TirPackedOp {
     TKT_PACKED_CLEAR,
     TKT_PACKED_POPLAST,
     TKT_PACKED_NOOP,
-    TKT_PACKED_COPY
+    TKT_PACKED_COPY,
+    TKT_PACKED_FILLED,
+    TKT_PACKED_AFOR,
+    TKT_PACKED_NEW0,
+    TKT_PACKED_TFILL,
+    TKT_PACKED_SORT,
+    TKT_PACKED_SORT_BY,
+    TKT_PACKED_STR_CAT,
+    TKT_PACKED_STR_FMT,
+    TKT_PACKED_STR_JOINED,
+    TKT_PACKED_STR_ELEN
 } tkt_TirPackedOp;
 
-/* Per-instruction effect flags. */
+/* Sentinel struct_id values for specialized containers (never collide with 0..nstructs-1 or -1/-2). */
+#define TKT_PACKED_SID_DOUBLE  ((int16_t)-3)
+#define TKT_PACKED_SID_INT     ((int16_t)-4)
+#define TKT_PACKED_SID_DOUBLE0 ((int16_t)-5) /* 0-based local non-escaping [Double] */
+#define TKT_PACKED_SID_INT0    ((int16_t)-6) /* 0-based local non-escaping [Int] */
+#define TKT_PACKED_SID_STRING  ((int16_t)-7) /* 1-based local non-escaping [String] arena */
+#define TKT_PACKED_SID_NUMMAP  ((int16_t)-8) /* local non-escaping [Double: Double] map */
+#define TKT_PACKED_SID_STRMAP  ((int16_t)-9) /* local non-escaping [String: Double] map */
+
+#define tkt_packed_is_scalar(sid)     ((sid) <= TKT_PACKED_SID_DOUBLE && (sid) >= TKT_PACKED_SID_INT0)
+#define tkt_packed_is_zero_based(sid) ((sid) == TKT_PACKED_SID_DOUBLE0 || (sid) == TKT_PACKED_SID_INT0)
+#define tkt_packed_is_int(sid)        ((sid) == TKT_PACKED_SID_INT || (sid) == TKT_PACKED_SID_INT0)
+#define tkt_packed_is_double(sid)     ((sid) == TKT_PACKED_SID_DOUBLE || (sid) == TKT_PACKED_SID_DOUBLE0)
+#define tkt_packed_is_strarr(sid)     ((sid) == TKT_PACKED_SID_STRING)
+#define tkt_packed_is_nummap(sid)     ((sid) == TKT_PACKED_SID_NUMMAP)
+#define tkt_packed_is_strmap(sid)     ((sid) == TKT_PACKED_SID_STRMAP)
+#define tkt_packed_is_map(sid)        ((sid) == TKT_PACKED_SID_NUMMAP || (sid) == TKT_PACKED_SID_STRMAP)
+#define tkt_packed_is_valid(sid)      ((sid) >= 0 || tkt_packed_is_scalar(sid))
+#define tkt_packed_is_any(sid)        (tkt_packed_is_valid(sid) || tkt_packed_is_strarr(sid) || tkt_packed_is_map(sid))
+
+/* Per-instruction effect & optimization flags. */
 enum {
-    TKT_TIR_F_MAY_GC    = 1 << 0,
-    TKT_TIR_F_MAY_THROW = 1 << 1,
-    TKT_TIR_F_MAY_YIELD = 1 << 2
+    TKT_TIR_F_MAY_GC     = 1 << 0,
+    TKT_TIR_F_MAY_THROW  = 1 << 1,
+    TKT_TIR_F_MAY_YIELD  = 1 << 2,
+    TKT_TIR_F_NO_BOUNDS  = 1 << 3, /* bounds check hoisted to loop preheader */
+    TKT_TIR_F_INT_NARROW = 1 << 4, /* instruction lowered in int64_t domain */
+    TKT_TIR_F_GROW_SET   = 1 << 5, /* TSET may append/auto-grow packed scalar array */
+    TKT_TIR_F_FMT_LIT    = 1 << 6, /* CALL to String.format with compile-time simple format literal */
+    TKT_TIR_F_APPEND_SET = 1 << 7  /* TSET is exact sequential append `arr[#arr + 1] = v` */
 };
 
 /* Prototype flags (mirrors TK_PF_* without exposing tk_opcodes.h). */
@@ -220,6 +255,44 @@ typedef struct tkt_TirBlock {
     uint8_t  try_depth;  /* static TRY nesting depth at block entry */
 } tkt_TirBlock;
 
+typedef struct tkt_TirInstBce {
+    uint8_t hoist;    /* 1 if uses hoisted _pd_<b_reg> */
+    uint8_t kind;     /* 0=checked, 1=1-based _il_<idx>-1, 2=1-based (int64_t)d_<row>+_il_<idx>, 3=0-based _il_<idx> */
+    uint8_t idx_reg;  /* loop int64_t induction register */
+    uint8_t row_reg;  /* loop-invariant row offset register when kind == 2 */
+} tkt_TirInstBce;
+
+typedef struct tkt_TirLoopBce {
+    uint8_t arr_reg;     /* loop-invariant packed array register */
+    int16_t arr_sid;     /* struct_id or TKT_PACKED_SID_* */
+    uint8_t kind;        /* 1 = direct idx_reg (1..hi), 2 = row_reg + idx_reg + 1, 3 = direct 0-based (0..hi) */
+    uint8_t row_reg;     /* invariant row offset reg when kind == 2 */
+} tkt_TirLoopBce;
+
+typedef struct tkt_TirLoop {
+    uint32_t prep_inst;      /* index of RFORPREP instruction (or TKT_TIR_NONE) */
+    uint32_t header_bb;      /* loop header basic block */
+    uint32_t latch_bb;       /* loop latch basic block */
+    uint8_t  idx_reg;        /* RFOR loop counter register */
+    uint8_t  excl;           /* 1 for `<`, 0 for `<=` */
+    uint8_t  is_int_ind;     /* 1 if loop counter & limit are lowered as int64_t */
+    uint8_t  boxed_idx;      /* 1 if idx_reg is boxed in proto (not globally unboxed) */
+    uint8_t  sync_boxed_idx; /* 1 if loop body reads base[idx_reg] as boxed tk_Value */
+    uint8_t  int_acc_ok;     /* 1 if loop body qualifies for exact-53-bit int64_t accumulator loop */
+    uint8_t  nacc;           /* number of int64_t loop-carried accumulators (1..2) */
+    uint8_t  acc_regs[2];    /* accumulator register indices */
+    uint64_t acc_max_delta[2]; /* conservative max |delta| per iteration */
+    uint8_t  str_acc_ok;     /* 1 if loop promotes `acc = acc .. rhs` to tka_StrBuf */
+    uint8_t  str_acc_reg;    /* string accumulator register */
+    uint32_t str_acc_cat;    /* index of CAT instruction in header_bb */
+    uint8_t  ninv;           /* number of loop-invariant packed arrays to hoist */
+    uint8_t  inv_regs[8];    /* hoisted packed array registers */
+    int16_t  inv_sids[8];    /* struct_id or TKT_PACKED_SID_* */
+    uint8_t  inv_written[8]; /* 1 if written inside loop */
+    uint8_t  nbce;           /* number of preheader BCE guards */
+    tkt_TirLoopBce bce[8];   /* preheader BCE checks */
+} tkt_TirLoop;
+
 typedef struct tkt_TirProto {
     uint32_t id;
     uint32_t name_str;   /* string index + 1 (0 = unnamed) */
@@ -261,9 +334,19 @@ typedef struct tkt_TirProto {
     uint8_t  has_fast_abi;
     uint8_t  fast_needs_L;
     uint8_t  is_inline_leaf;
+    uint8_t  fast_uses_gc_roots; /* 1 if fast-ABI uses tk_Value locals anchored on L->stack */
+    uint8_t  nfast_uvs;          /* immutable packed-array upvalues passed directly to p_fast */
+    uint8_t  fast_uv_idx[4];     /* upvalue slot index */
+    int16_t  fast_uv_sid[4];     /* packed-array element struct_id or TKT_PACKED_SID_* */
+    uint8_t  int_rec_fast;     /* 1 if pure bounded integer-domain recursive fast path p<id>_fast_i64 exists */
+    int32_t  int_rec_max_n;    /* max exact-Double safe arg bound (e.g. 75 for fib) */
     uint8_t  reg_ty[256];
     uint8_t  reg_is_unboxed[256];
+    uint8_t  reg_int_narrow[256]; /* 1 if Double reg is narrowed to int64_t local i_rN */
     uint8_t  reg_scalar_mask[256]; /* bitmask: 1=DOUBLE, 2=INT, 4=BOOL, 8=VECTOR */
+    tkt_TirLoop *loops;
+    uint32_t nloops;
+    tkt_TirInstBce *inst_bce;  /* optional [ninsts]: hoisted ptr & integer BCE index info */
 
     /* Value-struct, packed-array, @forbid(Alloc), and header export metadata. */
     uint8_t  forbid_alloc;
@@ -297,7 +380,10 @@ typedef struct tkt_TirStructField {
 typedef struct tkt_TirStruct {
     char *name;
     uint32_t linedefined;
+    int16_t parent_sid;      /* parent class struct index, or -1 */
     uint8_t is_value;
+    uint8_t is_flat_class;   /* closed non-escaping class eligible for flat C struct + ptr passing */
+    uint8_t is_synth_record; /* synthesized homogeneous record-array element struct */
     uint8_t is_struct_eligible;
     uint8_t is_leaf;
     uint8_t is_public;
@@ -310,6 +396,8 @@ typedef struct tkt_TirStruct {
     char **method_names;
     int32_t *method_protos;
 } tkt_TirStruct;
+
+#define tkt_struct_is_flat(st) ((st)->is_value || (st)->is_flat_class || (st)->is_synth_record)
 
 typedef struct tkt_TirArrHint {
     uint32_t line;

@@ -371,7 +371,9 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                     int deps_ok = 1;
                     if (placed[ci])
                         continue;
-                    for (fi = 0; fi < cf->nfields; fi++) {
+                    if (cf->parent_class >= 0 && (uint32_t)cf->parent_class < facts.nclasses && !placed[cf->parent_class])
+                        deps_ok = 0;
+                    for (fi = 0; deps_ok && fi < cf->nfields; fi++) {
                         int16_t nc = cf->fields[fi].nested_class;
                         if (nc >= 0 && (uint32_t)nc < facts.nclasses && !placed[nc]) {
                             deps_ok = 0;
@@ -404,31 +406,77 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                     const tkt_AotClassFact *cf = &facts.classes[order[i]];
                     tkt_TirStruct *st = &m->structs[i];
                     uint32_t off = 0, max_al = 1;
+                    int16_t psid = (cf->parent_class >= 0 && (uint32_t)cf->parent_class < facts.nclasses)
+                                   ? old_to_new[cf->parent_class] : -1;
+                    uint32_t p_nfields = 0;
+                    int can_flat_cls = 0;
                     st->name = dup_str(cf->name);
                     st->linedefined = cf->linedefined;
+                    st->parent_sid = psid;
                     st->is_value = cf->is_value;
                     st->is_struct_eligible = cf->is_struct_eligible;
                     st->is_leaf = cf->is_leaf;
                     st->is_public = cf->is_public;
                     st->ctor_proto = -1;
-                    if (cf->nfields > 0) {
-                        st->fields = (tkt_TirStructField *)calloc(cf->nfields, sizeof(tkt_TirStructField));
+
+                    /* Determine if a closed non-public class can use flat C struct + pointer layout. */
+                    if (!cf->is_value && !cf->is_public && !cf->has_open_parent &&
+                        !cf->has_deinit && !cf->has_sub &&
+                        (psid < 0 || ((uint32_t)psid < i && m->structs[psid].is_flat_class))) {
+                        int all_ok = 1;
+                        for (fi = 0; fi < cf->nfields; fi++) {
+                            const tkt_AotFieldFact *sf = &cf->fields[fi];
+                            int16_t nsid = (sf->nested_class >= 0 && (uint32_t)sf->nested_class < facts.nclasses)
+                                           ? old_to_new[sf->nested_class] : -1;
+                            if (sf->ty == TKT_TIR_DOUBLE || sf->ty == TKT_TIR_INT ||
+                                sf->ty == TKT_TIR_BOOL || sf->ty == TKT_TIR_VECTOR) {
+                                /* scalar field ok */
+                            } else if (nsid >= 0 && (uint32_t)nsid < i && tkt_struct_is_flat(&m->structs[nsid])) {
+                                /* nested value struct or closed flat class ok */
+                            } else {
+                                all_ok = 0;
+                                break;
+                            }
+                        }
+                        if (all_ok && (cf->nfields > 0 || (psid >= 0 && m->structs[psid].nfields > 0)))
+                            can_flat_cls = 1;
+                    }
+                    st->is_flat_class = (uint8_t)can_flat_cls;
+                    if (can_flat_cls && psid >= 0)
+                        p_nfields = m->structs[psid].nfields;
+
+                    if (p_nfields + cf->nfields > 0) {
+                        st->fields = (tkt_TirStructField *)calloc(p_nfields + cf->nfields, sizeof(tkt_TirStructField));
                         if (st->fields) {
-                            st->nfields = cf->nfields;
+                            /* Prefix-copy inherited parent fields first for C99 struct-prefix inheritance. */
+                            for (fi = 0; fi < p_nfields; fi++) {
+                                const tkt_TirStructField *pf = &m->structs[psid].fields[fi];
+                                tkt_TirStructField *df = &st->fields[st->nfields++];
+                                uint32_t fsz = 8, fal = 8;
+                                *df = *pf;
+                                df->name = dup_str(pf->name);
+                                field_size_align(m, df, &fsz, &fal);
+                                off = align_up(off, fal);
+                                df->c_offset = off;
+                                off += fsz;
+                                if (fal > max_al)
+                                    max_al = fal;
+                            }
                             for (fi = 0; fi < cf->nfields; fi++) {
                                 const tkt_AotFieldFact *sf = &cf->fields[fi];
-                                tkt_TirStructField *df = &st->fields[fi];
+                                tkt_TirStructField *df = &st->fields[st->nfields++];
                                 uint32_t fsz = 8, fal = 8;
                                 df->name = dup_str(sf->name);
-                                df->ty = sf->ty;
                                 df->nested_sid = (sf->nested_class >= 0 && (uint32_t)sf->nested_class < facts.nclasses)
                                                  ? old_to_new[sf->nested_class] : -1;
+                                df->ty = (can_flat_cls && df->nested_sid >= 0 && tkt_struct_is_flat(&m->structs[df->nested_sid]))
+                                         ? TKT_TIR_STRUCT : sf->ty;
                                 df->has_default = sf->has_default;
                                 df->def_num = sf->def_num;
                                 df->def_i64 = sf->def_i64;
                                 df->def_bool = sf->def_bool;
                                 memcpy(df->def_vec, sf->def_vec, sizeof df->def_vec);
-                                if (st->is_value) {
+                                if (st->is_value || st->is_flat_class) {
                                     field_size_align(m, df, &fsz, &fal);
                                     off = align_up(off, fal);
                                     df->c_offset = off;
@@ -439,7 +487,7 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                             }
                         }
                     }
-                    if (st->is_value) {
+                    if (st->is_value || st->is_flat_class) {
                         if (off == 0) {
                             st->c_size = 4;
                             st->c_align = 4;
@@ -456,27 +504,49 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                             break;
                         }
                     }
-                    /* Resolve method protos by matching (linedefined, name). */
-                    if (cf->nmethods > 0) {
-                        st->method_names = (char **)calloc(cf->nmethods, sizeof(char *));
-                        st->method_protos = (int32_t *)malloc(cf->nmethods * sizeof(int32_t));
-                        if (st->method_names && st->method_protos) {
-                            uint32_t mi;
-                            for (mi = 0; mi < cf->nmethods; mi++) {
-                                int32_t mpid = -1;
-                                for (pi = 0; pi < m->nprotos; pi++) {
-                                    const tkt_TirProto *p = &m->protos[pi];
-                                    const char *pnm = p->name_str ? m->strings[p->name_str - 1].data : NULL;
-                                    if (p->linedefined == cf->methods[mi].linedefined &&
-                                        pnm && proto_name_matches(pnm, cf->methods[mi].name)) {
-                                        mpid = (int32_t)pi;
-                                        break;
-                                    }
-                                }
-                                if (mpid >= 0) {
-                                    st->method_names[st->nmethods] = dup_str(cf->methods[mi].name);
-                                    st->method_protos[st->nmethods] = mpid;
+                    /* Resolve & merge inherited + own method protos (child overrides parent). */
+                    {
+                        uint32_t p_nm = (psid >= 0 && (uint32_t)psid < i) ? m->structs[psid].nmethods : 0;
+                        uint32_t mcap = p_nm + cf->nmethods;
+                        if (mcap > 0) {
+                            st->method_names = (char **)calloc(mcap, sizeof(char *));
+                            st->method_protos = (int32_t *)malloc(mcap * sizeof(int32_t));
+                            if (st->method_names && st->method_protos) {
+                                uint32_t mi;
+                                for (mi = 0; mi < p_nm; mi++) {
+                                    st->method_names[st->nmethods] = dup_str(m->structs[psid].method_names[mi]);
+                                    st->method_protos[st->nmethods] = m->structs[psid].method_protos[mi];
                                     st->nmethods++;
+                                }
+                                for (mi = 0; mi < cf->nmethods; mi++) {
+                                    int32_t mpid = -1;
+                                    uint32_t existing = st->nmethods;
+                                    for (pi = 0; pi < m->nprotos; pi++) {
+                                        const tkt_TirProto *p = &m->protos[pi];
+                                        const char *pnm = p->name_str ? m->strings[p->name_str - 1].data : NULL;
+                                        const char *match_nm = (strcmp(cf->methods[mi].name, "__init") == 0) ? "init" : cf->methods[mi].name;
+                                        if (p->linedefined == cf->methods[mi].linedefined &&
+                                            pnm && proto_name_matches(pnm, match_nm)) {
+                                            mpid = (int32_t)pi;
+                                            break;
+                                        }
+                                    }
+                                    if (mpid >= 0) {
+                                        uint32_t k;
+                                        for (k = 0; k < st->nmethods; k++) {
+                                            if (st->method_names[k] && strcmp(st->method_names[k], cf->methods[mi].name) == 0) {
+                                                existing = k;
+                                                break;
+                                            }
+                                        }
+                                        if (existing < st->nmethods) {
+                                            st->method_protos[existing] = mpid;
+                                        } else {
+                                            st->method_names[st->nmethods] = dup_str(cf->methods[mi].name);
+                                            st->method_protos[st->nmethods] = mpid;
+                                            st->nmethods++;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -488,13 +558,17 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
         free(order);
     }
 
-    /* 3. Copy typed array hints for packed-array construction sites. */
-    if (facts.narr_hints > 0 && old_to_new) {
+    /* 3. Copy typed array hints for packed-array construction sites (structs & scalars). */
+    if (facts.narr_hints > 0) {
         m->arr_hints = (tkt_TirArrHint *)calloc(facts.narr_hints, sizeof(tkt_TirArrHint));
         if (m->arr_hints) {
             for (i = 0; i < facts.narr_hints; i++) {
                 int16_t oc = facts.arr_hints[i].class_idx;
-                if (oc >= 0 && (uint32_t)oc < facts.nclasses && old_to_new[oc] >= 0) {
+                if (tkt_packed_is_scalar(oc)) {
+                    m->arr_hints[m->narr_hints].line = facts.arr_hints[i].line;
+                    m->arr_hints[m->narr_hints].struct_id = oc;
+                    m->narr_hints++;
+                } else if (old_to_new && oc >= 0 && (uint32_t)oc < facts.nclasses && old_to_new[oc] >= 0) {
                     m->arr_hints[m->narr_hints].line = facts.arr_hints[i].line;
                     m->arr_hints[m->narr_hints].struct_id = old_to_new[oc];
                     m->narr_hints++;
@@ -541,13 +615,47 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
 
         for (i = 0; i < p->nparams && i < 16; i++) {
             p->param_ty[i] = best->param_types[i];
-            if (old_to_new && best->param_class[i] >= 0 && (uint32_t)best->param_class[i] < facts.nclasses)
-                p->param_struct[i] = old_to_new[best->param_class[i]];
+            if (tkt_packed_is_scalar(best->param_class[i])) {
+                p->param_struct[i] = best->param_class[i];
+            } else if (old_to_new && best->param_class[i] >= 0 && (uint32_t)best->param_class[i] < facts.nclasses) {
+                int16_t nsid = old_to_new[best->param_class[i]];
+                p->param_struct[i] = nsid;
+                if (p->param_ty[i] == TKT_TIR_TABLE && nsid >= 0 && (uint32_t)nsid < m->nstructs &&
+                    m->structs[nsid].is_flat_class && !best->param_is_arr[i])
+                    p->param_ty[i] = TKT_TIR_STRUCT;
+            }
         }
         p->ret_ty = best->ret_type;
-        if (old_to_new && best->ret_class >= 0 && (uint32_t)best->ret_class < facts.nclasses)
-            p->ret_struct = old_to_new[best->ret_class];
+        if (tkt_packed_is_scalar(best->ret_class)) {
+            p->ret_struct = best->ret_class;
+        } else if (old_to_new && best->ret_class >= 0 && (uint32_t)best->ret_class < facts.nclasses) {
+            int16_t nsid = old_to_new[best->ret_class];
+            p->ret_struct = nsid;
+            if (p->ret_ty == TKT_TIR_TABLE && nsid >= 0 && (uint32_t)nsid < m->nstructs &&
+                m->structs[nsid].is_flat_class && !best->ret_is_arr)
+                p->ret_ty = TKT_TIR_STRUCT;
+        }
         p->nrets = best->nrets;
+        /* Class initializers (`init`) return the class type in the type checker,
+           but mutate `self` in place and execute `RET b=1` (0 values) in bytecode. */
+        if (p->nrets > 0 && p->ninsts > 0) {
+            uint32_t ii;
+            int has_ret = 0, all_void_ret = 1;
+            for (ii = 0; ii < p->ninsts; ii++) {
+                if (p->insts[ii].op == TKT_TIROP_RET) {
+                    has_ret = 1;
+                    if (p->insts[ii].b != 1) {
+                        all_void_ret = 0;
+                        break;
+                    }
+                }
+            }
+            if (has_ret && all_void_ret) {
+                p->nrets = 0;
+                p->ret_ty = TKT_TIR_NIL;
+                p->ret_struct = -1;
+            }
+        }
         p->is_pure = best->is_pure;
         p->is_nothrow = best->is_nothrow;
         p->is_bounded = best->is_bounded;

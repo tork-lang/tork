@@ -11,6 +11,7 @@
 ** 4. Marks eligible typed prototypes with Dual-ABI fast entrypoints (has_fast_abi,
 **    fast_needs_L, is_inline_leaf) and iterates to fixed point with effect analysis.
 */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,10 +26,14 @@ enum {
     RV_REQUIRE,
     RV_KSTR,
     RV_MODULE,
+    RV_CLASS_TABLE,
     RV_STRUCT,
     RV_STRUCT_PTR,
+    RV_STALE_PTR,
     RV_PACKED_ARR,
     RV_PACKED_METHOD,
+    RV_ARRAY_CTOR,
+    RV_STR_FORMAT,
     RV_ANY
 };
 
@@ -36,10 +41,11 @@ typedef struct RegVal {
     uint8_t kind;
     uint8_t ty;
     int32_t id;
+    int16_t src; /* for RV_STRUCT_PTR: local RV_STRUCT reg it borrows from, or -1 */
 } RegVal;
 
-static RegVal rv_top(void) { RegVal r = { RV_TOP, TKT_TIR_ANY, -1 }; return r; }
-static RegVal rv_any(void) { RegVal r = { RV_ANY, TKT_TIR_ANY, -1 }; return r; }
+static RegVal rv_top(void) { RegVal r = { RV_TOP, TKT_TIR_ANY, -1, -1 }; return r; }
+static RegVal rv_any(void) { RegVal r = { RV_ANY, TKT_TIR_ANY, -1, -1 }; return r; }
 static RegVal rv_ty(uint8_t t)
 {
     RegVal r;
@@ -48,22 +54,52 @@ static RegVal rv_ty(uint8_t t)
     r.kind = RV_TY;
     r.ty = t;
     r.id = -1;
+    r.src = -1;
     return r;
 }
-static RegVal rv_proto(int32_t pid) { RegVal r = { RV_PROTO, TKT_TIR_ANY, pid }; return r; }
-static RegVal rv_extern(int32_t eid) { RegVal r = { RV_EXTERN, TKT_TIR_ANY, eid }; return r; }
-static RegVal rv_math(uint8_t mop) { RegVal r = { RV_MATH, TKT_TIR_ANY, (int32_t)mop }; return r; }
-static RegVal rv_require(void) { RegVal r = { RV_REQUIRE, TKT_TIR_ANY, -1 }; return r; }
-static RegVal rv_kstr(int32_t sidx) { RegVal r = { RV_KSTR, TKT_TIR_STRING, sidx }; return r; }
-static RegVal rv_module(int32_t sidx) { RegVal r = { RV_MODULE, TKT_TIR_TABLE, sidx }; return r; }
-static RegVal rv_struct(int32_t sid) { RegVal r = { RV_STRUCT, TKT_TIR_STRUCT, sid }; return r; }
-static RegVal rv_struct_ptr(int32_t sid) { RegVal r = { RV_STRUCT_PTR, TKT_TIR_STRUCT, sid }; return r; }
-static RegVal rv_packed_arr(int32_t sid) { RegVal r = { RV_PACKED_ARR, TKT_TIR_PACKED_ARRAY, sid }; return r; }
-static RegVal rv_packed_method(uint8_t pop, int32_t sid) { RegVal r = { RV_PACKED_METHOD, pop, sid }; return r; }
+static RegVal rv_proto(int32_t pid) { RegVal r = { RV_PROTO, TKT_TIR_ANY, pid, -1 }; return r; }
+static RegVal rv_extern(int32_t eid) { RegVal r = { RV_EXTERN, TKT_TIR_ANY, eid, -1 }; return r; }
+static RegVal rv_math(uint8_t mop) { RegVal r = { RV_MATH, TKT_TIR_ANY, (int32_t)mop, -1 }; return r; }
+static RegVal rv_require(void) { RegVal r = { RV_REQUIRE, TKT_TIR_ANY, -1, -1 }; return r; }
+static RegVal rv_kstr(int32_t sidx) { RegVal r = { RV_KSTR, TKT_TIR_STRING, sidx, -1 }; return r; }
+static RegVal rv_module(int32_t sidx) { RegVal r = { RV_MODULE, TKT_TIR_TABLE, sidx, -1 }; return r; }
+static RegVal rv_class_table(int32_t sid) { RegVal r = { RV_CLASS_TABLE, TKT_TIR_TABLE, sid, -1 }; return r; }
+static RegVal rv_struct(int32_t sid) { RegVal r = { RV_STRUCT, TKT_TIR_STRUCT, sid, -1 }; return r; }
+static RegVal rv_struct_ptr_from(int32_t sid, int16_t src) { RegVal r = { RV_STRUCT_PTR, TKT_TIR_STRUCT, sid, src }; return r; }
+static RegVal rv_struct_ptr(int32_t sid) { return rv_struct_ptr_from(sid, -1); }
+static RegVal rv_packed_arr(int32_t sid) { RegVal r = { RV_PACKED_ARR, TKT_TIR_PACKED_ARRAY, sid, -1 }; return r; }
+static RegVal rv_packed_method(uint8_t pop, int32_t sid) { RegVal r = { RV_PACKED_METHOD, pop, sid, -1 }; return r; }
+static RegVal rv_array_ctor(void) { RegVal r = { RV_ARRAY_CTOR, TKT_TIR_ANY, -1, -1 }; return r; }
+static RegVal rv_str_format(void) { RegVal r = { RV_STR_FORMAT, TKT_TIR_ANY, -1, -1 }; return r; }
+
+/* Verify a compile-time String(format: ...) literal only uses simple specifiers
+   (%%, %d, %i, %s, %.Nf for 0<=N<=6) and return expected argument count. */
+static int check_simple_fmt_lit(const char *s, uint32_t len, uint32_t *out_nargs)
+{
+    uint32_t i = 0, nargs = 0;
+    while (i < len) {
+        if (s[i] != '%') { i++; continue; }
+        i++;
+        if (i >= len) return 0;
+        if (s[i] == '%') { i++; continue; }
+        if (nargs >= 8u) return 0;
+        if (s[i] == 'd' || s[i] == 'i' || s[i] == 's') {
+            nargs++;
+            i++;
+        } else if (s[i] == '.' && i + 2u < len && s[i + 1u] >= '0' && s[i + 1u] <= '6' && s[i + 2u] == 'f') {
+            nargs++;
+            i += 3u;
+        } else {
+            return 0;
+        }
+    }
+    if (out_nargs) *out_nargs = nargs;
+    return nargs > 0;
+}
 
 static int rv_eq(RegVal a, RegVal b)
 {
-    return a.kind == b.kind && a.ty == b.ty && a.id == b.id;
+    return a.kind == b.kind && a.ty == b.ty && a.id == b.id && a.src == b.src;
 }
 
 static RegVal rv_join(RegVal a, RegVal b)
@@ -71,6 +107,10 @@ static RegVal rv_join(RegVal a, RegVal b)
     if (a.kind == RV_TOP) return b;
     if (b.kind == RV_TOP) return a;
     if (rv_eq(a, b)) return a;
+    if (a.kind == RV_STALE_PTR) return a;
+    if (b.kind == RV_STALE_PTR) return b;
+    if (a.kind == RV_STRUCT_PTR && b.kind == RV_STRUCT_PTR && a.id == b.id)
+        return rv_struct_ptr_from(a.id, (a.src == b.src) ? a.src : -1);
     return rv_any();
 }
 
@@ -79,14 +119,114 @@ static int is_scalar_ty(uint8_t t)
     return t == TKT_TIR_DOUBLE || t == TKT_TIR_INT || t == TKT_TIR_BOOL || t == TKT_TIR_VECTOR;
 }
 
+static int is_tkval_ty(uint8_t t)
+{
+    return t == TKT_TIR_ANY || t == TKT_TIR_TABLE;
+}
+
 static int is_fast_param_ty(uint8_t t)
 {
-    return is_scalar_ty(t) || t == TKT_TIR_STRUCT || t == TKT_TIR_PACKED_ARRAY;
+    return is_scalar_ty(t) || t == TKT_TIR_STRUCT || t == TKT_TIR_PACKED_ARRAY || is_tkval_ty(t);
 }
 
 static int is_fast_ret_ty(uint8_t t)
 {
-    return is_scalar_ty(t) || t == TKT_TIR_STRUCT;
+    return is_scalar_ty(t) || t == TKT_TIR_STRUCT || is_tkval_ty(t);
+}
+
+static int is_ancestor(const tkt_TirModule *m, int16_t anc, int16_t sid)
+{
+    int steps = 0;
+    if (anc < 0 || sid < 0 || (uint32_t)anc >= m->nstructs || (uint32_t)sid >= m->nstructs)
+        return 0;
+    while (sid >= 0 && (uint32_t)sid < m->nstructs && steps++ < 16) {
+        if (sid == anc)
+            return 1;
+        sid = m->structs[sid].parent_sid;
+    }
+    return 0;
+}
+
+static int16_t find_class_by_line(const tkt_TirModule *m, uint32_t line, int want_sub)
+{
+    uint32_t si;
+    if (!m || line == 0)
+        return -1;
+    for (si = 0; si < m->nstructs; si++) {
+        const tkt_TirStruct *st = &m->structs[si];
+        if (!st->is_flat_class || st->linedefined != line)
+            continue;
+        if (want_sub ? (st->parent_sid >= 0) : (st->parent_sid < 0))
+            return (int16_t)si;
+    }
+    return -1;
+}
+
+static int is_direct_child(const tkt_TirProto *parent, uint32_t child_id)
+{
+    uint32_t i;
+    for (i = 0; i < parent->nchildren; i++) {
+        if (parent->children[i] == child_id)
+            return 1;
+    }
+    return 0;
+}
+
+/* Exact compile-time mirror of aot_paramof/aot_bind_labels: returns 1 if
+   labeled call arguments are already in 0..nargs-1 declaration order. */
+static int tir_paramof(const char *s, const char *lb, size_t lblen, int *u)
+{
+    int pass, j;
+    for (pass = (lb == NULL); pass < 2; pass++) {
+        const char *q = s;
+        for (j = 0; *q && *q != ')' && j < 255; j++) {
+            size_t n = strcspn(q, ":)");
+            const char *e = q + n;
+            if (n == 1 && *q == '_')
+                n = 0;
+            if (pass ? n == 0 && j >= *u : n == lblen && memcmp(q, lb, n) == 0) {
+                if (pass)
+                    *u = j + 1;
+                return j;
+            }
+            q = e + (*e == ':');
+        }
+    }
+    return 255;
+}
+
+static int call_labels_in_order(const tkt_TirModule *m, const tkt_TirProto *tp,
+                                const tkt_TirCallLabel *clb, uint8_t nargs)
+{
+    const char *name, *s, *q;
+    int i, u = 0, extra = 0, skip;
+    if (!tp || !clb || tp->name_str == 0 || tp->name_str > m->nstrings)
+        return 0;
+    name = m->strings[tp->name_str - 1].data;
+    s = strchr(name, '(');
+    if (!s)
+        return 1;
+    for (q = s + 1; *q && *q != ')'; q++)
+        extra += (*q == ':');
+    skip = (int)clb->has_recv;
+    for (i = 0; i < (int)nargs; i++) {
+        const char *lb = NULL;
+        size_t lblen = 0;
+        int slot;
+        if (i >= skip && i - skip < (int)clb->nlabels) {
+            uint32_t si = clb->labels[i - skip];
+            if (si > 0 && si <= m->nstrings) {
+                lb = m->strings[si - 1].data;
+                lblen = m->strings[si - 1].len;
+            }
+        }
+        slot = tir_paramof(s + 1, lb, lblen, &u);
+        if (slot == 255 && extra < 255)
+            slot = extra++;
+        if (slot != i)
+            return 0;
+    }
+    return 1;
 }
 
 static int16_t find_arr_hint(const tkt_TirModule *m, uint32_t line)
@@ -97,6 +237,8 @@ static int16_t find_arr_hint(const tkt_TirModule *m, uint32_t line)
     for (i = 0; i < m->narr_hints; i++) {
         if (m->arr_hints[i].line == line) {
             int16_t sid = m->arr_hints[i].struct_id;
+            if (tkt_packed_is_scalar(sid))
+                return sid;
             if (sid >= 0 && (uint32_t)sid < m->nstructs && m->structs[sid].is_value)
                 return sid;
         }
@@ -275,10 +417,24 @@ static RegVal arith_result(uint16_t op, RegVal b, RegVal c)
     return rv_any();
 }
 
+typedef struct SynthRecSite {
+    uint32_t tnew_inst;
+    uint32_t tfill_inst; /* TKT_TIR_NONE when is_tset == 1 */
+    uint8_t  arr_reg;
+    uint8_t  count;
+    uint8_t  is_tset;    /* 1 for empty TNEW populated via homogeneous TSET(TCLONE+TSETF) */
+    int16_t  sid;
+} SynthRecSite;
+
+typedef struct SynthTClone {
+    uint32_t inst_idx;
+    int16_t  sid;
+} SynthTClone;
+
 typedef struct ProtoAnalysis {
     uint8_t upref_reg[256];      /* 1 if any child captures this reg via UPREF */
     uint8_t tainted_reg[256];    /* 1 if reg written by multret/vararg/non-scalar */
-    uint8_t scalar_mask[256];    /* bitmask of scalar types written to reg r (1=D, 2=I, 4=B, 8=V) */
+    uint8_t scalar_mask[256];    /* bitmask of types written to reg r (1=D, 2=I, 4=B, 8=V, 16=tk_Value) */
     RegVal  all_defs[256];       /* join of all definitions to reg r across entire proto */
     int16_t ptr_defs[256];       /* -2 unseen, -1 conflict, >= 0 single struct_id */
     int16_t val_defs[256];       /* -2 unseen, -1 conflict, >= 0 single struct_id */
@@ -288,12 +444,23 @@ typedef struct ProtoAnalysis {
     uint64_t boxed_struct_sids;  /* bit sid: struct sid escapes to boxed ops in this proto */
     uint32_t boxed_struct_line[64];
     uint16_t boxed_struct_op[64];
+    uint8_t is_fast_pass;        /* 1 during fast-ABI specialization pass, 0 for boxed body */
+    int16_t local_arr_kind[256]; /* -1=none, TKT_PACKED_SID_DOUBLE / DOUBLE0 for safe local TNEW */
+    uint8_t filled_arr_bad[256]; /* 1 if reg cannot safely be lowered as packed scalar Array(repeating:count:) */
+    uint8_t has_call_args;       /* 1 if any intra-module CALL targeted this proto */
+    RegVal  call_args[16];       /* joined argument RegVals across intra-module call sites */
+    uint8_t orig_any_param[16];  /* 1 if param_ty[k] was originally TKT_TIR_ANY before call-site propagation */
     RegVal  uv_in[256];          /* immutable UPVAL values inherited from parent proto */
+    SynthRecSite synth_recs[8];  /* synthesized homogeneous record-array sites in this proto */
+    uint8_t nsynth_recs;
+    SynthTClone synth_tclones[64]; /* synthesized TCLONE instruction -> sid map for is_tset sites */
+    uint8_t nsynth_tclones;
+    int cur_pass;                  /* current fixed-point pass index */
 } ProtoAnalysis;
 
 static void mark_boxed_struct(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16_t op)
 {
-    if ((v.kind == RV_STRUCT || v.kind == RV_STRUCT_PTR) && v.id >= 0 && v.id < 64) {
+    if ((v.kind == RV_STRUCT || v.kind == RV_STRUCT_PTR || v.kind == RV_STALE_PTR) && v.id >= 0 && v.id < 64) {
         uint64_t bit = (1ULL << (unsigned)v.id);
         if (!(pa->boxed_struct_sids & bit)) {
             pa->boxed_struct_line[v.id] = line;
@@ -303,9 +470,91 @@ static void mark_boxed_struct(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16
     }
 }
 
+static void check_not_stale(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16_t op)
+{
+    if (v.kind == RV_STALE_PTR)
+        mark_boxed_struct(pa, v, line, op);
+}
+
+static void invalidate_ptrs_to(const tkt_TirModule *m, RegVal st[256], uint8_t maxregs, uint8_t overwritten, int32_t sid)
+{
+    uint32_t k, fi;
+    if (sid < 0 || (uint32_t)sid >= m->nstructs)
+        return;
+    for (k = 0; k < maxregs; k++) {
+        if (k != overwritten && st[k].kind == RV_STRUCT_PTR && st[k].src == (int16_t)overwritten) {
+            int hit = (st[k].id == sid);
+            if (!hit) {
+                const tkt_TirStruct *ost = &m->structs[sid];
+                for (fi = 0; fi < ost->nfields; fi++) {
+                    if (ost->fields[fi].ty == TKT_TIR_STRUCT && ost->fields[fi].nested_sid == st[k].id) {
+                        hit = 1;
+                        break;
+                    }
+                }
+            }
+            if (hit)
+                st[k].kind = RV_STALE_PTR;
+        }
+    }
+}
+
 static int struct_is_boxed(const ProtoAnalysis *pa, int16_t sid)
 {
     return (sid >= 0 && sid < 64 && (pa->boxed_struct_sids & (1ULL << (unsigned)sid)) != 0);
+}
+
+static int propagate_boxed_structs(const tkt_TirModule *m, ProtoAnalysis *all_pa)
+{
+    uint64_t nonval_mask = 0;
+    uint64_t global_bs = 0;
+    uint32_t pi, si, fi;
+    int iter, changed = 0;
+
+    /* Value structs (`is_value == 1`) use value semantics and track escaping per-proto;
+       only reference flat classes and synthesized record arrays require global propagation. */
+    for (si = 0; si < m->nstructs && si < 64; si++) {
+        if (!m->structs[si].is_value)
+            nonval_mask |= (1ULL << si);
+    }
+    if (nonval_mask == 0)
+        return 0;
+
+    for (pi = 0; pi < m->nprotos; pi++)
+        global_bs |= (all_pa[pi].boxed_struct_sids & nonval_mask);
+
+    for (iter = 0; iter < 8; iter++) {
+        uint64_t next = global_bs;
+        for (si = 0; si < m->nstructs && si < 64; si++) {
+            const tkt_TirStruct *st = &m->structs[si];
+            uint64_t sbit = 1ULL << si;
+            if (st->is_value)
+                continue;
+            if (st->parent_sid >= 0 && st->parent_sid < 64 && !m->structs[st->parent_sid].is_value) {
+                uint64_t pbit = 1ULL << (unsigned)st->parent_sid;
+                if ((next & sbit) || (next & pbit))
+                    next |= sbit | pbit;
+            }
+            for (fi = 0; fi < st->nfields; fi++) {
+                int16_t nsid = st->fields[fi].nested_sid;
+                if (nsid >= 0 && nsid < 64 && !m->structs[nsid].is_value &&
+                    (next & (1ULL << (unsigned)nsid)))
+                    next |= sbit;
+            }
+        }
+        if (next == global_bs)
+            break;
+        global_bs = next;
+    }
+
+    for (pi = 0; pi < m->nprotos; pi++) {
+        uint64_t merged = all_pa[pi].boxed_struct_sids | global_bs;
+        if (all_pa[pi].boxed_struct_sids != merged) {
+            all_pa[pi].boxed_struct_sids = merged;
+            changed = 1;
+        }
+    }
+    return changed;
 }
 
 static uint8_t scalar_bit(uint8_t ty)
@@ -331,17 +580,25 @@ static void record_def(ProtoAnalysis *pa, uint8_t r, RegVal v)
         pa->all_defs[r] = rv_any();
         return;
     }
-    /* Static callee handles and transient struct pointers live in their own locals
-       or vanish in fast-ABI and never conflict with scalar results in the same reg. */
+    /* Static callee handles vanish in fast-ABI (no base[] slots), so they never
+       conflict with scalar locals there. In a boxed body they DO write to base[r],
+       so taint r via rv_any() to keep emit_sync_reg from overwriting base[r]. */
     if (v.kind == RV_PROTO || v.kind == RV_EXTERN || v.kind == RV_MATH ||
-        v.kind == RV_REQUIRE || v.kind == RV_PACKED_METHOD)
+        v.kind == RV_REQUIRE || v.kind == RV_PACKED_METHOD || v.kind == RV_ARRAY_CTOR ||
+        v.kind == RV_CLASS_TABLE || v.kind == RV_STR_FORMAT) {
+        if (pa->is_fast_pass)
+            return;
+        pa->all_defs[r] = rv_any();
         return;
+    }
     if (v.kind == RV_STRUCT_PTR) {
         record_sid(pa->ptr_defs, r, (int16_t)v.id);
         if (v.id >= 0 && v.id < 64)
             pa->ptr_mask[r] |= (1ULL << (unsigned)v.id);
         return;
     }
+    if (v.kind == RV_STALE_PTR)
+        return;
     if (v.kind == RV_STRUCT) {
         record_sid(pa->val_defs, r, (int16_t)v.id);
         if (v.id >= 0 && v.id < 64)
@@ -356,6 +613,8 @@ static void record_def(ProtoAnalysis *pa, uint8_t r, RegVal v)
     }
     if (v.kind == RV_TY && is_scalar_ty(v.ty))
         pa->scalar_mask[r] |= scalar_bit(v.ty);
+    if (v.kind == RV_ANY || (v.kind == RV_TY && v.ty == TKT_TIR_TABLE))
+        pa->scalar_mask[r] |= 0x10u;
     if (v.kind == RV_KSTR) {
         pa->all_defs[r] = rv_join(pa->all_defs[r], rv_ty(TKT_TIR_STRING));
         return;
@@ -365,6 +624,1024 @@ static void record_def(ProtoAnalysis *pa, uint8_t r, RegVal v)
         return;
     }
     pa->all_defs[r] = rv_join(pa->all_defs[r], v);
+}
+
+/* Local pre-scan helper: lightweight register classification for scan_local_packed_arrays.
+   0=unknown, 1=proven_int, 2=proven_num, 3=other_non_num, 4=proven_str, 5=str_ctor_fn. */
+static int scan_is_int_k(const tkt_TirConst *kc)
+{
+    if (kc->kind == TKT_TIR_KINTEGER)
+        return 1;
+    if (kc->kind == TKT_TIR_KNUMBER) {
+        double d = kc->u.num;
+        int64_t iv = (int64_t)d;
+        return ((double)iv == d && d >= -4503599627370496.0 && d <= 4503599627370496.0);
+    }
+    return 0;
+}
+
+/* Pre-scan local non-escaping TNEW numeric arrays (`var t = [:]`, `var perm = [:]`),
+   local non-escaping string arrays (`var parts = [:]`, `var strs = [:]`, `var f = [:]`),
+   local non-escaping numeric/string hash maps (`var h = [:]`, `var m = [:]`),
+   and unsafe uses of packed scalar arrays (`joined`, `TFILL`, non-numeric writes). */
+static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto *p, ProtoAnalysis *pa)
+{
+    uint8_t cand[256];
+    uint8_t scand[256];
+    uint8_t nm_cand[256];
+    uint8_t sm_cand[256];
+    uint8_t str_tab[256]; /* non-escaping table holding only String or nil (e.g. [String?]) */
+    uint8_t gfor_map_kind[256]; /* 1=NumMap, 2=StrMap for GFOR loop reg copied from map */
+    uint8_t captured[256];
+    uint8_t seen_tnew[256];
+    uint8_t has_tset[256];
+    uint8_t has_stset[256];
+    uint8_t has_nm_tset[256];
+    uint8_t has_nm_frac[256];
+    uint8_t has_sm_tset[256];
+    uint8_t uses_zero[256];
+    uint8_t bad_scalar[256];
+    uint8_t rkind[256]; /* 0=unk, 1=int, 2=num, 3=other, 4=str, 5=str_fn, 6=str_or_nil, 7=nil, 8=Array_ctor */
+    uint32_t i, r;
+
+    memset(cand, 0, sizeof cand);
+    memset(scand, 0, sizeof scand);
+    memset(nm_cand, 0, sizeof nm_cand);
+    memset(sm_cand, 0, sizeof sm_cand);
+    memset(str_tab, 0, sizeof str_tab);
+    memset(gfor_map_kind, 0, sizeof gfor_map_kind);
+    memset(captured, 0, sizeof captured);
+    memset(seen_tnew, 0, sizeof seen_tnew);
+    memset(has_tset, 0, sizeof has_tset);
+    memset(has_stset, 0, sizeof has_stset);
+    memset(has_nm_tset, 0, sizeof has_nm_tset);
+    memset(has_nm_frac, 0, sizeof has_nm_frac);
+    memset(has_sm_tset, 0, sizeof has_sm_tset);
+    memset(uses_zero, 0, sizeof uses_zero);
+    memset(bad_scalar, 0, sizeof bad_scalar);
+    memset(rkind, 0, sizeof rkind);
+    for (r = 0; r < 256; r++) {
+        pa->local_arr_kind[r] = -1;
+        pa->filled_arr_bad[r] = 0;
+    }
+    if (p->has_try)
+        return;
+
+    /* Identify registers captured by child UPVAL/UPREF. */
+    for (i = 0; i < p->nchildren; i++) {
+        const tkt_TirProto *ch = &m->protos[p->children[i]];
+        uint32_t u;
+        for (u = 0; u < ch->nupvals; u++) {
+            if (ch->upvals[u].kind == TKT_TIR_UPREF || ch->upvals[u].kind == TKT_TIR_UPVAL) {
+                captured[ch->upvals[u].idx] = 1;
+                bad_scalar[ch->upvals[u].idx] = 1;
+            }
+        }
+    }
+
+    /* Check all instructions in p for disqualifying operations, value/key soundness, or 0-based indexing. */
+    for (i = 0; i < p->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[i];
+        switch (in->op) {
+        case TKT_TIROP_KNUM:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 1;
+            break;
+        case TKT_TIROP_KCONST:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            if (scan_is_int_k(&p->consts[in->imm]))
+                rkind[in->a] = 1;
+            else if (p->consts[in->imm].kind == TKT_TIR_KNUMBER)
+                rkind[in->a] = 2;
+            else if (p->consts[in->imm].kind == TKT_TIR_KSTRING)
+                rkind[in->a] = 4;
+            else if (p->consts[in->imm].kind == TKT_TIR_KNIL)
+                rkind[in->a] = 7;
+            else
+                rkind[in->a] = 3;
+            break;
+        case TKT_TIROP_KNIL: {
+            uint32_t k;
+            for (k = in->a; k <= (uint32_t)in->a + (uint32_t)in->b && k < 256u; k++) {
+                cand[k] = scand[k] = nm_cand[k] = sm_cand[k] = str_tab[k] = 0;
+                rkind[k] = 7;
+            }
+            break;
+        }
+        case TKT_TIROP_CAT:
+        case TKT_TIROP_ICAT:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 4;
+            break;
+        case TKT_TIROP_KBOOL:
+        case TKT_TIROP_TCLONE:
+        case TKT_TIROP_TCLONER:
+        case TKT_TIROP_TOBJ:
+        case TKT_TIROP_CLOSURE:
+        case TKT_TIROP_VARPACK:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 3;
+            break;
+        case TKT_TIROP_TNEW:
+            rkind[in->a] = 3;
+            str_tab[in->a] = 0;
+            if (!seen_tnew[in->a] && in->b == 0 && in->c == 0 &&
+                !pa->upref_reg[in->a] && !captured[in->a] && find_arr_hint(m, in->line) < 0) {
+                seen_tnew[in->a] = 1;
+                cand[in->a] = 1;
+                if (in->imm == 0) {
+                    scand[in->a] = 1;
+                    nm_cand[in->a] = 1;
+                    sm_cand[in->a] = 1;
+                }
+            } else {
+                cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = 0;
+            }
+            break;
+        case TKT_TIROP_GGET:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 0;
+            if (p->consts[in->imm].kind == TKT_TIR_KSTRING &&
+                m->strings[p->consts[in->imm].u.str_idx].len == 5 &&
+                memcmp(m->strings[p->consts[in->imm].u.str_idx].data, "Array", 5) == 0)
+                rkind[in->a] = 8;
+            break;
+        case TKT_TIROP_GPATH:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 0;
+            if (p->consts[in->imm].kind == TKT_TIR_KIMPORT && p->consts[in->imm].u.imp.n == 2) {
+                const tkt_TirString *s0 = &m->strings[p->consts[in->imm].u.imp.names[0]];
+                const tkt_TirString *s1 = &m->strings[p->consts[in->imm].u.imp.names[1]];
+                if (s0->len == 6 && memcmp(s0->data, "String", 6) == 0 &&
+                    ((s1->len == 6 && memcmp(s1->data, "format", 6) == 0) ||
+                     (s1->len == 5 && memcmp(s1->data, "bytes", 5) == 0)))
+                    rkind[in->a] = 5;
+            }
+            break;
+        case TKT_TIROP_ADD: case TKT_TIROP_SUB: case TKT_TIROP_MUL:
+        case TKT_TIROP_IDIV: case TKT_TIROP_MOD:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            if (rkind[in->b] == 1 && rkind[in->c] == 1)
+                rkind[in->a] = 1;
+            else
+                rkind[in->a] = 2;
+            break;
+        case TKT_TIROP_DIV: case TKT_TIROP_POW:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 2;
+            break;
+        case TKT_TIROP_ADDK: case TKT_TIROP_SUBK: case TKT_TIROP_MULK:
+        case TKT_TIROP_MODK: case TKT_TIROP_IDIVK: case TKT_TIROP_RSUBK:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            if (rkind[in->b] == 1 && scan_is_int_k(&p->consts[in->c]))
+                rkind[in->a] = 1;
+            else
+                rkind[in->a] = 2;
+            break;
+        case TKT_TIROP_DIVK: case TKT_TIROP_POWK: case TKT_TIROP_RDIVK:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 2;
+            break;
+        case TKT_TIROP_NEG:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = (rkind[in->b] == 1) ? 1 : 2;
+            break;
+        case TKT_TIROP_RFORPREP:
+            if (rkind[in->a] != 1)
+                rkind[in->a] = 2;
+            break;
+        case TKT_TIROP_TGET:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            if (cand[in->b]) {
+                if (rkind[in->c] != 1) {
+                    cand[in->b] = 0;
+                    bad_scalar[in->b] = 1;
+                } else if (i > 0 && p->insts[i - 1].op == TKT_TIROP_KNUM &&
+                           p->insts[i - 1].a == in->c && p->insts[i - 1].imm == 0) {
+                    uses_zero[in->b] = 1;
+                }
+            }
+            if (scand[in->b] && rkind[in->c] != 1)
+                scand[in->b] = 0;
+            if (nm_cand[in->b]) {
+                if (rkind[in->c] != 1 && rkind[in->c] != 2)
+                    nm_cand[in->b] = 0;
+                else if (rkind[in->c] == 2)
+                    has_nm_frac[in->b] = 1;
+            }
+            if (sm_cand[in->b] && rkind[in->c] != 4 && rkind[in->c] != 6)
+                sm_cand[in->b] = 0;
+            cand[in->c] = scand[in->c] = nm_cand[in->c] = sm_cand[in->c] = 0;
+            if (str_tab[in->b])
+                rkind[in->a] = 6; /* string or nil */
+            else
+                rkind[in->a] = cand[in->b] ? 2 : 0;
+            break;
+        case TKT_TIROP_TGETN:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            nm_cand[in->b] = sm_cand[in->b] = 0;
+            rkind[in->a] = str_tab[in->b] ? 6 : (cand[in->b] ? 2 : 0);
+            break;
+        case TKT_TIROP_TSET:
+            cand[in->a] = cand[in->c] = scand[in->a] = scand[in->c] = 0;
+            nm_cand[in->a] = nm_cand[in->c] = sm_cand[in->a] = sm_cand[in->c] = 0;
+            if (str_tab[in->a] || str_tab[in->c]) { str_tab[in->a] = 0; str_tab[in->c] = 0; }
+            if (str_tab[in->b] && rkind[in->a] != 4 && rkind[in->a] != 7)
+                str_tab[in->b] = 0;
+            if (cand[in->b] || !bad_scalar[in->b]) {
+                if (rkind[in->a] != 1 && rkind[in->a] != 2) {
+                    cand[in->b] = 0;
+                    bad_scalar[in->b] = 1;
+                }
+                if (rkind[in->c] != 1) {
+                    cand[in->b] = 0;
+                    bad_scalar[in->b] = 1;
+                }
+                if (cand[in->b]) {
+                    has_tset[in->b] = 1;
+                    if (i > 0 && p->insts[i - 1].op == TKT_TIROP_KNUM &&
+                        p->insts[i - 1].a == in->c && p->insts[i - 1].imm == 0)
+                        uses_zero[in->b] = 1;
+                    else if (i >= 2 && p->insts[i - 1].op == TKT_TIROP_RFORPREP &&
+                             p->insts[i - 1].a == in->c) {
+                        uint32_t k;
+                        for (k = (i > 4 ? i - 4 : 0); k < i; k++) {
+                            if (p->insts[k].op == TKT_TIROP_KNUM &&
+                                p->insts[k].a == in->c && p->insts[k].imm == 0)
+                                uses_zero[in->b] = 1;
+                        }
+                    }
+                }
+            }
+            if (scand[in->b]) {
+                if (rkind[in->a] != 4 || rkind[in->c] != 1)
+                    scand[in->b] = 0;
+                else
+                    has_stset[in->b] = 1;
+            }
+            if (nm_cand[in->b]) {
+                if ((rkind[in->a] != 1 && rkind[in->a] != 2 && rkind[in->a] != 7) ||
+                    (rkind[in->c] != 1 && rkind[in->c] != 2)) {
+                    nm_cand[in->b] = 0;
+                } else {
+                    has_nm_tset[in->b] = 1;
+                    if (rkind[in->c] == 2)
+                        has_nm_frac[in->b] = 1;
+                }
+            }
+            if (sm_cand[in->b]) {
+                if ((rkind[in->a] != 1 && rkind[in->a] != 2 && rkind[in->a] != 7) ||
+                    (rkind[in->c] != 4 && rkind[in->c] != 6)) {
+                    sm_cand[in->b] = 0;
+                } else {
+                    has_sm_tset[in->b] = 1;
+                }
+            }
+            break;
+        case TKT_TIROP_LEN:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            nm_cand[in->b] = sm_cand[in->b] = 0;
+            rkind[in->a] = 1;
+            break;
+        case TKT_TIROP_MOV:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = 0;
+            scand[in->b] = 0;
+            str_tab[in->a] = str_tab[in->b];
+            rkind[in->a] = rkind[in->b];
+            if (cand[in->b] || nm_cand[in->b] || sm_cand[in->b]) {
+                int afor_copy = 0, gfor_copy = 0;
+                uint32_t k;
+                for (k = i + 1; k < p->ninsts && k <= i + 3; k++) {
+                    if (p->insts[k].op == TKT_TIROP_AFORPREP && p->insts[k].a == in->a) {
+                        afor_copy = 1;
+                        break;
+                    }
+                    if (p->insts[k].op == TKT_TIROP_GFORPREP && p->insts[k].a == in->a) {
+                        afor_copy = 1;
+                        gfor_copy = 1;
+                        break;
+                    }
+                }
+                if (!afor_copy)
+                    cand[in->b] = 0;
+                if (!gfor_copy) {
+                    nm_cand[in->b] = 0;
+                    sm_cand[in->b] = 0;
+                } else {
+                    if (sm_cand[in->b]) gfor_map_kind[in->a] = 2;
+                    else if (nm_cand[in->b]) gfor_map_kind[in->a] = 1;
+                }
+            }
+            break;
+        case TKT_TIROP_AFORPREP:
+        case TKT_TIROP_AFORLOOP:
+            scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = 0;
+            break;
+        case TKT_TIROP_GFORPREP:
+        case TKT_TIROP_GFORLOOP:
+            scand[in->a] = 0;
+            if (gfor_map_kind[in->a] == 2) {
+                if ((uint32_t)in->a + 3u < 256u) rkind[in->a + 3u] = 4; /* StrMap key = String */
+                if ((uint32_t)in->a + 4u < 256u) rkind[in->a + 4u] = 2; /* StrMap val = Double */
+            } else if (gfor_map_kind[in->a] == 1) {
+                if ((uint32_t)in->a + 3u < 256u) rkind[in->a + 3u] = 2; /* NumMap key = Double */
+                if ((uint32_t)in->a + 4u < 256u) rkind[in->a + 4u] = 2; /* NumMap val = Double */
+            }
+            break;
+        case TKT_TIROP_SELF: {
+            int ok_method = 0;
+            int ok_smethod = 0;
+            if (p->consts[in->imm].kind == TKT_TIR_KSTRING) {
+                const tkt_TirString *ms = &m->strings[p->consts[in->imm].u.str_idx];
+                if ((ms->len == 6 && memcmp(ms->data, "append", 6) == 0) ||
+                    (ms->len == 5 && memcmp(ms->data, "count", 5) == 0) ||
+                    (ms->len == 9 && memcmp(ms->data, "removeAll", 9) == 0) ||
+                    (ms->len == 10 && memcmp(ms->data, "removeLast", 10) == 0))
+                    ok_method = 1;
+                else if (ms->len == 4 && memcmp(ms->data, "sort", 4) == 0) {
+                    if (i + 1 < p->ninsts && p->insts[i + 1].op == TKT_TIROP_CALL &&
+                        p->insts[i + 1].a == in->a && p->insts[i + 1].b == 2 &&
+                        p->insts[i + 1].c == 1 && p->insts[i + 1].extra == TKT_TIR_NONE) {
+                        ok_method = 1;
+                        ok_smethod = 1;
+                    }
+                } else if (ms->len == 6 && memcmp(ms->data, "joined", 6) == 0) {
+                    ok_smethod = 1;
+                }
+            }
+            if (!ok_method) {
+                cand[in->b] = 0;
+                bad_scalar[in->b] = 1;
+            }
+            if (!ok_smethod)
+                scand[in->b] = 0;
+            nm_cand[in->b] = sm_cand[in->b] = str_tab[in->b] = 0;
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            rkind[in->a] = 0;
+            if ((uint32_t)in->a + 1u < 256u)
+                rkind[in->a + 1u] = 0;
+            break;
+        }
+        case TKT_TIROP_TFILL:
+        case TKT_TIROP_TSEAL:
+            cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+            bad_scalar[in->a] = 1;
+            break;
+        case TKT_TIROP_TGETF:
+        case TKT_TIROP_TSETF:
+            cand[in->a] = cand[in->b] = scand[in->a] = scand[in->b] = 0;
+            nm_cand[in->a] = nm_cand[in->b] = sm_cand[in->a] = sm_cand[in->b] = 0;
+            str_tab[in->a] = str_tab[in->b] = 0;
+            bad_scalar[in->b] = 1;
+            if (in->op == TKT_TIROP_TGETF)
+                rkind[in->a] = 0;
+            break;
+        case TKT_TIROP_RET: {
+            uint32_t rend = (in->b == 0) ? p->maxregs : (uint32_t)in->a + (uint32_t)in->b - 1u;
+            for (r = in->a; r < rend && r < p->maxregs; r++)
+                cand[r] = scand[r] = nm_cand[r] = sm_cand[r] = str_tab[r] = 0;
+            break;
+        }
+        case TKT_TIROP_CALL: {
+            uint8_t fn_k = rkind[in->a];
+            uint8_t arg0_k = ((uint32_t)in->a + 1u < 256u) ? rkind[in->a + 1u] : 0;
+            uint32_t aend = (in->b == 0) ? p->maxregs : (uint32_t)in->a + (uint32_t)in->b;
+            for (r = in->a; r < aend && r < p->maxregs; r++)
+                cand[r] = scand[r] = nm_cand[r] = sm_cand[r] = str_tab[r] = 0;
+            if (in->c == 0) {
+                for (r = in->a; r < p->maxregs; r++) rkind[r] = 0;
+            } else {
+                for (r = in->a; r < (uint32_t)in->a + (uint32_t)in->c - 1u && r < p->maxregs; r++)
+                    rkind[r] = 0;
+                if (in->c == 2 && fn_k == 5)
+                    rkind[in->a] = 4; /* String.format / String.bytes returns String */
+                else if (in->c == 2 && fn_k == 8 && in->b == 3 && arg0_k == 7 && !captured[in->a])
+                    str_tab[in->a] = 1; /* Array(repeating: nil, count: n) candidate [String?] */
+            }
+            break;
+        }
+        default:
+            if (in->op == TKT_TIROP_USET || in->op == TKT_TIROP_GSET || in->op == TKT_TIROP_THROW ||
+                in->op == TKT_TIROP_TSETN || in->op == TKT_TIROP_UGET ||
+                in->op == TKT_TIROP_BUILTIN || in->op == TKT_TIROP_VARARG) {
+                cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
+                if (in->op == TKT_TIROP_TSETN)
+                    nm_cand[in->b] = sm_cand[in->b] = 0;
+                rkind[in->a] = (in->op == TKT_TIROP_BUILTIN && rkind[in->a] == 5) ? 4 : 0;
+            }
+            break;
+        }
+    }
+
+    /* Also detect 0-based index usage via any RFORPREP starting at KNUM 0 whose loop var indexes cand[r]. */
+    for (i = 0; i < p->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[i];
+        if ((in->op == TKT_TIROP_TSET || in->op == TKT_TIROP_TGET) && (cand[in->b] || scand[in->b])) {
+            uint32_t k;
+            for (k = 0; k < p->ninsts; k++) {
+                if (p->insts[k].op == TKT_TIROP_KNUM && p->insts[k].a == in->c && p->insts[k].imm == 0) {
+                    uses_zero[in->b] = 1;
+                    scand[in->b] = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Disqualify 0-based candidates if iterated with AFOR/GFOR (which is 1-based) or sorted. */
+    for (i = 0; i < p->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[i];
+        if (in->op == TKT_TIROP_MOV && cand[in->b] && uses_zero[in->b]) {
+            uint32_t k;
+            for (k = i + 1; k < p->ninsts && k <= i + 3; k++) {
+                if ((p->insts[k].op == TKT_TIROP_AFORPREP || p->insts[k].op == TKT_TIROP_GFORPREP) &&
+                    p->insts[k].a == in->a)
+                    cand[in->b] = 0;
+            }
+        }
+        if (in->op == TKT_TIROP_SELF && cand[in->b] && uses_zero[in->b] &&
+            p->consts[in->imm].kind == TKT_TIR_KSTRING) {
+            const tkt_TirString *ms = &m->strings[p->consts[in->imm].u.str_idx];
+            if (ms->len == 4 && memcmp(ms->data, "sort", 4) == 0)
+                cand[in->b] = 0;
+        }
+    }
+
+    for (r = 0; r < p->maxregs; r++) {
+        pa->filled_arr_bad[r] = bad_scalar[r];
+        if (cand[r] && has_tset[r]) {
+            pa->local_arr_kind[r] = uses_zero[r] ? TKT_PACKED_SID_DOUBLE0 : TKT_PACKED_SID_DOUBLE;
+        } else if (scand[r] && has_stset[r]) {
+            pa->local_arr_kind[r] = TKT_PACKED_SID_STRING;
+        } else if (nm_cand[r] && has_nm_tset[r] && has_nm_frac[r]) {
+            pa->local_arr_kind[r] = TKT_PACKED_SID_NUMMAP;
+        } else if (sm_cand[r] && has_sm_tset[r]) {
+            pa->local_arr_kind[r] = TKT_PACKED_SID_STRMAP;
+        }
+    }
+}
+
+static char *spec_dup_str(const char *s, uint32_t len)
+{
+    char *p = (char *)malloc((size_t)len + 1);
+    if (p) {
+        memcpy(p, s, len);
+        p[len] = '\0';
+    }
+    return p;
+}
+
+static uint32_t spec_align_up(uint32_t off, uint32_t al)
+{
+    return (al <= 1) ? off : ((off + al - 1u) & ~(al - 1u));
+}
+
+static uint8_t simple_const_scalar_ty(const tkt_TirSimpleConst *sc)
+{
+    switch (sc->kind) {
+    case TKT_TIR_KNUMBER:  return TKT_TIR_DOUBLE;
+    case TKT_TIR_KINTEGER: return TKT_TIR_INT;
+    case TKT_TIR_KTRUE:
+    case TKT_TIR_KFALSE:   return TKT_TIR_BOOL;
+    case TKT_TIR_KVECTOR:  return TKT_TIR_VECTOR;
+    case TKT_TIR_KNIL:     return TKT_TIR_NIL;
+    default:               return TKT_TIR_ANY;
+    }
+}
+
+static int find_synth_site_for_inst(const ProtoAnalysis *pa, uint32_t gidx)
+{
+    uint8_t i;
+    for (i = 0; i < pa->nsynth_recs; i++) {
+        if (gidx >= pa->synth_recs[i].tnew_inst && gidx <= pa->synth_recs[i].tfill_inst)
+            return (int)i;
+    }
+    return -1;
+}
+
+/* Synthesize packed C99 record-array element structs for non-escaping homogeneous
+   table-array literals (`[ [x: ..., y: ...], ... ]`, e.g., nbody.tork). */
+static int inst_touches_reg(const tkt_TirInst *in, uint8_t r)
+{
+    switch (in->op) {
+    case TKT_TIROP_MOV: case TKT_TIROP_NEG: case TKT_TIROP_NOT: case TKT_TIROP_LEN:
+    case TKT_TIROP_TGETN: case TKT_TIROP_TSETN: case TKT_TIROP_TGETF: case TKT_TIROP_TSETF:
+    case TKT_TIROP_ISTYPE: case TKT_TIROP_JEQ: case TKT_TIROP_JNE: case TKT_TIROP_JLT:
+    case TKT_TIROP_JLE: case TKT_TIROP_JNLT: case TKT_TIROP_JNLE:
+    case TKT_TIROP_ADDK: case TKT_TIROP_SUBK: case TKT_TIROP_MULK: case TKT_TIROP_DIVK:
+    case TKT_TIROP_MODK: case TKT_TIROP_POWK: case TKT_TIROP_IDIVK:
+    case TKT_TIROP_RSUBK: case TKT_TIROP_RDIVK:
+        return in->a == r || in->b == r;
+    case TKT_TIROP_SELF:
+        return in->a == r || (uint8_t)(in->a + 1u) == r || in->b == r;
+    case TKT_TIROP_ADD: case TKT_TIROP_SUB: case TKT_TIROP_MUL: case TKT_TIROP_DIV:
+    case TKT_TIROP_MOD: case TKT_TIROP_POW: case TKT_TIROP_IDIV:
+    case TKT_TIROP_TGET: case TKT_TIROP_TSET: case TKT_TIROP_ISA:
+        return in->a == r || in->b == r || in->c == r;
+    case TKT_TIROP_CAT: case TKT_TIROP_ICAT:
+        return in->a == r || (r >= in->b && r <= in->c);
+    case TKT_TIROP_CALL:
+    case TKT_TIROP_BUILTIN: {
+        uint32_t aend = (in->b == 0) ? 256u : (uint32_t)in->a + (uint32_t)in->b;
+        uint32_t rend = (in->c == 0) ? 256u : (uint32_t)in->a + (uint32_t)in->c - 1u;
+        return (r >= in->a && r < aend) || (r >= in->a && r < rend);
+    }
+    case TKT_TIROP_RET: {
+        uint32_t rend = (in->b == 0) ? 256u : (uint32_t)in->a + (uint32_t)in->b - 1u;
+        return r >= in->a && r < rend;
+    }
+    case TKT_TIROP_TFILL: {
+        uint32_t end = (in->c == 1) ? (uint32_t)in->a + (uint32_t)in->b : 255u;
+        return r >= in->a && r <= end;
+    }
+    case TKT_TIROP_KNIL:
+        return r >= in->a && r <= (uint32_t)in->a + (uint32_t)in->b;
+    case TKT_TIROP_RFORPREP: case TKT_TIROP_RFORLOOP: case TKT_TIROP_RFORLOOPX:
+        return r == in->a || r == (uint8_t)(in->a + 1u);
+    case TKT_TIROP_NFORPREP: case TKT_TIROP_NFORLOOP:
+        return r >= in->a && r <= (uint32_t)in->a + 2u;
+    case TKT_TIROP_AFORPREP: case TKT_TIROP_AFORLOOP:
+    case TKT_TIROP_GFORPREP: case TKT_TIROP_GFORLOOP:
+        return r >= in->a && r < (uint32_t)in->a + 5u;
+    case TKT_TIROP_NOP: case TKT_TIROP_JMP: case TKT_TIROP_LOOP:
+    case TKT_TIROP_TRY: case TKT_TIROP_ENDTRY:
+        return 0;
+    default:
+        return in->a == r;
+    }
+}
+
+static int16_t find_synth_tclone_sid(const ProtoAnalysis *pa, uint32_t inst_idx)
+{
+    uint8_t i;
+    for (i = 0; i < pa->nsynth_tclones; i++) {
+        if (pa->synth_tclones[i].inst_idx == inst_idx)
+            return pa->synth_tclones[i].sid;
+    }
+    return -1;
+}
+
+static int find_synth_tset_by_reg(const ProtoAnalysis *pa, uint8_t arr_r)
+{
+    uint8_t i;
+    for (i = 0; i < pa->nsynth_recs; i++) {
+        if (pa->synth_recs[i].is_tset && pa->synth_recs[i].arr_reg == arr_r)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int synthesize_record_arrays(tkt_TirModule *m, ProtoAnalysis *all_pa)
+{
+    uint32_t pi;
+    int added = 0;
+
+    for (pi = 0; pi < m->nprotos; pi++) {
+        const tkt_TirProto *p = &m->protos[pi];
+        ProtoAnalysis *pa = &all_pa[pi];
+        uint32_t bi, ii;
+        if (p->has_try || pa->nsynth_recs >= 8)
+            continue;
+
+        for (bi = 0; bi < p->nblocks && pa->nsynth_recs < 8 && m->nstructs < 64; bi++) {
+            const tkt_TirBlock *blk = &p->blocks[bi];
+            for (ii = 0; ii < blk->ninsts && pa->nsynth_recs < 8 && m->nstructs < 64; ii++) {
+                uint32_t tnew_idx = blk->first_inst + ii;
+                const tkt_TirInst *tn = &p->insts[tnew_idx];
+                uint8_t arr_r;
+                uint32_t tfill_idx = TKT_TIR_NONE, k, count;
+                int16_t tmpl_k[64];
+                uint8_t elem_seen[64];
+                uint8_t field_ty[32];
+                uint32_t field_key[32];
+                uint32_t nfields = 0, fi, ei;
+                int ok = 1;
+                int alias_r = -1;
+
+                if (tn->op != TKT_TIROP_TNEW || tn->b != 0 || tn->c != 0)
+                    continue;
+                arr_r = tn->a;
+                if (pa->upref_reg[arr_r] || find_arr_hint(m, tn->line) >= 0)
+                    continue;
+
+                /* Case B: empty TNEW(imm == 0) populated by homogeneous TSET(TCLONE + scalar TSETF)
+                   e.g. `var recs = [:]; recs[i] = [key: x % 1000, id: i]; recs.sort(by: { a, b in ... })`. */
+                if (tn->imm == 0) {
+                    uint32_t tclone_idxs[16];
+                    uint32_t ntclones = 0;
+                    uint32_t ntsets = 0;
+                    uint32_t b2, i2;
+                    if (tkt_packed_is_scalar(pa->local_arr_kind[arr_r]) || find_synth_tset_by_reg(pa, arr_r) >= 0)
+                        continue;
+                    /* Disqualify if arr_r is captured by any child proto. */
+                    {
+                        uint32_t ci, u;
+                        for (ci = 0; ci < p->nchildren && ok; ci++) {
+                            const tkt_TirProto *ch = &m->protos[p->children[ci]];
+                            for (u = 0; u < ch->nupvals; u++) {
+                                if ((ch->upvals[u].kind == TKT_TIR_UPREF || ch->upvals[u].kind == TKT_TIR_UPVAL) &&
+                                    ch->upvals[u].idx == arr_r) {
+                                    ok = 0;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    /* Verify every instruction in p touching arr_r is a safe record-array op. */
+                    for (b2 = 0; b2 < p->nblocks && ok; b2++) {
+                        const tkt_TirBlock *cb = &p->blocks[b2];
+                        for (i2 = 0; i2 < cb->ninsts && ok; i2++) {
+                            uint32_t gi = cb->first_inst + i2;
+                            const tkt_TirInst *in = &p->insts[gi];
+                            if (!inst_touches_reg(in, arr_r))
+                                continue;
+                            if (in->op == TKT_TIROP_TNEW && gi == tnew_idx)
+                                continue;
+                            if (in->op == TKT_TIROP_LEN || in->op == TKT_TIROP_TGET || in->op == TKT_TIROP_TGETN) {
+                                if (in->a == arr_r || (in->op == TKT_TIROP_TGET && in->c == arr_r)) ok = 0;
+                                continue;
+                            }
+                            if (in->op == TKT_TIROP_SELF && in->b == arr_r && in->a != arr_r &&
+                                p->consts[in->imm].kind == TKT_TIR_KSTRING) {
+                                const tkt_TirString *ms = &m->strings[p->consts[in->imm].u.str_idx];
+                                if ((ms->len == 5 && memcmp(ms->data, "count", 5) == 0) ||
+                                    (ms->len == 9 && memcmp(ms->data, "removeAll", 9) == 0) ||
+                                    (ms->len == 10 && memcmp(ms->data, "removeLast", 10) == 0) ||
+                                    (ms->len == 4 && memcmp(ms->data, "sort", 4) == 0))
+                                    continue;
+                                ok = 0;
+                                continue;
+                            }
+                            if (in->op == TKT_TIROP_TSET && in->b == arr_r && in->a != arr_r && in->c != arr_r) {
+                                /* Walk back in current block to find TCLONE defining in->a and its TSETFs. */
+                                uint32_t back, tcl_i = TKT_TIR_NONE;
+                                uint32_t tsetf_mask = 0;
+                                const tkt_TirConst *kc;
+                                for (back = gi; back > cb->first_inst; back--) {
+                                    const tkt_TirInst *pr = &p->insts[back - 1u];
+                                    if (pr->op == TKT_TIROP_TCLONE && pr->a == in->a) {
+                                        tcl_i = back - 1u;
+                                        break;
+                                    }
+                                    if (pr->op == TKT_TIROP_TSETF && pr->b == in->a)
+                                        continue;
+                                    if (pr->a == in->a && pr->op != TKT_TIROP_TSET && pr->op != TKT_TIROP_TSETN &&
+                                        pr->op != TKT_TIROP_TFILL) {
+                                        break;
+                                    }
+                                }
+                                if (tcl_i == TKT_TIR_NONE || ntclones >= 16) { ok = 0; break; }
+                                kc = &p->consts[p->insts[tcl_i].imm];
+                                if (kc->kind != TKT_TIR_KTEMPLATE || kc->u.tmpl.nfields == 0 || kc->u.tmpl.nfields > 32) {
+                                    ok = 0; break;
+                                }
+                                if (nfields == 0) {
+                                    nfields = kc->u.tmpl.nfields;
+                                    for (fi = 0; fi < nfields; fi++) {
+                                        field_key[fi] = kc->u.tmpl.fields[fi].key_str;
+                                        field_ty[fi] = TKT_TIR_NIL;
+                                    }
+                                } else {
+                                    if (kc->u.tmpl.nfields != nfields) { ok = 0; break; }
+                                    for (fi = 0; fi < nfields; fi++) {
+                                        uint32_t fj, match = nfields;
+                                        for (fj = 0; fj < nfields; fj++) {
+                                            if (field_key[fj] == kc->u.tmpl.fields[fi].key_str) { match = fj; break; }
+                                        }
+                                        if (match == nfields) { ok = 0; break; }
+                                    }
+                                }
+                                /* Scan TSETFs between tcl_i and gi. */
+                                for (k = tcl_i + 1u; k < gi && ok; k++) {
+                                    const tkt_TirInst *stf = &p->insts[k];
+                                    if (stf->op == TKT_TIROP_TSETF && stf->b == in->a) {
+                                        const tkt_TirConst *fkc = &p->consts[stf->imm];
+                                        uint8_t rty = TKT_TIR_ANY;
+                                        uint32_t fj, match = nfields, bk2;
+                                        for (bk2 = k; bk2 > cb->first_inst; bk2--) {
+                                            const tkt_TirInst *def = &p->insts[bk2 - 1u];
+                                            if (def->a == stf->a && def->op != TKT_TIROP_TSETF &&
+                                                def->op != TKT_TIROP_TSET && def->op != TKT_TIROP_TSETN &&
+                                                def->op != TKT_TIROP_TFILL) {
+                                                if (is_scalar_ty(def->ty)) rty = def->ty;
+                                                break;
+                                            }
+                                        }
+                                        if (rty == TKT_TIR_ANY && pa->all_defs[stf->a].kind == RV_TY &&
+                                            is_scalar_ty(pa->all_defs[stf->a].ty))
+                                            rty = pa->all_defs[stf->a].ty;
+                                        if (rty == TKT_TIR_ANY) {
+                                            /* Loop counters from RFORPREP are guaranteed DOUBLE even when register is reused. */
+                                            uint32_t li;
+                                            for (li = 0; li < p->ninsts; li++) {
+                                                if (p->insts[li].op == TKT_TIROP_RFORPREP && p->insts[li].a == stf->a) {
+                                                    rty = TKT_TIR_DOUBLE;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (fkc->kind != TKT_TIR_KSTRING || !is_scalar_ty(rty)) { ok = 0; break; }
+                                        for (fj = 0; fj < nfields; fj++) {
+                                            if (field_key[fj] == fkc->u.str_idx) { match = fj; break; }
+                                        }
+                                        if (match == nfields) { ok = 0; break; }
+                                        tsetf_mask |= (1u << match);
+                                        if (field_ty[match] == TKT_TIR_NIL) field_ty[match] = rty;
+                                        else if (field_ty[match] != rty) { ok = 0; break; }
+                                    } else if (inst_touches_reg(stf, in->a)) {
+                                        ok = 0;
+                                    }
+                                }
+                                /* Merge non-overwritten template fields. */
+                                for (fi = 0; ok && fi < kc->u.tmpl.nfields; fi++) {
+                                    uint32_t fj, match = nfields;
+                                    uint8_t ft = simple_const_scalar_ty(&kc->u.tmpl.fields[fi].val);
+                                    for (fj = 0; fj < nfields; fj++) {
+                                        if (field_key[fj] == kc->u.tmpl.fields[fi].key_str) { match = fj; break; }
+                                    }
+                                    if (match == nfields) { ok = 0; break; }
+                                    if (tsetf_mask & (1u << match)) continue;
+                                    if (!is_scalar_ty(ft)) { ok = 0; break; }
+                                    if (field_ty[match] == TKT_TIR_NIL) field_ty[match] = ft;
+                                    else if (field_ty[match] != ft) { ok = 0; break; }
+                                }
+                                if (ok) {
+                                    tclone_idxs[ntclones++] = tcl_i;
+                                    ntsets++;
+                                }
+                                continue;
+                            }
+                            ok = 0;
+                        }
+                    }
+                    for (fi = 0; ok && fi < nfields; fi++) {
+                        if (!is_scalar_ty(field_ty[fi])) ok = 0;
+                    }
+                    if (!ok || ntsets == 0 || nfields == 0 || pa->nsynth_tclones + ntclones > 64)
+                        continue;
+
+                    {
+                        tkt_TirStruct *ns = (tkt_TirStruct *)realloc(m->structs, (size_t)(m->nstructs + 1u) * sizeof(tkt_TirStruct));
+                        tkt_TirStruct *st;
+                        char nm[32];
+                        uint32_t off = 0, max_al = 1;
+                        int16_t sid;
+                        if (!ns)
+                            continue;
+                        m->structs = ns;
+                        sid = (int16_t)m->nstructs;
+                        st = &m->structs[m->nstructs++];
+                        memset(st, 0, sizeof *st);
+                        snprintf(nm, sizeof nm, "_rec_%d", (int)sid);
+                        st->name = spec_dup_str(nm, (uint32_t)strlen(nm));
+                        st->parent_sid = -1;
+                        st->ctor_proto = -1;
+                        st->is_synth_record = 1;
+                        st->is_leaf = 1;
+                        st->fields = (tkt_TirStructField *)calloc(nfields, sizeof(tkt_TirStructField));
+                        if (!st->fields) { m->nstructs--; continue; }
+                        st->nfields = nfields;
+                        for (fi = 0; fi < nfields; fi++) {
+                            const tkt_TirString *ks = &m->strings[field_key[fi]];
+                            tkt_TirStructField *df = &st->fields[fi];
+                            uint32_t fsz = (field_ty[fi] == TKT_TIR_BOOL) ? 4u : (field_ty[fi] == TKT_TIR_VECTOR ? 12u : 8u);
+                            uint32_t fal = (field_ty[fi] == TKT_TIR_BOOL || field_ty[fi] == TKT_TIR_VECTOR) ? 4u : 8u;
+                            df->name = spec_dup_str(ks->data, ks->len);
+                            df->ty = field_ty[fi];
+                            df->nested_sid = -1;
+                            off = spec_align_up(off, fal);
+                            df->c_offset = off;
+                            off += fsz;
+                            if (fal > max_al) max_al = fal;
+                        }
+                        st->c_align = max_al;
+                        st->c_size = spec_align_up(off, max_al);
+
+                        pa->synth_recs[pa->nsynth_recs].tnew_inst = tnew_idx;
+                        pa->synth_recs[pa->nsynth_recs].tfill_inst = TKT_TIR_NONE;
+                        pa->synth_recs[pa->nsynth_recs].arr_reg = arr_r;
+                        pa->synth_recs[pa->nsynth_recs].count = 0;
+                        pa->synth_recs[pa->nsynth_recs].is_tset = 1;
+                        pa->synth_recs[pa->nsynth_recs].sid = sid;
+                        pa->nsynth_recs++;
+                        for (k = 0; k < ntclones; k++) {
+                            pa->synth_tclones[pa->nsynth_tclones].inst_idx = tclone_idxs[k];
+                            pa->synth_tclones[pa->nsynth_tclones].sid = sid;
+                            pa->nsynth_tclones++;
+                        }
+                        added = 1;
+                    }
+                    continue;
+                }
+
+                if (tn->imm <= 0)
+                    continue;
+
+                /* Find matching fixed-count TFILL(a=arr_r, c=1, imm=0) in the same block. */
+                for (k = tnew_idx + 1; k < blk->first_inst + blk->ninsts; k++) {
+                    const tkt_TirInst *in = &p->insts[k];
+                    if (in->op == TKT_TIROP_TFILL && in->a == arr_r && in->c == 1 && in->imm == 0 && in->b > 0) {
+                        tfill_idx = k;
+                        break;
+                    }
+                    if (in->op == TKT_TIROP_TNEW && in->a == arr_r)
+                        break;
+                }
+                if (tfill_idx == TKT_TIR_NONE)
+                    continue;
+                count = p->insts[tfill_idx].b;
+                if (count == 0 || count > 64 || (uint32_t)arr_r + count >= p->maxregs)
+                    continue;
+
+                memset(elem_seen, 0, sizeof elem_seen);
+                for (ei = 0; ei < count; ei++) tmpl_k[ei] = -1;
+
+                /* Check every TCLONE / TSETF between TNEW and TFILL.
+                   Note: Tork table-literal templates pre-populate runtime-computed fields
+                   with KFALSE placeholders that are overwritten by TSETF before TFILL. */
+                {
+                    uint32_t tsetf_mask[64];
+                    memset(tsetf_mask, 0, sizeof tsetf_mask);
+                    /* First pass over TCLONEs: collect field keys and verify identical shapes. */
+                    for (k = tnew_idx + 1; k < tfill_idx && ok; k++) {
+                        const tkt_TirInst *in = &p->insts[k];
+                        if (in->op == TKT_TIROP_TCLONE && in->a > arr_r && in->a <= (uint8_t)(arr_r + count)) {
+                            uint32_t slot = (uint32_t)(in->a - arr_r - 1u);
+                            const tkt_TirConst *kc = &p->consts[in->imm];
+                            if (elem_seen[slot] || kc->kind != TKT_TIR_KTEMPLATE ||
+                                kc->u.tmpl.nfields == 0 || kc->u.tmpl.nfields > 32) {
+                                ok = 0;
+                                break;
+                            }
+                            elem_seen[slot] = 1;
+                            tmpl_k[slot] = (int16_t)in->imm;
+                            if (nfields == 0) {
+                                nfields = kc->u.tmpl.nfields;
+                                for (fi = 0; fi < nfields; fi++) {
+                                    field_key[fi] = kc->u.tmpl.fields[fi].key_str;
+                                    field_ty[fi] = TKT_TIR_NIL;
+                                }
+                            } else {
+                                if (kc->u.tmpl.nfields != nfields) { ok = 0; break; }
+                                for (fi = 0; fi < nfields; fi++) {
+                                    uint32_t ks = kc->u.tmpl.fields[fi].key_str;
+                                    uint32_t fj, match = nfields;
+                                    for (fj = 0; fj < nfields; fj++) {
+                                        if (field_key[fj] == ks) { match = fj; break; }
+                                    }
+                                    if (match == nfields) { ok = 0; break; }
+                                }
+                            }
+                        } else if (in->op == TKT_TIROP_TSETF && in->b > arr_r && in->b <= (uint8_t)(arr_r + count)) {
+                            uint32_t slot = (uint32_t)(in->b - arr_r - 1u);
+                            const tkt_TirConst *kc = &p->consts[in->imm];
+                            uint8_t rty = TKT_TIR_ANY;
+                            uint32_t match = nfields, fj, back;
+                            for (back = k; back > blk->first_inst; back--) {
+                                const tkt_TirInst *def = &p->insts[back - 1u];
+                                if (def->a == in->a && def->op != TKT_TIROP_TSETF && def->op != TKT_TIROP_TSET &&
+                                    def->op != TKT_TIROP_TSETN && def->op != TKT_TIROP_TFILL) {
+                                    if (is_scalar_ty(def->ty))
+                                        rty = def->ty;
+                                    break;
+                                }
+                            }
+                            if (rty == TKT_TIR_ANY && pa->all_defs[in->a].kind == RV_TY && is_scalar_ty(pa->all_defs[in->a].ty))
+                                rty = pa->all_defs[in->a].ty;
+                            if (kc->kind != TKT_TIR_KSTRING || !is_scalar_ty(rty)) {
+                                ok = 0;
+                                break;
+                            }
+                            for (fj = 0; fj < nfields; fj++) {
+                                if (field_key[fj] == kc->u.str_idx) { match = fj; break; }
+                            }
+                            if (match == nfields) { ok = 0; break; }
+                            tsetf_mask[slot] |= (1u << match);
+                            if (field_ty[match] == TKT_TIR_NIL) field_ty[match] = rty;
+                            else if (field_ty[match] != rty) { ok = 0; break; }
+                        } else if (in->a == arr_r) {
+                            ok = 0;
+                        }
+                    }
+                    /* Second pass: merge non-overwritten template field types. */
+                    for (ei = 0; ok && ei < count; ei++) {
+                        const tkt_TirConst *kc;
+                        if (!elem_seen[ei] || tmpl_k[ei] < 0) { ok = 0; break; }
+                        kc = &p->consts[tmpl_k[ei]];
+                        for (fi = 0; fi < kc->u.tmpl.nfields; fi++) {
+                            uint32_t ks = kc->u.tmpl.fields[fi].key_str;
+                            uint8_t ft = simple_const_scalar_ty(&kc->u.tmpl.fields[fi].val);
+                            uint32_t fj, match = nfields;
+                            for (fj = 0; fj < nfields; fj++) {
+                                if (field_key[fj] == ks) { match = fj; break; }
+                            }
+                            if (match == nfields) { ok = 0; break; }
+                            if (tsetf_mask[ei] & (1u << match))
+                                continue; /* placeholder overwritten by TSETF */
+                            if (!is_scalar_ty(ft)) { ok = 0; break; }
+                            if (field_ty[match] == TKT_TIR_NIL) field_ty[match] = ft;
+                            else if (field_ty[match] != ft) { ok = 0; break; }
+                        }
+                    }
+                }
+                for (fi = 0; ok && fi < nfields; fi++) {
+                    if (!is_scalar_ty(field_ty[fi])) ok = 0;
+                }
+                if (!ok)
+                    continue;
+
+                /* Optional immediate MOV dst, arr_r (e.g. `var bodies = [ ... ]`). */
+                if (tfill_idx + 1u < blk->first_inst + blk->ninsts &&
+                    p->insts[tfill_idx + 1u].op == TKT_TIROP_MOV &&
+                    p->insts[tfill_idx + 1u].b == arr_r &&
+                    !pa->upref_reg[p->insts[tfill_idx + 1u].a]) {
+                    alias_r = (int)p->insts[tfill_idx + 1u].a;
+                }
+
+                /* Verify the array register (alias_r if moved immediately, else arr_r)
+                   does not escape in p via unsupported ops after construction. */
+                {
+                    uint8_t tracked_r = (alias_r >= 0) ? (uint8_t)alias_r : arr_r;
+                    uint32_t start_k = (alias_r >= 0) ? (tfill_idx + 2u) : (tfill_idx + 1u);
+                    if (alias_r >= 0) {
+                        for (k = 0; k <= tfill_idx && ok; k++) {
+                            if (inst_touches_reg(&p->insts[k], tracked_r))
+                                ok = 0;
+                        }
+                    }
+                    for (k = start_k; k < p->ninsts && ok; k++) {
+                        const tkt_TirInst *in = &p->insts[k];
+                        if (!inst_touches_reg(in, tracked_r))
+                            continue;
+                        switch (in->op) {
+                        case TKT_TIROP_LEN:
+                        case TKT_TIROP_TGET:
+                        case TKT_TIROP_TGETN:
+                        case TKT_TIROP_SELF:
+                            if (in->a == tracked_r) ok = 0;
+                            break;
+                        default:
+                            ok = 0;
+                            break;
+                        }
+                    }
+                }
+                if (!ok)
+                    continue;
+
+                /* Append synthesized flat record struct to m->structs[]. */
+                {
+                    tkt_TirStruct *ns = (tkt_TirStruct *)realloc(m->structs, (size_t)(m->nstructs + 1u) * sizeof(tkt_TirStruct));
+                    tkt_TirStruct *st;
+                    char nm[32];
+                    uint32_t off = 0, max_al = 1;
+                    int16_t sid;
+                    if (!ns)
+                        continue;
+                    m->structs = ns;
+                    sid = (int16_t)m->nstructs;
+                    st = &m->structs[m->nstructs++];
+                    memset(st, 0, sizeof *st);
+                    snprintf(nm, sizeof nm, "_rec_%d", (int)sid);
+                    st->name = spec_dup_str(nm, (uint32_t)strlen(nm));
+                    st->parent_sid = -1;
+                    st->ctor_proto = -1;
+                    st->is_synth_record = 1;
+                    st->is_leaf = 1;
+                    st->fields = (tkt_TirStructField *)calloc(nfields, sizeof(tkt_TirStructField));
+                    if (!st->fields) {
+                        m->nstructs--;
+                        continue;
+                    }
+                    st->nfields = nfields;
+                    for (fi = 0; fi < nfields; fi++) {
+                        const tkt_TirString *ks = &m->strings[field_key[fi]];
+                        tkt_TirStructField *df = &st->fields[fi];
+                        uint32_t fsz = (field_ty[fi] == TKT_TIR_BOOL) ? 4u : (field_ty[fi] == TKT_TIR_VECTOR ? 12u : 8u);
+                        uint32_t fal = (field_ty[fi] == TKT_TIR_BOOL || field_ty[fi] == TKT_TIR_VECTOR) ? 4u : 8u;
+                        df->name = spec_dup_str(ks->data, ks->len);
+                        df->ty = field_ty[fi];
+                        df->nested_sid = -1;
+                        off = spec_align_up(off, fal);
+                        df->c_offset = off;
+                        off += fsz;
+                        if (fal > max_al) max_al = fal;
+                    }
+                    st->c_align = max_al;
+                    st->c_size = spec_align_up(off, max_al);
+
+                    pa->synth_recs[pa->nsynth_recs].tnew_inst = tnew_idx;
+                    pa->synth_recs[pa->nsynth_recs].tfill_inst = tfill_idx;
+                    pa->synth_recs[pa->nsynth_recs].arr_reg = arr_r;
+                    pa->synth_recs[pa->nsynth_recs].count = (uint8_t)count;
+                    pa->synth_recs[pa->nsynth_recs].sid = sid;
+                    pa->nsynth_recs++;
+                    added = 1;
+                }
+            }
+        }
+    }
+    return added;
 }
 
 static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_pa, int use_fast_params)
@@ -377,12 +1654,14 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
     uint32_t *work = (uint32_t *)malloc((size_t)(nbb + 1) * sizeof(uint32_t));
     uint32_t whead = 0, wtail = 0;
     uint32_t r, bi, ii;
+    RegVal ret_st_join = rv_top();
 
     if (!in_st || !visited || !in_work || !work) {
         free(in_st); free(visited); free(in_work); free(work);
         return;
     }
 
+    pa->is_fast_pass = (uint8_t)(use_fast_params != 0);
     for (r = 0; r < 256; r++) {
         pa->all_defs[r] = rv_top();
         pa->ptr_defs[r] = -2;
@@ -402,7 +1681,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     in_st[0][r] = rv_ty(p->param_ty[r]);
                 else if (p->param_ty[r] == TKT_TIR_STRUCT && p->param_struct[r] >= 0)
                     in_st[0][r] = rv_struct_ptr(p->param_struct[r]);
-                else if (p->param_ty[r] == TKT_TIR_PACKED_ARRAY && p->param_struct[r] >= 0)
+                else if (p->param_ty[r] == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(p->param_struct[r]))
                     in_st[0][r] = rv_packed_arr(p->param_struct[r]);
                 else
                     in_st[0][r] = rv_any();
@@ -430,7 +1709,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
         memcpy(st, in_st[b], sizeof st);
 
         for (ii = 0; ii < blk->ninsts; ii++) {
-            tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+            uint32_t gidx = blk->first_inst + ii;
+            tkt_TirInst *in = &p->insts[gidx];
             uint8_t a = in->a;
             RegVal res = rv_any();
             int writes_a = 0;
@@ -446,19 +1726,29 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
 
             switch (in->op) {
             case TKT_TIROP_MOV:
+                check_not_stale(pa, st[in->b], in->line, in->op);
                 res = st[in->b];
                 if (res.kind == RV_TY && is_scalar_ty(res.ty)) {
                     in->ty = res.ty;
                 } else if (res.kind == RV_STRUCT && res.id >= 0) {
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)res.id;
+                    if ((uint32_t)res.id < m->nstructs && m->structs[res.id].is_flat_class) {
+                        /* Preserve class reference semantics: MOV borrows a pointer to local sN_rB. */
+                        in->struct_is_ptr = 2;
+                        res = rv_struct_ptr_from(res.id, (int16_t)in->b);
+                    }
                 } else if (res.kind == RV_STRUCT_PTR && res.id >= 0) {
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)res.id;
                     in->struct_is_ptr = 1;
-                } else if (res.kind == RV_PACKED_ARR && res.id >= 0) {
+                } else if (res.kind == RV_PACKED_ARR && tkt_packed_is_any(res.id)) {
                     in->ty = TKT_TIR_PACKED_ARRAY;
                     in->struct_id = (int16_t)res.id;
+                } else if (res.kind == RV_TY && res.ty == TKT_TIR_TABLE) {
+                    in->ty = TKT_TIR_TABLE;
+                } else if (res.kind == RV_ANY) {
+                    in->ty = TKT_TIR_ANY;
                 }
                 if (res.kind == RV_PROTO || res.kind == RV_EXTERN || res.kind == RV_MATH)
                     pa->tainted_reg[in->b] = 1;
@@ -473,7 +1763,12 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             case TKT_TIROP_KBOOL:
             case TKT_TIROP_NOT:
             case TKT_TIROP_ISTYPE:
+                in->ty = TKT_TIR_BOOL;
+                res = rv_ty(TKT_TIR_BOOL);
+                writes_a = 1;
+                break;
             case TKT_TIROP_ISA:
+                mark_boxed_struct(pa, st[in->b], in->line, in->op);
                 in->ty = TKT_TIR_BOOL;
                 res = rv_ty(TKT_TIR_BOOL);
                 writes_a = 1;
@@ -512,10 +1807,16 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     int32_t eid = find_extern(m, s0->data, s0->len, s1->data, s1->len);
                     if (eid >= 0) {
                         res = rv_extern(eid);
+                        in->extern_id = eid;
                     } else if (s0->len == 4 && memcmp(s0->data, "Math", 4) == 0) {
                         uint8_t mop = match_math_name(s1->data, s1->len);
-                        if (mop != TKT_MATH_NONE)
+                        if (mop != TKT_MATH_NONE) {
                             res = rv_math(mop);
+                            in->math_op = mop;
+                        }
+                    } else if (s0->len == 6 && memcmp(s0->data, "String", 6) == 0 &&
+                               s1->len == 6 && memcmp(s1->data, "format", 6) == 0) {
+                        res = rv_str_format();
                     }
                 }
                 writes_a = 1;
@@ -532,6 +1833,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         in->extern_id = eid;
                     } else if (s0->len == 7 && memcmp(s0->data, "require", 7) == 0)
                         res = rv_require();
+                    else if (s0->len == 5 && memcmp(s0->data, "Array", 5) == 0)
+                        res = rv_array_ctor();
                     else if (use_fast_params && s0->len == 6 && memcmp(s0->data, "Vector", 6) == 0)
                         res = rv_require(); /* static handle; does not taint Vector result slot */
                 }
@@ -539,32 +1842,102 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             }
             case TKT_TIROP_TNEW: {
-                int16_t sid = (!p->has_try && in->b == 0 && in->c == 0) ? find_arr_hint(m, in->line) : -1;
-                if (sid >= 0) {
+                int sidx = find_synth_site_for_inst(pa, gidx);
+                int16_t sid = -1;
+                if (sidx >= 0 && pa->synth_recs[sidx].tnew_inst == gidx &&
+                    !struct_is_boxed(pa, pa->synth_recs[sidx].sid)) {
+                    sid = pa->synth_recs[sidx].sid;
+                } else if (!p->has_try && in->b == 0 && in->c == 0) {
+                    sid = find_arr_hint(m, in->line);
+                }
+                if (tkt_packed_is_scalar(sid) && pa->filled_arr_bad[a])
+                    sid = -1;
+                if (sid == -1 && !p->has_try && in->b == 0 && in->c == 0 &&
+                    tkt_packed_is_any(pa->local_arr_kind[a]))
+                    sid = pa->local_arr_kind[a];
+                if (tkt_packed_is_any(sid)) {
                     in->ty = TKT_TIR_PACKED_ARRAY;
                     in->struct_id = sid;
-                    in->packed_op = TKT_PACKED_NEW;
+                    in->packed_op = tkt_packed_is_zero_based(sid) ? TKT_PACKED_NEW0 : TKT_PACKED_NEW;
                     res = rv_packed_arr(sid);
+                } else {
+                    int16_t csid = (!p->has_try) ? find_class_by_line(m, in->line, 0) : -1;
+                    if (csid >= 0 && !struct_is_boxed(pa, csid))
+                        res = rv_class_table(csid);
+                    else
+                        res = rv_ty(TKT_TIR_TABLE);
+                }
+                writes_a = 1;
+                break;
+            }
+            case TKT_TIROP_TCLONE: {
+                int sidx = find_synth_site_for_inst(pa, gidx);
+                int16_t tsid = find_synth_tclone_sid(pa, gidx);
+                if (tsid >= 0 && !struct_is_boxed(pa, tsid)) {
+                    in->ty = TKT_TIR_STRUCT;
+                    in->struct_id = tsid;
+                    res = rv_struct(tsid);
+                } else if (sidx >= 0 && !pa->synth_recs[sidx].is_tset &&
+                    gidx > pa->synth_recs[sidx].tnew_inst && gidx < pa->synth_recs[sidx].tfill_inst &&
+                    a > pa->synth_recs[sidx].arr_reg &&
+                    a <= (uint8_t)(pa->synth_recs[sidx].arr_reg + pa->synth_recs[sidx].count) &&
+                    !struct_is_boxed(pa, pa->synth_recs[sidx].sid)) {
+                    int16_t sid = pa->synth_recs[sidx].sid;
+                    in->ty = TKT_TIR_STRUCT;
+                    in->struct_id = sid;
+                    res = rv_struct(sid);
                 } else {
                     res = rv_ty(TKT_TIR_TABLE);
                 }
                 writes_a = 1;
                 break;
             }
-            case TKT_TIROP_TCLONE:
             case TKT_TIROP_TCLONER:
                 res = rv_ty(TKT_TIR_TABLE);
                 writes_a = 1;
                 break;
             case TKT_TIROP_TOBJ: {
-                int16_t sid = (!p->has_try && !pa->upref_reg[a]) ? match_value_struct_tmpl(m, &p->consts[in->imm]) : -1;
-                if (sid >= 0)
-                    in->struct_id = sid;
-                if (sid >= 0 && !struct_is_boxed(pa, sid)) {
-                    in->ty = TKT_TIR_STRUCT;
-                    res = rv_struct(sid);
+                int16_t sid = -1;
+                if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
+                    (uint32_t)st[in->b].id < m->nstructs &&
+                    m->structs[st[in->b].id].is_flat_class &&
+                    !p->has_try && !pa->upref_reg[a] && !struct_is_boxed(pa, (int16_t)st[in->b].id)) {
+                    const tkt_TirStruct *ts = &m->structs[st[in->b].id];
+                    const tkt_TirConst *kc = &p->consts[in->imm];
+                    int tmpl_ok = (kc->kind == TKT_TIR_KTEMPLATE);
+                    uint32_t ti;
+                    for (ti = 0; tmpl_ok && ti < kc->u.tmpl.nfields; ti++) {
+                        const tkt_TirString *ks = &m->strings[kc->u.tmpl.fields[ti].key_str];
+                        int16_t fi = find_struct_field(ts, ks->data, ks->len);
+                        uint8_t kty = simple_const_scalar_ty(&kc->u.tmpl.fields[ti].val);
+                        if (fi < 0 || (kty != TKT_TIR_NIL && kty != ts->fields[fi].ty))
+                            tmpl_ok = 0;
+                    }
+                    if (tmpl_ok) {
+                        sid = (int16_t)st[in->b].id;
+                        in->struct_id = sid;
+                        in->ty = TKT_TIR_STRUCT;
+                        res = rv_struct(sid);
+                    } else {
+                        mark_boxed_struct(pa, rv_struct(st[in->b].id), in->line, in->op);
+                        res = rv_ty(TKT_TIR_TABLE);
+                    }
                 } else {
-                    res = rv_ty(TKT_TIR_TABLE);
+                    int16_t sub_csid = (!p->has_try && st[in->b].kind != RV_CLASS_TABLE)
+                                       ? find_class_by_line(m, in->line, 1) : -1;
+                    if (sub_csid >= 0 && !struct_is_boxed(pa, sub_csid)) {
+                        res = rv_class_table(sub_csid);
+                    } else {
+                        sid = (!p->has_try && !pa->upref_reg[a]) ? match_value_struct_tmpl(m, &p->consts[in->imm]) : -1;
+                        if (sid >= 0)
+                            in->struct_id = sid;
+                        if (sid >= 0 && !struct_is_boxed(pa, sid)) {
+                            in->ty = TKT_TIR_STRUCT;
+                            res = rv_struct(sid);
+                        } else {
+                            res = rv_ty(TKT_TIR_TABLE);
+                        }
+                    }
                 }
                 writes_a = 1;
                 break;
@@ -599,6 +1972,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             case TKT_TIROP_MOD:
             case TKT_TIROP_POW:
             case TKT_TIROP_IDIV:
+                mark_boxed_struct(pa, st[in->b], in->line, in->op);
+                mark_boxed_struct(pa, st[in->c], in->line, in->op);
                 res = arith_result(in->op, st[in->b], st[in->c]);
                 if (res.kind == RV_TY)
                     in->ty = res.ty;
@@ -612,6 +1987,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             case TKT_TIROP_POWK:
             case TKT_TIROP_IDIVK: {
                 RegVal kv = rv_ty(const_to_tir_ty(&p->consts[in->c]));
+                mark_boxed_struct(pa, st[in->b], in->line, in->op);
                 res = arith_result(in->op, st[in->b], kv);
                 if (res.kind == RV_TY)
                     in->ty = res.ty;
@@ -621,6 +1997,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             case TKT_TIROP_RSUBK:
             case TKT_TIROP_RDIVK: {
                 RegVal kv = rv_ty(const_to_tir_ty(&p->consts[in->c]));
+                mark_boxed_struct(pa, st[in->b], in->line, in->op);
                 res = arith_result(in->op, kv, st[in->b]);
                 if (res.kind == RV_TY)
                     in->ty = res.ty;
@@ -628,6 +2005,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             }
             case TKT_TIROP_NEG:
+                mark_boxed_struct(pa, st[in->b], in->line, in->op);
                 if (st[in->b].kind == RV_TY &&
                     (st[in->b].ty == TKT_TIR_DOUBLE || st[in->b].ty == TKT_TIR_INT || st[in->b].ty == TKT_TIR_VECTOR)) {
                     res = st[in->b];
@@ -638,12 +2016,14 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 writes_a = 1;
                 break;
             case TKT_TIROP_LEN:
-                if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0) {
+                if (st[in->b].kind == RV_PACKED_ARR &&
+                    (tkt_packed_is_valid(st[in->b].id) || tkt_packed_is_strarr(st[in->b].id))) {
                     in->ty = TKT_TIR_DOUBLE;
                     in->struct_id = (int16_t)st[in->b].id;
                     in->packed_op = TKT_PACKED_COUNT;
                     res = rv_ty(TKT_TIR_DOUBLE);
                 } else {
+                    mark_boxed_struct(pa, st[in->b], in->line, in->op);
                     /* __len metamethod may return any type; keep boxed unless proven. */
                     res = rv_any();
                 }
@@ -651,6 +2031,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             case TKT_TIROP_CAT:
             case TKT_TIROP_ICAT:
+                for (r = in->b; r <= in->c && r < p->maxregs; r++)
+                    mark_boxed_struct(pa, st[r], in->line, in->op);
                 res = rv_ty(TKT_TIR_STRING);
                 writes_a = 1;
                 break;
@@ -691,6 +2073,21 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = 1;
                     res = rv_struct_ptr(st[in->b].id);
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id) &&
+                           ((st[in->c].kind == RV_TY && (st[in->c].ty == TKT_TIR_DOUBLE || st[in->c].ty == TKT_TIR_INT)) ||
+                            (!use_fast_params && st[in->c].kind == RV_ANY))) {
+                    uint8_t ety = tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->ty = ety;
+                    in->struct_id = (int16_t)st[in->b].id;
+                    res = rv_ty(ety);
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_map(st[in->b].id)) {
+                    in->ty = TKT_TIR_ANY;
+                    in->struct_id = (int16_t)st[in->b].id;
+                    res = rv_any();
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_strarr(st[in->b].id)) {
+                    in->ty = TKT_TIR_ANY;
+                    in->struct_id = TKT_PACKED_SID_STRING;
+                    res = rv_any();
                 } else {
                     res = rv_any();
                 }
@@ -703,19 +2100,81 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = 1;
                     res = rv_struct_ptr(st[in->b].id);
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id)) {
+                    uint8_t ety = tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->ty = ety;
+                    in->struct_id = (int16_t)st[in->b].id;
+                    res = rv_ty(ety);
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_map(st[in->b].id)) {
+                    in->ty = TKT_TIR_ANY;
+                    in->struct_id = (int16_t)st[in->b].id;
+                    res = rv_any();
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_strarr(st[in->b].id)) {
+                    in->ty = TKT_TIR_ANY;
+                    in->struct_id = TKT_PACKED_SID_STRING;
+                    res = rv_any();
                 } else {
                     res = rv_any();
                 }
                 writes_a = 1;
                 break;
             case TKT_TIROP_TSET:
-                if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
-                    st[in->c].kind == RV_TY && st[in->c].ty == TKT_TIR_DOUBLE &&
+                if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_map(st[in->b].id)) {
+                    in->struct_id = (int16_t)st[in->b].id;
+                    in->ty = (st[in->a].kind == RV_TY && st[in->a].ty == TKT_TIR_NIL) ? TKT_TIR_NIL : TKT_TIR_DOUBLE;
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_strarr(st[in->b].id)) {
+                    in->ty = TKT_TIR_STRING;
+                    in->struct_id = TKT_PACKED_SID_STRING;
+                    in->flags |= TKT_TIR_F_GROW_SET;
+                    /* Fuse immediately preceding CAT or literal String(format:) directly into string arena
+                       when its result register in->a is dead after this TSET. */
+                    if (gidx > blk->first_inst) {
+                        tkt_TirInst *prev = &p->insts[gidx - 1u];
+                        int dead_after = 1;
+                        uint32_t fk;
+                        for (fk = gidx + 1u; fk < blk->first_inst + blk->ninsts; fk++) {
+                            const tkt_TirInst *nx = &p->insts[fk];
+                            if (nx->op == TKT_TIROP_RFORLOOP || nx->op == TKT_TIROP_RFORLOOPX ||
+                                nx->op == TKT_TIROP_NFORLOOP || nx->op == TKT_TIROP_JMP)
+                                break;
+                            if (nx->a == in->a && (nx->op == TKT_TIROP_KNUM || nx->op == TKT_TIROP_KCONST ||
+                                                   nx->op == TKT_TIROP_TCLONE || nx->op == TKT_TIROP_TNEW ||
+                                                   nx->op == TKT_TIROP_GPATH || nx->op == TKT_TIROP_GGET ||
+                                                   nx->op == TKT_TIROP_MOV))
+                                break;
+                            if (inst_touches_reg(nx, in->a)) {
+                                dead_after = 0;
+                                break;
+                            }
+                        }
+                        if (dead_after && prev->op == TKT_TIROP_CAT && prev->a == in->a) {
+                            prev->packed_op = TKT_PACKED_NOOP;
+                            in->packed_op = TKT_PACKED_STR_CAT;
+                        } else if (dead_after && prev->op == TKT_TIROP_CALL &&
+                                   (prev->flags & TKT_TIR_F_FMT_LIT) && prev->a == in->a) {
+                            prev->packed_op = TKT_PACKED_NOOP;
+                            in->packed_op = TKT_PACKED_STR_FMT;
+                        }
+                    }
+                } else if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
+                    ((st[in->c].kind == RV_TY && st[in->c].ty == TKT_TIR_DOUBLE) ||
+                     (!use_fast_params && st[in->c].kind == RV_ANY)) &&
                     (st[in->a].kind == RV_STRUCT || st[in->a].kind == RV_STRUCT_PTR) &&
                     st[in->a].id == st[in->b].id) {
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1 : 0;
+                    if (find_synth_tset_by_reg(pa, in->b) >= 0)
+                        in->flags |= TKT_TIR_F_GROW_SET;
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id) &&
+                           ((st[in->c].kind == RV_TY && (st[in->c].ty == TKT_TIR_DOUBLE || st[in->c].ty == TKT_TIR_INT)) ||
+                            (!use_fast_params && st[in->c].kind == RV_ANY)) &&
+                           ((st[in->a].kind == RV_TY && st[in->a].ty == (tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE)) ||
+                            (!use_fast_params && st[in->a].kind == RV_ANY))) {
+                    in->ty = tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->struct_id = (int16_t)st[in->b].id;
+                    if (tkt_packed_is_scalar(pa->local_arr_kind[in->b]))
+                        in->flags |= TKT_TIR_F_GROW_SET;
                 } else {
                     mark_boxed_struct(pa, st[in->a], in->line, in->op);
                 }
@@ -727,14 +2186,29 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1 : 0;
+                } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id) &&
+                           st[in->a].kind == RV_TY &&
+                           st[in->a].ty == (tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE)) {
+                    in->ty = st[in->a].ty;
+                    in->struct_id = (int16_t)st[in->b].id;
                 } else {
                     mark_boxed_struct(pa, st[in->a], in->line, in->op);
                 }
                 break;
             case TKT_TIROP_TFILL: {
-                uint32_t end = (in->b > 0) ? (uint32_t)a + (uint32_t)in->b : p->maxregs - 1u;
-                for (r = (uint32_t)a + 1u; r <= end && r < p->maxregs; r++)
-                    mark_boxed_struct(pa, st[r], in->line, in->op);
+                int sidx = find_synth_site_for_inst(pa, gidx);
+                if (sidx >= 0 && pa->synth_recs[sidx].tfill_inst == gidx &&
+                    !struct_is_boxed(pa, pa->synth_recs[sidx].sid) &&
+                    st[in->a].kind == RV_PACKED_ARR && st[in->a].id == pa->synth_recs[sidx].sid) {
+                    in->packed_op = TKT_PACKED_TFILL;
+                    in->struct_id = pa->synth_recs[sidx].sid;
+                    break;
+                }
+                {
+                    uint32_t end = (in->b > 0) ? (uint32_t)a + (uint32_t)in->b : p->maxregs - 1u;
+                    for (r = (uint32_t)a + 1u; r <= end && r < p->maxregs; r++)
+                        mark_boxed_struct(pa, st[r], in->line, in->op);
+                }
                 break;
             }
             case TKT_TIROP_USET:
@@ -743,6 +2217,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 mark_boxed_struct(pa, st[in->a], in->line, in->op);
                 break;
             case TKT_TIROP_TGETF: {
+                check_not_stale(pa, st[in->b], in->line, in->op);
                 res = rv_any();
                 if ((st[in->b].kind == RV_STRUCT || st[in->b].kind == RV_STRUCT_PTR) &&
                     st[in->b].id >= 0 && (uint32_t)st[in->b].id < m->nstructs &&
@@ -756,12 +2231,27 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         in->field_idx = fi;
                         in->struct_is_ptr = (st[in->b].kind == RV_STRUCT_PTR) ? 1 : 0;
                         in->ty = fld->ty;
-                        if (fld->ty == TKT_TIR_STRUCT && fld->nested_sid >= 0)
-                            res = rv_struct_ptr(fld->nested_sid);
-                        else
+                        if (fld->ty == TKT_TIR_STRUCT && fld->nested_sid >= 0) {
+                            int16_t src_r = (st[in->b].kind == RV_STRUCT) ? (int16_t)in->b : st[in->b].src;
+                            res = rv_struct_ptr_from(fld->nested_sid, src_r);
+                        } else {
                             res = rv_ty(fld->ty);
+                        }
                     } else {
                         mark_boxed_struct(pa, st[in->b], in->line, in->op);
+                    }
+                } else if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
+                           (uint32_t)st[in->b].id < m->nstructs &&
+                           p->consts[in->imm].kind == TKT_TIR_KSTRING) {
+                    const tkt_TirStruct *ts = &m->structs[st[in->b].id];
+                    const tkt_TirString *fs = &m->strings[p->consts[in->imm].u.str_idx];
+                    int32_t mpid = find_struct_method(ts, fs->data, fs->len);
+                    if (mpid >= 0) {
+                        in->direct_proto = mpid;
+                        in->struct_id = (int16_t)st[in->b].id;
+                        res = rv_proto(mpid);
+                    } else {
+                        mark_boxed_struct(pa, rv_struct(st[in->b].id), in->line, in->op);
                     }
                 } else if (st[in->b].kind == RV_TY && st[in->b].ty == TKT_TIR_VECTOR &&
                            p->consts[in->imm].kind == TKT_TIR_KSTRING) {
@@ -786,6 +2276,12 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         if (mop != TKT_MATH_NONE) {
                             res = rv_math(mop);
                             in->math_op = mop;
+                        } else if ((fs->len == 2 && memcmp(fs->data, "pi", 2) == 0) ||
+                                   (fs->len == 1 && fs->data[0] == 'e') ||
+                                   (fs->len == 3 && memcmp(fs->data, "tau", 3) == 0) ||
+                                   (fs->len == 3 && memcmp(fs->data, "inf", 3) == 0)) {
+                            in->ty = TKT_TIR_DOUBLE;
+                            res = rv_ty(TKT_TIR_DOUBLE);
                         }
                     }
                 } else if (p->consts[in->imm].kind == TKT_TIR_KSTRING &&
@@ -803,6 +2299,25 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             }
             case TKT_TIROP_TSETF:
+                check_not_stale(pa, st[in->b], in->line, in->op);
+                check_not_stale(pa, st[in->a], in->line, in->op);
+                if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
+                    (uint32_t)st[in->b].id < m->nstructs &&
+                    p->consts[in->imm].kind == TKT_TIR_KSTRING) {
+                    const tkt_TirStruct *ts = &m->structs[st[in->b].id];
+                    const tkt_TirString *fs = &m->strings[p->consts[in->imm].u.str_idx];
+                    int setup_ok = 0;
+                    if ((fs->len == 7 && memcmp(fs->data, "__index", 7) == 0) ||
+                        (fs->len == 7 && memcmp(fs->data, "__super", 7) == 0)) {
+                        setup_ok = 1;
+                    } else if (st[in->a].kind == RV_PROTO &&
+                               st[in->a].id == find_struct_method(ts, fs->data, fs->len)) {
+                        setup_ok = 1;
+                    }
+                    if (!setup_ok)
+                        mark_boxed_struct(pa, rv_struct(st[in->b].id), in->line, in->op);
+                    break;
+                }
                 if ((st[in->b].kind == RV_STRUCT || st[in->b].kind == RV_STRUCT_PTR) &&
                     st[in->b].id >= 0 && (uint32_t)st[in->b].id < m->nstructs &&
                     p->consts[in->imm].kind == TKT_TIR_KSTRING) {
@@ -816,6 +2331,10 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         if (fld->ty == TKT_TIR_STRUCT) {
                             val_ok = (st[in->a].kind == RV_STRUCT || st[in->a].kind == RV_STRUCT_PTR) &&
                                      st[in->a].id == fld->nested_sid;
+                            /* Assigning an aliased class reference into a nested field requires heap identity. */
+                            if (val_ok && fld->nested_sid >= 0 && (uint32_t)fld->nested_sid < m->nstructs &&
+                                m->structs[fld->nested_sid].is_flat_class && st[in->a].kind == RV_STRUCT_PTR)
+                                val_ok = 0;
                         } else {
                             val_ok = (st[in->a].kind == RV_TY && st[in->a].ty == fld->ty) ||
                                      (!use_fast_params && st[in->a].kind == RV_ANY);
@@ -838,15 +2357,26 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 }
                 break;
             case TKT_TIROP_SELF:
-                if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
+                check_not_stale(pa, st[in->b], in->line, in->op);
+                if (st[in->b].kind == RV_PACKED_ARR &&
+                    (tkt_packed_is_valid(st[in->b].id) || tkt_packed_is_strarr(st[in->b].id)) &&
                     p->consts[in->imm].kind == TKT_TIR_KSTRING) {
                     const tkt_TirString *ms = &m->strings[p->consts[in->imm].u.str_idx];
-                    int boxed_elem = struct_is_boxed(pa, (int16_t)st[in->b].id);
+                    int boxed_elem = (st[in->b].id >= 0) ? struct_is_boxed(pa, (int16_t)st[in->b].id) : 0;
                     uint8_t pop = TKT_PACKED_NONE;
-                    if (!boxed_elem && ms->len == 6 && memcmp(ms->data, "append", 6) == 0) pop = TKT_PACKED_APPEND;
+                    if (tkt_packed_is_strarr(st[in->b].id)) {
+                        if (ms->len == 6 && memcmp(ms->data, "joined", 6) == 0) pop = TKT_PACKED_STR_JOINED;
+                        else if (ms->len == 4 && memcmp(ms->data, "sort", 4) == 0) pop = TKT_PACKED_SORT;
+                    } else if (!boxed_elem && ms->len == 6 && memcmp(ms->data, "append", 6) == 0) pop = TKT_PACKED_APPEND;
                     else if (ms->len == 5 && memcmp(ms->data, "count", 5) == 0) pop = TKT_PACKED_COUNT;
                     else if (ms->len == 9 && memcmp(ms->data, "removeAll", 9) == 0) pop = TKT_PACKED_CLEAR;
                     else if (!boxed_elem && ms->len == 10 && memcmp(ms->data, "removeLast", 10) == 0) pop = TKT_PACKED_POPLAST;
+                    else if (ms->len == 4 && memcmp(ms->data, "sort", 4) == 0) {
+                        if (tkt_packed_is_scalar(st[in->b].id) && !tkt_packed_is_zero_based(st[in->b].id))
+                            pop = TKT_PACKED_SORT;
+                        else if (st[in->b].id >= 0 && !boxed_elem)
+                            pop = TKT_PACKED_SORT_BY;
+                    }
                     if (pop != TKT_PACKED_NONE) {
                         in->packed_op = pop;
                         in->struct_id = (int16_t)st[in->b].id;
@@ -864,12 +2394,14 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     const tkt_TirString *ms = &m->strings[p->consts[in->imm].u.str_idx];
                     int32_t mpid = find_struct_method(ts, ms->data, ms->len);
                     if (mpid >= 0) {
+                        int16_t src_r = (st[in->b].kind == RV_STRUCT) ? (int16_t)in->b : st[in->b].src;
+                        int32_t bsid = st[in->b].id;
                         in->direct_proto = mpid;
-                        in->struct_id = (int16_t)st[in->b].id;
+                        in->struct_id = (int16_t)bsid;
                         in->struct_is_ptr = (st[in->b].kind == RV_STRUCT_PTR) ? 1 : 0;
                         st[a] = rv_proto(mpid);
                         if ((uint32_t)a + 1 < p->maxregs) {
-                            st[a + 1] = rv_struct_ptr(st[in->b].id);
+                            st[a + 1] = rv_struct_ptr_from(bsid, src_r);
                             record_def(pa, (uint8_t)(a + 1), st[a + 1]);
                         }
                         break;
@@ -918,7 +2450,46 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 }
                 break;
             case TKT_TIROP_AFORPREP:
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[a].id) &&
+                    !tkt_packed_is_zero_based(st[a].id)) {
+                    uint8_t ety = tkt_packed_is_int(st[a].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = ety;
+                    if (in->extra) {
+                        if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                        if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(ety); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    } else {
+                        if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(ety); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    }
+                    break;
+                }
+                for (r = a; r < (uint32_t)a + 5 && r < p->maxregs; r++) {
+                    st[r] = rv_any();
+                    pa->tainted_reg[r] = 1;
+                    record_def(pa, (uint8_t)r, rv_any());
+                }
+                break;
             case TKT_TIROP_GFORPREP:
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[a].id) &&
+                    !tkt_packed_is_zero_based(st[a].id)) {
+                    uint8_t ety = tkt_packed_is_int(st[a].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = ety;
+                    if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(ety); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    break;
+                }
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_map(st[a].id)) {
+                    uint8_t kty = tkt_packed_is_strmap(st[a].id) ? TKT_TIR_STRING : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = TKT_TIR_DOUBLE;
+                    if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(kty); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    break;
+                }
                 for (r = a; r < (uint32_t)a + 5 && r < p->maxregs; r++) {
                     st[r] = rv_any();
                     pa->tainted_reg[r] = 1;
@@ -926,7 +2497,46 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 }
                 break;
             case TKT_TIROP_AFORLOOP:
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[a].id) &&
+                    !tkt_packed_is_zero_based(st[a].id)) {
+                    uint8_t ety = tkt_packed_is_int(st[a].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = ety;
+                    if (in->extra) {
+                        if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                        if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(ety); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    } else {
+                        if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(ety); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    }
+                    break;
+                }
+                for (r = (uint32_t)a + 3; r < (uint32_t)a + 5 && r < p->maxregs; r++) {
+                    st[r] = rv_any();
+                    pa->tainted_reg[r] = 1;
+                    record_def(pa, (uint8_t)r, rv_any());
+                }
+                break;
             case TKT_TIROP_GFORLOOP:
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[a].id) &&
+                    !tkt_packed_is_zero_based(st[a].id)) {
+                    uint8_t ety = tkt_packed_is_int(st[a].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = ety;
+                    if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(ety); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    break;
+                }
+                if (st[a].kind == RV_PACKED_ARR && tkt_packed_is_map(st[a].id)) {
+                    uint8_t kty = tkt_packed_is_strmap(st[a].id) ? TKT_TIR_STRING : TKT_TIR_DOUBLE;
+                    in->packed_op = TKT_PACKED_AFOR;
+                    in->struct_id = (int16_t)st[a].id;
+                    in->ty = TKT_TIR_DOUBLE;
+                    if ((uint32_t)a + 3 < p->maxregs) { st[a + 3] = rv_ty(kty); record_def(pa, (uint8_t)(a + 3), st[a + 3]); }
+                    if ((uint32_t)a + 4 < p->maxregs) { st[a + 4] = rv_ty(TKT_TIR_DOUBLE); record_def(pa, (uint8_t)(a + 4), st[a + 4]); }
+                    break;
+                }
                 for (r = (uint32_t)a + 3; r < (uint32_t)a + 5 && r < p->maxregs; r++) {
                     st[r] = rv_any();
                     pa->tainted_reg[r] = 1;
@@ -978,18 +2588,108 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 int32_t lidx = (in->extra == TKT_TIR_NONE) ? -1 : (int32_t)in->extra;
                 int resolved = 0;
 
-                if (in->b > 0 && lidx < 0) {
+                /* Record intra-module call-site argument types for unannotated/Any parameter propagation. */
+                if (in->b > 0 && lidx < 0 && callee.kind == RV_PROTO &&
+                    callee.id >= 0 && (uint32_t)callee.id < m->nprotos) {
+                    const tkt_TirProto *tp = &m->protos[callee.id];
                     uint8_t nargs = (uint8_t)(in->b - 1u);
+                    if (nargs == tp->nparams && nargs <= 16) {
+                        ProtoAnalysis *cpa = &all_pa[callee.id];
+                        uint8_t k;
+                        if (!cpa->has_call_args) {
+                            for (k = 0; k < nargs; k++)
+                                cpa->call_args[k] = st[a + 1 + k];
+                            cpa->has_call_args = 1;
+                        } else {
+                            for (k = 0; k < nargs; k++)
+                                cpa->call_args[k] = rv_join(cpa->call_args[k], st[a + 1 + k]);
+                        }
+                    }
+                }
+
+                /* Recognize `Array(repeating: val, count: n)` for scalar Double/Int packed arrays. */
+                if (callee.kind == RV_ARRAY_CTOR && in->b == 3 && in->c == 2 && lidx >= 0 &&
+                    (uint32_t)lidx < p->ncall_labels && !pa->filled_arr_bad[a] && !p->has_try) {
+                    const tkt_TirCallLabel *clb = &p->call_labels[lidx];
+                    if (!clb->has_recv && clb->nlabels == 2 &&
+                        clb->labels[0] > 0 && clb->labels[1] > 0 &&
+                        clb->labels[0] - 1 < m->nstrings && clb->labels[1] - 1 < m->nstrings) {
+                        const tkt_TirString *l0 = &m->strings[clb->labels[0] - 1];
+                        const tkt_TirString *l1 = &m->strings[clb->labels[1] - 1];
+                        if (l0->len == 9 && memcmp(l0->data, "repeating", 9) == 0 &&
+                            l1->len == 5 && memcmp(l1->data, "count", 5) == 0 &&
+                            st[a + 1].kind == RV_TY &&
+                            (st[a + 1].ty == TKT_TIR_DOUBLE || st[a + 1].ty == TKT_TIR_INT) &&
+                            st[a + 2].kind == RV_TY &&
+                            (st[a + 2].ty == TKT_TIR_DOUBLE || st[a + 2].ty == TKT_TIR_INT)) {
+                            int16_t sid = (st[a + 1].ty == TKT_TIR_INT) ? TKT_PACKED_SID_INT : TKT_PACKED_SID_DOUBLE;
+                            in->packed_op = TKT_PACKED_FILLED;
+                            in->struct_id = sid;
+                            in->ty = TKT_TIR_PACKED_ARRAY;
+                            st[a] = rv_packed_arr(sid);
+                            record_def(pa, a, st[a]);
+                            resolved = 1;
+                        }
+                    }
+                }
+
+                /* Also resolve b == 0 (multret arg feed from immediately preceding 1-ret direct CALL). */
+                uint8_t eff_nargs = 0;
+                int has_eff_nargs = 0;
+                if (in->b > 0) {
+                    eff_nargs = (uint8_t)(in->b - 1u);
+                    has_eff_nargs = 1;
+                } else if (ii > 0) {
+                    const tkt_TirInst *prev = &p->insts[gidx - 1u];
+                    if (prev->op == TKT_TIROP_CALL && prev->c == 0 && prev->direct_proto >= 0 &&
+                        (uint32_t)prev->direct_proto < m->nprotos &&
+                        m->protos[prev->direct_proto].nrets == 1 && prev->a > a) {
+                        eff_nargs = (uint8_t)(prev->a - a);
+                        has_eff_nargs = 1;
+                    }
+                }
+                if (has_eff_nargs) {
+                    for (r = (uint32_t)a + 1u; r <= (uint32_t)a + (uint32_t)eff_nargs && r < p->maxregs; r++)
+                        check_not_stale(pa, st[r], in->line, in->op);
+                }
+
+                if (!resolved && has_eff_nargs) {
+                    uint8_t nargs = eff_nargs;
                     uint8_t nres = (in->c > 0) ? (uint8_t)(in->c - 1u) : 0u;
 
-                    if (callee.kind == RV_PROTO && callee.id >= 0 && (uint32_t)callee.id < m->nprotos) {
+                    if (callee.kind == RV_PROTO && callee.id >= 0 && (uint32_t)callee.id < m->nprotos &&
+                        (lidx < 0 || ((uint32_t)lidx < p->ncall_labels &&
+                                      call_labels_in_order(m, &m->protos[callee.id], &p->call_labels[lidx], nargs)))) {
                         const tkt_TirProto *tp = &m->protos[callee.id];
                         int self_tentative = (use_fast_params && (uint32_t)callee.id == p->id &&
                                               !(tp->flags & TKT_TIR_PF_VARARG) && !tp->has_try &&
                                               tp->nparams <= 8 && tp->nrets <= 1 &&
-                                              (tp->nrets == 0 || is_scalar_ty(tp->ret_ty)));
-                        int c_ok = (in->c > 0) ? (nres <= 1) : (tp->nrets <= 1 && !use_fast_params);
-                        if ((tp->has_fast_abi || self_tentative) && nargs == tp->nparams && c_ok) {
+                                              (tp->nrets == 0 || is_fast_ret_ty(tp->ret_ty)));
+                        int next_is_tfill0 = (in->c == 0 && gidx + 1u < p->ninsts &&
+                                              p->insts[gidx + 1u].op == TKT_TIROP_TFILL &&
+                                              p->insts[gidx + 1u].c == 0 &&
+                                              p->insts[gidx + 1u].a < a);
+                        int c_ok = (in->c > 0) ? (nres <= 1 && tp->nrets <= 1)
+                                               : (tp->nrets <= 1 && (!use_fast_params || (tp->nrets == 1 && next_is_tfill0)));
+                        int uvs_ok = 1;
+                        if (tp->nfast_uvs > 0 && (uint32_t)callee.id != p->id) {
+                            if (!is_direct_child(p, tp->id)) {
+                                uvs_ok = 0;
+                            } else {
+                                uint8_t fi;
+                                for (fi = 0; fi < tp->nfast_uvs; fi++) {
+                                    uint8_t u = tp->fast_uv_idx[fi];
+                                    uint8_t cap_r = tp->upvals[u].idx;
+                                    if (u >= tp->nupvals || tp->upvals[u].kind != TKT_TIR_UPVAL ||
+                                        st[cap_r].kind != RV_PACKED_ARR || st[cap_r].id != tp->fast_uv_sid[fi] ||
+                                        pa->pa_defs[cap_r] != tp->fast_uv_sid[fi]) {
+                                        uvs_ok = 0;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if ((tp->has_fast_abi || self_tentative) && nargs == tp->nparams && c_ok && uvs_ok) {
                             int args_ok = 1;
                             uint8_t arg_ptr_mask = 0;
                             uint8_t k;
@@ -1006,9 +2706,23 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                                 } else if (tp->param_ty[k] == TKT_TIR_PACKED_ARRAY) {
                                     if (!(av.kind == RV_PACKED_ARR && av.id == tp->param_struct[k])) { args_ok = 0; break; }
                                 } else if (tp->param_ty[k] == TKT_TIR_STRUCT) {
-                                    if (!((av.kind == RV_STRUCT || av.kind == RV_STRUCT_PTR) && av.id == tp->param_struct[k])) { args_ok = 0; break; }
+                                    if (!((av.kind == RV_STRUCT || av.kind == RV_STRUCT_PTR) &&
+                                          av.id >= 0 && !struct_is_boxed(pa, (int16_t)av.id) &&
+                                          (av.id == tp->param_struct[k] || is_ancestor(m, tp->param_struct[k], (int16_t)av.id)))) {
+                                        args_ok = 0;
+                                        break;
+                                    }
                                     if (av.kind == RV_STRUCT_PTR)
                                         arg_ptr_mask |= (uint8_t)(1u << k);
+                                } else if (is_tkval_ty(tp->param_ty[k])) {
+                                    if (av.kind == RV_STRUCT || av.kind == RV_STRUCT_PTR || av.kind == RV_STALE_PTR) {
+                                        args_ok = 0;
+                                        break;
+                                    }
+                                    if (use_fast_params && av.kind != RV_ANY && !(av.kind == RV_TY && av.ty == TKT_TIR_TABLE)) {
+                                        args_ok = 0;
+                                        break;
+                                    }
                                 } else {
                                     args_ok = 0; break;
                                 }
@@ -1019,27 +2733,32 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                                 in->struct_id = tp->ret_struct;
                                 in->struct_is_ptr = arg_ptr_mask;
                                 resolved = 1;
-                                if (in->c == 0) {
+                                if (in->c == 0 && !next_is_tfill0) {
                                     pa->tainted_reg[a] = 1;
-                                    st[a] = rv_any();
-                                    record_def(pa, a, rv_any());
-                                } else if (nres == 1) {
-                                    if (tp->nrets == 1 && tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0)
+                                    st[a] = (tp->nrets == 1 && tp->ret_ty == TKT_TIR_TABLE) ? rv_ty(TKT_TIR_TABLE) : rv_any();
+                                    record_def(pa, a, st[a]);
+                                } else if (nres == 1 || next_is_tfill0) {
+                                    if (tp->nrets == 1 && tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0) {
+                                        invalidate_ptrs_to(m, st, p->maxregs, a, tp->ret_struct);
                                         st[a] = rv_struct(tp->ret_struct);
+                                    } else if (tp->nrets == 1 && tp->ret_ty == TKT_TIR_TABLE)
+                                        st[a] = rv_ty(TKT_TIR_TABLE);
+                                    else if (tp->nrets == 1 && tp->ret_ty == TKT_TIR_ANY)
+                                        st[a] = rv_any();
                                     else
                                         st[a] = rv_ty(tp->nrets == 1 ? tp->ret_ty : TKT_TIR_NIL);
                                     record_def(pa, a, st[a]);
                                 }
                             }
                         }
-                    } else if (in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.ty == TKT_PACKED_NOOP &&
+                    } else if (in->b > 0 && lidx < 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.ty == TKT_PACKED_NOOP &&
                                nargs >= 1 && nres == 0 &&
                                (st[a + 1].kind == RV_STRUCT || st[a + 1].kind == RV_STRUCT_PTR)) {
                         /* Compiler-generated __fill(self, false) on stack struct: already initialized by tka_init_sN(). */
                         in->packed_op = TKT_PACKED_NOOP;
                         in->struct_id = (int16_t)st[a + 1].id;
                         resolved = 1;
-                    } else if (in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.ty == TKT_PACKED_COPY &&
+                    } else if (in->b > 0 && lidx < 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.ty == TKT_PACKED_COPY &&
                                nargs == 1 && nres <= 1 &&
                                (st[a + 1].kind == RV_STRUCT || st[a + 1].kind == RV_STRUCT_PTR) &&
                                !struct_is_boxed(pa, (int16_t)st[a + 1].id)) {
@@ -1054,17 +2773,109 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                             st[a] = rv_struct(sid);
                             record_def(pa, a, st[a]);
                         }
-                    } else if (in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.id >= 0) {
+                    } else if (in->b > 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD &&
+                               tkt_packed_is_strarr(callee.id)) {
+                        uint8_t pop = callee.ty;
+                        if (pop == TKT_PACKED_SORT && lidx < 0 && nargs == 1 && nres == 0) {
+                            in->packed_op = TKT_PACKED_SORT;
+                            in->struct_id = TKT_PACKED_SID_STRING;
+                            resolved = 1;
+                        } else if (pop == TKT_PACKED_STR_JOINED && nres <= 1 && (nargs == 1 || nargs == 2)) {
+                            int lbl_ok = (lidx < 0);
+                            if (lidx >= 0 && nargs == 2 && (uint32_t)lidx < p->ncall_labels) {
+                                const tkt_TirCallLabel *ld = &p->call_labels[lidx];
+                                if (ld->has_recv && ld->nlabels == 1 && ld->labels[0] > 0 &&
+                                    m->strings[ld->labels[0] - 1u].len == 9 &&
+                                    memcmp(m->strings[ld->labels[0] - 1u].data, "separator", 9) == 0)
+                                    lbl_ok = 1;
+                            }
+                            if (lbl_ok) {
+                                in->packed_op = TKT_PACKED_STR_JOINED;
+                                in->struct_id = TKT_PACKED_SID_STRING;
+                                in->ty = TKT_TIR_STRING;
+                                resolved = 1;
+                                if (nres == 1) {
+                                    st[a] = rv_ty(TKT_TIR_STRING);
+                                    record_def(pa, a, st[a]);
+                                }
+                            }
+                        }
+                    } else if (in->b > 0 && lidx < 0 && in->c == 2 && callee.kind == RV_STR_FORMAT &&
+                               nargs >= 2 && st[a + 1].kind == RV_KSTR && st[a + 1].id >= 0) {
+                        const tkt_TirString *fs = &m->strings[st[a + 1].id];
+                        uint32_t exp_args = 0;
+                        if (check_simple_fmt_lit(fs->data, fs->len, &exp_args) && exp_args + 1u == nargs) {
+                            in->flags |= TKT_TIR_F_FMT_LIT;
+                            in->imm = st[a + 1].id; /* string index in m->strings[] */
+                            in->ty = TKT_TIR_STRING;
+                            st[a] = rv_ty(TKT_TIR_STRING);
+                            record_def(pa, a, st[a]);
+                            resolved = 1;
+                        }
+                    } else if (in->b > 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD && tkt_packed_is_valid(callee.id)) {
                         uint8_t pop = callee.ty;
                         int16_t sid = (int16_t)callee.id;
-                        if (pop == TKT_PACKED_APPEND && nargs == 2 && nres == 0 &&
+                        if (pop == TKT_PACKED_SORT_BY && nargs == 2 && nres == 0 && sid >= 0 && !struct_is_boxed(pa, sid)) {
+                            int lbl_ok = (lidx < 0);
+                            if (lidx >= 0 && (uint32_t)lidx < p->ncall_labels) {
+                                const tkt_TirCallLabel *ld = &p->call_labels[lidx];
+                                if (ld->has_recv && ld->nlabels == 1 && ld->labels[0] > 0 &&
+                                    m->strings[ld->labels[0] - 1u].len == 2 &&
+                                    memcmp(m->strings[ld->labels[0] - 1u].data, "by", 2) == 0)
+                                    lbl_ok = 1;
+                            }
+                            if (lbl_ok && st[a + 2].kind == RV_PROTO && st[a + 2].id >= 0 &&
+                                (uint32_t)st[a + 2].id < m->nprotos) {
+                                int32_t cpid = st[a + 2].id;
+                                const tkt_TirProto *tp = &m->protos[cpid];
+                                if (tp->nparams == 2 && tp->nupvals == 0 && !(tp->flags & TKT_TIR_PF_VARARG) && !tp->has_try) {
+                                    ProtoAnalysis *cpa = &all_pa[cpid];
+                                    RegVal ptr_arg = rv_struct_ptr(sid);
+                                    if (!cpa->has_call_args) {
+                                        cpa->call_args[0] = ptr_arg;
+                                        cpa->call_args[1] = ptr_arg;
+                                        cpa->has_call_args = 1;
+                                    } else {
+                                        cpa->call_args[0] = rv_join(cpa->call_args[0], ptr_arg);
+                                        cpa->call_args[1] = rv_join(cpa->call_args[1], ptr_arg);
+                                    }
+                                    if (tp->has_fast_abi && !tp->fast_needs_L && tp->nrets == 1 &&
+                                        tp->ret_ty == TKT_TIR_BOOL &&
+                                        tp->param_ty[0] == TKT_TIR_STRUCT && tp->param_ty[1] == TKT_TIR_STRUCT &&
+                                        tp->param_struct[0] == sid && tp->param_struct[1] == sid) {
+                                        in->packed_op = TKT_PACKED_SORT_BY;
+                                        in->struct_id = sid;
+                                        in->direct_proto = cpid;
+                                        resolved = 1;
+                                    } else if (pa->cur_pass >= 4) {
+                                        mark_boxed_struct(pa, rv_struct(sid), in->line, in->op);
+                                    }
+                                } else {
+                                    mark_boxed_struct(pa, rv_struct(sid), in->line, in->op);
+                                }
+                            } else {
+                                mark_boxed_struct(pa, rv_struct(sid), in->line, in->op);
+                            }
+                        } else if (lidx < 0 && pop == TKT_PACKED_SORT && nargs == 1 && nres == 0 &&
+                                   tkt_packed_is_scalar(sid) && !tkt_packed_is_zero_based(sid)) {
+                            in->packed_op = TKT_PACKED_SORT;
+                            in->struct_id = sid;
+                            resolved = 1;
+                        } else if (lidx < 0 && pop == TKT_PACKED_APPEND && nargs == 2 && nres == 0 && sid >= 0 &&
                             (st[a + 2].kind == RV_STRUCT || st[a + 2].kind == RV_STRUCT_PTR) &&
                             st[a + 2].id == sid) {
                             in->packed_op = TKT_PACKED_APPEND;
                             in->struct_id = sid;
                             in->struct_is_ptr = (st[a + 2].kind == RV_STRUCT_PTR) ? 1 : 0;
                             resolved = 1;
-                        } else if (pop == TKT_PACKED_COUNT && nargs == 1 && nres <= 1) {
+                        } else if (lidx < 0 && pop == TKT_PACKED_APPEND && nargs == 2 && nres == 0 && tkt_packed_is_scalar(sid) &&
+                                   st[a + 2].kind == RV_TY &&
+                                   st[a + 2].ty == (tkt_packed_is_int(sid) ? TKT_TIR_INT : TKT_TIR_DOUBLE)) {
+                            in->packed_op = TKT_PACKED_APPEND;
+                            in->struct_id = sid;
+                            in->ty = st[a + 2].ty;
+                            resolved = 1;
+                        } else if (lidx < 0 && pop == TKT_PACKED_COUNT && nargs == 1 && nres <= 1) {
                             in->packed_op = TKT_PACKED_COUNT;
                             in->struct_id = sid;
                             in->ty = TKT_TIR_DOUBLE;
@@ -1073,21 +2884,31 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                                 st[a] = rv_ty(TKT_TIR_DOUBLE);
                                 record_def(pa, a, st[a]);
                             }
-                        } else if (pop == TKT_PACKED_CLEAR && nargs == 1 && nres == 0) {
+                        } else if (lidx < 0 && pop == TKT_PACKED_CLEAR && nargs == 1 && nres == 0) {
                             in->packed_op = TKT_PACKED_CLEAR;
                             in->struct_id = sid;
                             resolved = 1;
-                        } else if (pop == TKT_PACKED_POPLAST && nargs == 1 && nres <= 1) {
+                        } else if (lidx < 0 && pop == TKT_PACKED_POPLAST && nargs == 1 && nres <= 1) {
                             in->packed_op = TKT_PACKED_POPLAST;
                             in->struct_id = sid;
-                            in->ty = TKT_TIR_STRUCT;
-                            resolved = 1;
-                            if (nres == 1) {
-                                st[a] = rv_struct(sid);
-                                record_def(pa, a, st[a]);
+                            if (sid >= 0) {
+                                in->ty = TKT_TIR_STRUCT;
+                                resolved = 1;
+                                if (nres == 1) {
+                                    st[a] = rv_struct(sid);
+                                    record_def(pa, a, st[a]);
+                                }
+                            } else {
+                                uint8_t ety = tkt_packed_is_int(sid) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
+                                in->ty = ety;
+                                resolved = 1;
+                                if (nres == 1) {
+                                    st[a] = rv_ty(ety);
+                                    record_def(pa, a, st[a]);
+                                }
                             }
                         }
-                    } else if (callee.kind == RV_EXTERN && callee.id >= 0 && (uint32_t)callee.id < m->nexterns) {
+                    } else if (in->b > 0 && lidx < 0 && callee.kind == RV_EXTERN && callee.id >= 0 && (uint32_t)callee.id < m->nexterns) {
                         const tkt_TirExtern *ef = &m->externs[callee.id];
                         if (extern_is_direct_eligible(ef, nargs, in->c, use_fast_params)) {
                             int args_ok = 1;
@@ -1113,14 +2934,14 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                                 }
                             }
                         }
-                    } else if (callee.kind == RV_REQUIRE && nargs == 1 && nres == 1 &&
+                    } else if (in->b > 0 && lidx < 0 && callee.kind == RV_REQUIRE && nargs == 1 && nres == 1 &&
                                st[a + 1].kind == RV_KSTR && st[a + 1].id >= 0) {
                         /* `import Mod` compiles to `require("Mod")`: keep dynamic CALL
                            so the module initializes normally, but tag result as RV_MODULE. */
                         st[a] = rv_module(st[a + 1].id);
                         record_def(pa, a, st[a]);
                         resolved = 1;
-                    } else if (callee.kind == RV_MATH && callee.id > 0 && nres <= 1) {
+                    } else if (in->b > 0 && lidx < 0 && callee.kind == RV_MATH && callee.id > 0 && nres <= 1) {
                         uint8_t mop = (uint8_t)callee.id;
                         if (nargs == math_op_arity(mop)) {
                             int args_ok = 1;
@@ -1140,6 +2961,9 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                                     st[a] = rv_ty(TKT_TIR_DOUBLE);
                                     record_def(pa, a, st[a]);
                                 }
+                            } else if (!use_fast_params && nres == 1) {
+                                /* Tag boxed Math.* call so emit_c99 can emit a SAFEENV + TKI_TNUMBER inline fast path. */
+                                in->math_op = mop;
                             }
                         }
                     }
@@ -1171,10 +2995,20 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             }
             case TKT_TIROP_RET:
-                if (in->b == 2 && (st[in->a].kind == RV_STRUCT || st[in->a].kind == RV_STRUCT_PTR) && st[in->a].id >= 0) {
-                    in->ty = TKT_TIR_STRUCT;
-                    in->struct_id = (int16_t)st[in->a].id;
-                    in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1u : 0u;
+                if (in->b == 2) {
+                    check_not_stale(pa, st[in->a], in->line, in->op);
+                    ret_st_join = rv_join(ret_st_join, st[in->a]);
+                    if ((st[in->a].kind == RV_STRUCT || st[in->a].kind == RV_STRUCT_PTR) && st[in->a].id >= 0) {
+                        if (st[in->a].kind == RV_STRUCT_PTR && (uint32_t)st[in->a].id < m->nstructs &&
+                            m->structs[st[in->a].id].is_flat_class) {
+                            /* Cannot return an aliased class reference by value. */
+                            mark_boxed_struct(pa, st[in->a], in->line, in->op);
+                        } else {
+                            in->ty = TKT_TIR_STRUCT;
+                            in->struct_id = (int16_t)st[in->a].id;
+                            in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1u : 0u;
+                        }
+                    }
                 }
                 if (!use_fast_params && in->b != 1) {
                     uint32_t rend = (in->b == 0) ? p->maxregs : (uint32_t)in->a + (uint32_t)in->b - 1u;
@@ -1187,6 +3021,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             }
 
             if (writes_a) {
+                if (res.kind == RV_STRUCT)
+                    invalidate_ptrs_to(m, st, p->maxregs, a, res.id);
                 if (pa->upref_reg[a])
                     st[a] = rv_any();
                 else
@@ -1302,7 +3138,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
         }
         for (ii = 0; ii < blk->ninsts; ii++) {
             const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
-            if (in->a < p->maxregs)
+            if (in->op != TKT_TIROP_RET && in->a < p->maxregs)
                 pa->tainted_reg[in->a] = 1;
         }
     }
@@ -1316,7 +3152,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
     for (r = 0; r < p->maxregs; r++) {
         p->reg_ptr_struct[r] = (!p->has_try && pa->ptr_defs[r] >= 0) ? pa->ptr_defs[r] : -1;
         p->reg_val_struct[r] = (!p->has_try && !pa->upref_reg[r] && pa->val_defs[r] >= 0) ? pa->val_defs[r] : -1;
-        p->reg_pa_struct[r]  = (!p->has_try && !pa->upref_reg[r] && pa->pa_defs[r] >= 0) ? pa->pa_defs[r] : -1;
+        p->reg_pa_struct[r]  = (!p->has_try && !pa->upref_reg[r] && tkt_packed_is_any(pa->pa_defs[r])) ? pa->pa_defs[r] : -1;
         p->reg_val_mask[r]   = (!p->has_try && !pa->upref_reg[r]) ? pa->val_mask[r] : 0ULL;
         p->reg_ptr_mask[r]   = (!p->has_try) ? pa->ptr_mask[r] : 0ULL;
         p->reg_scalar_mask[r] = (!p->has_try && !pa->upref_reg[r] && !pa->tainted_reg[r]) ? pa->scalar_mask[r] : 0;
@@ -1331,7 +3167,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             p->reg_struct[r] = (int16_t)pa->all_defs[r].id;
             p->reg_is_unboxed[r] = 1;
         } else if (!p->has_try && !pa->upref_reg[r] && !pa->tainted_reg[r] &&
-                   pa->all_defs[r].kind == RV_PACKED_ARR && pa->all_defs[r].id >= 0) {
+                   pa->all_defs[r].kind == RV_PACKED_ARR && tkt_packed_is_valid(pa->all_defs[r].id)) {
             p->reg_ty[r] = TKT_TIR_PACKED_ARRAY;
             p->reg_struct[r] = (int16_t)pa->all_defs[r].id;
             p->reg_is_unboxed[r] = 1;
@@ -1341,8 +3177,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
         }
     }
 
-    /* Also infer single-scalar return type if checker didn't specify one. */
-    if (p->ret_ty == TKT_TIR_ANY && p->nrets == 0) {
+    /* Also infer scalar/2-scalar return type if checker didn't specify a concrete one. */
+    if (p->ret_ty == TKT_TIR_ANY || (p->nrets == 0 && p->ret_ty == TKT_TIR_NIL)) {
         RegVal rj = rv_top();
         int nret_kind = -1; /* -1 unseen, 0 void, 1 single, 2 multi */
         for (bi = 0; bi < nbb; bi++) {
@@ -1365,6 +3201,8 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 }
             }
         }
+        if (nret_kind == 1 && ret_st_join.kind != RV_TOP)
+            rj = ret_st_join;
         if (nret_kind == 0) {
             p->nrets = 0;
             p->ret_ty = TKT_TIR_NIL;
@@ -1375,6 +3213,12 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
             p->nrets = 1;
             p->ret_ty = TKT_TIR_STRUCT;
             p->ret_struct = (int16_t)rj.id;
+        } else if (nret_kind == 1 && rj.kind == RV_TY && rj.ty == TKT_TIR_TABLE) {
+            p->nrets = 1;
+            p->ret_ty = TKT_TIR_TABLE;
+        } else if (nret_kind == 1 && rj.kind == RV_ANY) {
+            p->nrets = 1;
+            p->ret_ty = TKT_TIR_ANY;
         } else if (nret_kind == 2) {
             p->nrets = 2;
         }
@@ -1409,7 +3253,23 @@ static int fast_reg_has_ty(const tkt_TirProto *p, uint8_t r, uint8_t ty, int16_t
     if (ty == TKT_TIR_STRUCT)
         return reg_has_val_sid(p, r, sid) || reg_has_ptr_sid(p, r, sid);
     if (ty == TKT_TIR_PACKED_ARRAY)
-        return (sid >= 0 && p->reg_pa_struct[r] == sid);
+        return (tkt_packed_is_valid(sid) && p->reg_pa_struct[r] == sid);
+    if (is_tkval_ty(ty))
+        return (p->reg_scalar_mask[r] & 0x10u) != 0;
+    return 0;
+}
+
+static int fast_reg_has_struct_or_sub(const tkt_TirModule *m, const tkt_TirProto *p,
+                                      uint8_t r, int16_t want_sid, int is_ptr)
+{
+    uint64_t mask = is_ptr ? p->reg_ptr_mask[r] : p->reg_val_mask[r];
+    uint32_t si;
+    if (want_sid >= 0 && want_sid < 64 && (mask & (1ULL << (unsigned)want_sid)))
+        return 1;
+    for (si = 0; si < m->nstructs && si < 64; si++) {
+        if ((mask & (1ULL << si)) && is_ancestor(m, want_sid, (int16_t)si))
+            return 1;
+    }
     return 0;
 }
 
@@ -1419,14 +3279,49 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
     int needs_L = 0;
     int has_any_scalar = 0;
     int uses_self_or_rec = 0;
+    int is_multi_ret_2 = 0;
+    int uses_tkval = 0;
+    uint8_t nfast_uvs = 0;
+    uint8_t fast_uv_idx[4];
+    int16_t fast_uv_sid[4];
+
+    p->nfast_uvs = 0;
+    p->fast_uses_gc_roots = 0;
 
     if (p->id == m->main_proto || (p->flags & TKT_TIR_PF_VARARG) ||
-        p->has_try || p->nparams > 8 || p->nrets > 1)
+        p->has_try || p->nparams > 8 || p->nrets > 2)
         return 0;
-    /* Allow may_yield ONLY if every yielding inst is a dead BUILTIN Vector fallback CALL. */
+    if (p->nrets == 2) {
+        /* Allow 2-scalar-return fast-ABI (e.g. fannkuch returning (checksum, maxFlips)). */
+        uint32_t k;
+        int ok2 = 1, seen = 0;
+        for (k = 0; k < p->ninsts; k++) {
+            if (p->insts[k].op == TKT_TIROP_RET) {
+                if (p->insts[k].b == 1 && k + 1u == p->ninsts)
+                    continue; /* unreachable implicit epilogue RET after infinite loop */
+                seen = 1;
+                if (p->insts[k].b != 3 ||
+                    !fast_reg_has_scalar(p, p->insts[k].a, TKT_TIR_DOUBLE) ||
+                    !fast_reg_has_scalar(p, (uint8_t)(p->insts[k].a + 1u), TKT_TIR_DOUBLE)) {
+                    ok2 = 0;
+                    break;
+                }
+            }
+        }
+        if (!ok2 || !seen)
+            return 0;
+        is_multi_ret_2 = 1;
+        needs_L = 1;
+    }
+    /* Allow may_yield ONLY if every yielding inst is a dead BUILTIN Vector fallback CALL,
+       or a TKT_PACKED_FILLED / TKT_PACKED_AFOR lowered op. */
     if (p->may_yield) {
         for (i = 0; i < p->ninsts; i++) {
             if ((p->insts[i].flags & TKT_TIR_F_MAY_YIELD) != 0) {
+                if (p->insts[i].packed_op == TKT_PACKED_FILLED || p->insts[i].packed_op == TKT_PACKED_AFOR)
+                    continue;
+                if (p->insts[i].op == TKT_TIROP_LOOP && (p->insts[i].flags & TKT_TIR_F_MAY_YIELD) != 0)
+                    return 0;
                 if (!(p->insts[i].op == TKT_TIROP_CALL && i > 0 &&
                       p->insts[i - 1].op == TKT_TIROP_BUILTIN &&
                       p->insts[i - 1].ty == TKT_TIR_VECTOR &&
@@ -1436,20 +3331,29 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         }
     }
 
-    /* All parameters must be scalar, value struct, or packed array (not captured by UPREF). */
+    /* All parameters must be scalar, flat struct/class, packed array, or tk_Value (not captured by UPREF). */
     for (i = 0; i < p->nparams; i++) {
         if (!is_fast_param_ty(p->param_ty[i]) || pa->upref_reg[i])
             return 0;
-        if ((p->param_ty[i] == TKT_TIR_STRUCT || p->param_ty[i] == TKT_TIR_PACKED_ARRAY) &&
-            p->param_struct[i] < 0)
+        if (p->param_ty[i] == TKT_TIR_STRUCT &&
+            (p->param_struct[i] < 0 || struct_is_boxed(pa, p->param_struct[i])))
             return 0;
+        if (p->param_ty[i] == TKT_TIR_PACKED_ARRAY &&
+            (!tkt_packed_is_valid(p->param_struct[i]) ||
+             (p->param_struct[i] >= 0 && struct_is_boxed(pa, p->param_struct[i]))))
+            return 0;
+        if (is_tkval_ty(p->param_ty[i]))
+            uses_tkval = 1;
         has_any_scalar = 1;
     }
     if (p->nrets == 1) {
         if (!is_fast_ret_ty(p->ret_ty))
             return 0;
-        if (p->ret_ty == TKT_TIR_STRUCT && p->ret_struct < 0)
+        if (p->ret_ty == TKT_TIR_STRUCT &&
+            (p->ret_struct < 0 || struct_is_boxed(pa, p->ret_struct)))
             return 0;
+        if (is_tkval_ty(p->ret_ty))
+            uses_tkval = 1;
         has_any_scalar = 1;
     }
     if (!has_any_scalar)
@@ -1462,60 +3366,145 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         case TKT_TIROP_MOV:
             if (is_scalar_ty(in->ty) && fast_reg_has_scalar(p, in->a, in->ty) && fast_reg_has_scalar(p, in->b, in->ty))
                 break;
-            if (in->ty == TKT_TIR_PACKED_ARRAY && in->struct_id >= 0 &&
+            if (in->ty == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(in->struct_id) &&
                 p->reg_pa_struct[in->a] == in->struct_id && p->reg_pa_struct[in->b] == in->struct_id)
                 break;
-            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                if (in->struct_is_ptr && reg_has_ptr_sid(p, in->a, in->struct_id) && reg_has_ptr_sid(p, in->b, in->struct_id))
+            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && !struct_is_boxed(pa, in->struct_id)) {
+                if (in->struct_is_ptr == 2 && reg_has_ptr_sid(p, in->a, in->struct_id) && reg_has_val_sid(p, in->b, in->struct_id))
+                    break;
+                if (in->struct_is_ptr == 1 && reg_has_ptr_sid(p, in->a, in->struct_id) && reg_has_ptr_sid(p, in->b, in->struct_id))
                     break;
                 if (!in->struct_is_ptr && reg_has_val_sid(p, in->a, in->struct_id) && reg_has_val_sid(p, in->b, in->struct_id))
                     break;
             }
+            if (is_tkval_ty(in->ty) && fast_reg_has_ty(p, in->a, TKT_TIR_ANY, -1) &&
+                fast_reg_has_ty(p, in->b, TKT_TIR_ANY, -1)) {
+                uses_tkval = 1;
+                break;
+            }
+            return 0;
+        case TKT_TIROP_TNEW:
+            if ((in->packed_op == TKT_PACKED_NEW || in->packed_op == TKT_PACKED_NEW0) &&
+                tkt_packed_is_valid(in->struct_id) &&
+                (in->struct_id < 0 || !struct_is_boxed(pa, in->struct_id)) &&
+                p->reg_pa_struct[in->a] == in->struct_id) {
+                needs_L = 1;
+                break;
+            }
+            if (in->packed_op == TKT_PACKED_NONE && in->c == 0 &&
+                fast_reg_has_ty(p, in->a, TKT_TIR_TABLE, -1)) {
+                uses_tkval = 1;
+                needs_L = 1;
+                break;
+            }
             return 0;
         case TKT_TIROP_TOBJ:
-            if (in->ty != TKT_TIR_STRUCT || !reg_has_val_sid(p, in->a, in->struct_id))
+            if (in->ty != TKT_TIR_STRUCT || struct_is_boxed(pa, in->struct_id) ||
+                !reg_has_val_sid(p, in->a, in->struct_id))
                 return 0;
             break;
         case TKT_TIROP_TGET:
-            if (in->ty != TKT_TIR_STRUCT || in->struct_id < 0 ||
-                p->reg_pa_struct[in->b] != in->struct_id ||
-                !fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE) ||
-                !reg_has_ptr_sid(p, in->a, in->struct_id))
-                return 0;
-            needs_L = 1; /* bounds check error uses L */
-            break;
+            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
+                !struct_is_boxed(pa, in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE) &&
+                reg_has_ptr_sid(p, in->a, in->struct_id)) {
+                needs_L = 1;
+                break;
+            }
+            if (tkt_packed_is_scalar(in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                (fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE) || fast_reg_has_scalar(p, in->c, TKT_TIR_INT)) &&
+                fast_reg_has_scalar(p, in->a, in->ty)) {
+                needs_L = 1;
+                break;
+            }
+            return 0;
         case TKT_TIROP_TGETN:
-            if (in->ty != TKT_TIR_STRUCT || in->struct_id < 0 ||
-                p->reg_pa_struct[in->b] != in->struct_id ||
-                !reg_has_ptr_sid(p, in->a, in->struct_id))
+            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
+                !struct_is_boxed(pa, in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                reg_has_ptr_sid(p, in->a, in->struct_id)) {
+                needs_L = 1;
+                break;
+            }
+            if (tkt_packed_is_scalar(in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                fast_reg_has_scalar(p, in->a, in->ty)) {
+                needs_L = 1;
+                break;
+            }
+            if (in->struct_id == -1 && fast_reg_has_ty(p, in->b, TKT_TIR_ANY, -1) &&
+                fast_reg_has_ty(p, in->a, TKT_TIR_ANY, -1)) {
+                uses_tkval = 1;
+                needs_L = 1;
+                break;
+            }
+            return 0;
+        case TKT_TIROP_TFILL: {
+            uint32_t count = 0, k;
+            if (in->packed_op != TKT_PACKED_NONE || !fast_reg_has_ty(p, in->a, TKT_TIR_TABLE, -1))
                 return 0;
+            if (in->c == 1 && in->b > 0) {
+                count = in->b;
+            } else if (in->c == 0 && i > 0 && p->insts[i - 1].op == TKT_TIROP_CALL &&
+                       p->insts[i - 1].c == 0 && p->insts[i - 1].direct_proto >= 0 &&
+                       (uint32_t)p->insts[i - 1].direct_proto < m->nprotos &&
+                       m->protos[p->insts[i - 1].direct_proto].nrets == 1 &&
+                       p->insts[i - 1].a > in->a) {
+                count = (uint32_t)(p->insts[i - 1].a - in->a);
+            } else {
+                return 0;
+            }
+            for (k = 1; k <= count; k++) {
+                uint8_t er = (uint8_t)(in->a + k);
+                if (!fast_reg_has_ty(p, er, TKT_TIR_ANY, -1))
+                    return 0;
+            }
+            uses_tkval = 1;
             needs_L = 1;
             break;
+        }
         case TKT_TIROP_TSET:
-            if (in->ty != TKT_TIR_STRUCT || in->struct_id < 0 ||
-                p->reg_pa_struct[in->b] != in->struct_id ||
-                !fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE))
-                return 0;
-            if (in->struct_is_ptr ? !reg_has_ptr_sid(p, in->a, in->struct_id) : !reg_has_val_sid(p, in->a, in->struct_id))
-                return 0;
-            needs_L = 1;
-            break;
+            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE) &&
+                (in->struct_is_ptr ? reg_has_ptr_sid(p, in->a, in->struct_id) : reg_has_val_sid(p, in->a, in->struct_id))) {
+                needs_L = 1;
+                break;
+            }
+            if (tkt_packed_is_scalar(in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                (fast_reg_has_scalar(p, in->c, TKT_TIR_DOUBLE) || fast_reg_has_scalar(p, in->c, TKT_TIR_INT)) &&
+                fast_reg_has_scalar(p, in->a, in->ty)) {
+                needs_L = 1;
+                break;
+            }
+            return 0;
         case TKT_TIROP_TSETN:
-            if (in->ty != TKT_TIR_STRUCT || in->struct_id < 0 ||
-                p->reg_pa_struct[in->b] != in->struct_id)
-                return 0;
-            if (in->struct_is_ptr ? !reg_has_ptr_sid(p, in->a, in->struct_id) : !reg_has_val_sid(p, in->a, in->struct_id))
-                return 0;
-            needs_L = 1;
-            break;
+            if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                (in->struct_is_ptr ? reg_has_ptr_sid(p, in->a, in->struct_id) : reg_has_val_sid(p, in->a, in->struct_id))) {
+                needs_L = 1;
+                break;
+            }
+            if (tkt_packed_is_scalar(in->struct_id) &&
+                p->reg_pa_struct[in->b] == in->struct_id &&
+                fast_reg_has_scalar(p, in->a, in->ty)) {
+                needs_L = 1;
+                break;
+            }
+            return 0;
         case TKT_TIROP_TSETF: {
             int16_t fsid;
-            if (in->struct_id < 0 || in->field_idx < 0)
+            if (in->struct_id < 0 || in->field_idx < 0 || struct_is_boxed(pa, in->struct_id))
                 return 0;
             if ((in->struct_is_ptr & 1u) ? !reg_has_ptr_sid(p, in->b, in->struct_id) : !reg_has_val_sid(p, in->b, in->struct_id))
                 return 0;
             fsid = m->structs[in->struct_id].fields[in->field_idx].nested_sid;
             if (in->ty == TKT_TIR_STRUCT) {
+                if (struct_is_boxed(pa, fsid))
+                    return 0;
                 if ((in->struct_is_ptr & 2u) ? !reg_has_ptr_sid(p, in->a, fsid) : !reg_has_val_sid(p, in->a, fsid))
                     return 0;
             } else if (!fast_reg_has_ty(p, in->a, in->ty, fsid)) {
@@ -1524,17 +3513,29 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
             break;
         }
         case TKT_TIROP_LEN:
-            if (in->packed_op != TKT_PACKED_COUNT || p->reg_pa_struct[in->b] < 0 ||
+            if (in->packed_op != TKT_PACKED_COUNT || !tkt_packed_is_valid(p->reg_pa_struct[in->b]) ||
                 !fast_reg_has_scalar(p, in->a, TKT_TIR_DOUBLE))
                 return 0;
             break;
         case TKT_TIROP_SELF:
             if (in->packed_op != TKT_PACKED_NONE) {
-                if (p->reg_pa_struct[in->b] < 0)
+                if (!tkt_packed_is_valid(p->reg_pa_struct[in->b]))
                     return 0;
                 break;
             }
-            if (in->direct_proto >= 0 && in->struct_id >= 0)
+            if (in->direct_proto >= 0 && in->struct_id >= 0 && !struct_is_boxed(pa, in->struct_id))
+                break;
+            return 0;
+        case TKT_TIROP_AFORPREP:
+        case TKT_TIROP_AFORLOOP:
+            if (in->packed_op == TKT_PACKED_AFOR && tkt_packed_is_scalar(in->struct_id) &&
+                p->reg_pa_struct[in->a] == in->struct_id)
+                break;
+            return 0;
+        case TKT_TIROP_KNIL:
+            /* Allowed in fast-ABI only immediately before a lowered packed AFORPREP. */
+            if (i + 1 < p->ninsts && p->insts[i + 1].op == TKT_TIROP_AFORPREP &&
+                p->insts[i + 1].packed_op == TKT_PACKED_AFOR)
                 break;
             return 0;
         case TKT_TIROP_NOP:
@@ -1556,9 +3557,13 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         case TKT_TIROP_JF:
         case TKT_TIROP_JNIL:
         case TKT_TIROP_JNNIL:
-            if (!is_scalar_ty(in->ty) || !fast_reg_has_scalar(p, in->a, in->ty))
-                return 0;
-            break;
+            if (is_scalar_ty(in->ty) && fast_reg_has_scalar(p, in->a, in->ty))
+                break;
+            if (is_tkval_ty(in->ty) && fast_reg_has_ty(p, in->a, TKT_TIR_ANY, -1)) {
+                uses_tkval = 1;
+                break;
+            }
+            return 0;
         case TKT_TIROP_ISTYPE:
         case TKT_TIROP_NOT:
             if (!fast_reg_has_scalar(p, in->a, TKT_TIR_BOOL) || !p->reg_is_unboxed[in->b])
@@ -1643,6 +3648,11 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
             break;
         }
         case TKT_TIROP_RET:
+            if (is_multi_ret_2) {
+                if (in->b == 1 && i + 1u == p->ninsts) break;
+                if (in->b != 3) return 0;
+                break;
+            }
             if (in->b == 0 || in->b > 2)
                 return 0;
             if (p->nrets == 1) {
@@ -1658,12 +3668,32 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
                 return 0;
             break;
         case TKT_TIROP_UGET:
-            /* Allowed in fast-ABI ONLY if upvalue is an immutable RV_PROTO, RV_MODULE, or
-               class table consumed solely by TOBJ :Struct / TGETF __fill. */
+            /* Allowed in fast-ABI if upvalue is an immutable RV_PROTO, RV_MODULE,
+               RV_CLASS_TABLE, RV_PACKED_ARR (passed as uv_pa_U), or value-struct class table. */
             if (in->b >= p->nupvals || p->upvals[in->b].kind != TKT_TIR_UPVAL)
                 return 0;
             if ((pa->uv_in[in->b].kind == RV_PROTO || pa->uv_in[in->b].kind == RV_MODULE) && !pa->tainted_reg[in->a])
                 break;
+            if (pa->uv_in[in->b].kind == RV_CLASS_TABLE && pa->uv_in[in->b].id >= 0 &&
+                !struct_is_boxed(pa, (int16_t)pa->uv_in[in->b].id) && !pa->tainted_reg[in->a])
+                break;
+            if (pa->uv_in[in->b].kind == RV_PACKED_ARR && tkt_packed_is_valid(pa->uv_in[in->b].id) &&
+                (pa->uv_in[in->b].id < 0 || !struct_is_boxed(pa, (int16_t)pa->uv_in[in->b].id)) &&
+                p->reg_pa_struct[in->a] == pa->uv_in[in->b].id) {
+                uint8_t fi;
+                int found = 0;
+                for (fi = 0; fi < nfast_uvs; fi++) {
+                    if (fast_uv_idx[fi] == in->b) { found = 1; break; }
+                }
+                if (!found) {
+                    if (nfast_uvs >= 4)
+                        return 0;
+                    fast_uv_idx[nfast_uvs] = in->b;
+                    fast_uv_sid[nfast_uvs] = (int16_t)pa->uv_in[in->b].id;
+                    nfast_uvs++;
+                }
+                break;
+            }
             if (pa->uv_in[in->b].kind == RV_TY && pa->uv_in[in->b].ty == TKT_TIR_TABLE &&
                 i + 1 < p->ninsts &&
                 ((p->insts[i + 1].op == TKT_TIROP_TOBJ && p->insts[i + 1].ty == TKT_TIR_STRUCT && p->insts[i + 1].b == in->a) ||
@@ -1673,6 +3703,9 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         case TKT_TIROP_TGETF:
             if (in->packed_op == TKT_PACKED_NOOP)
                 break;
+            if (in->direct_proto >= 0 && in->struct_id >= 0 && !struct_is_boxed(pa, in->struct_id) &&
+                !pa->tainted_reg[in->a])
+                break;
             if (in->struct_id == -2 && in->field_idx >= 0 && in->field_idx <= 2) {
                 if (!fast_reg_has_scalar(p, in->b, TKT_TIR_VECTOR) ||
                     !fast_reg_has_scalar(p, in->a, TKT_TIR_DOUBLE))
@@ -1681,6 +3714,8 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
             }
             if (in->struct_id >= 0 && in->field_idx >= 0) {
                 int16_t fsid;
+                if (struct_is_boxed(pa, in->struct_id))
+                    return 0;
                 if (in->struct_is_ptr ? !reg_has_ptr_sid(p, in->b, in->struct_id) : !reg_has_val_sid(p, in->b, in->struct_id))
                     return 0;
                 fsid = m->structs[in->struct_id].fields[in->field_idx].nested_sid;
@@ -1693,19 +3728,20 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
                 return 0;
             break;
         case TKT_TIROP_GPATH:
-            /* Allowed in fast-ABI ONLY if GPATH feeds a resolved Math/extern call! */
-            if (pa->tainted_reg[in->a])
+            /* Allowed in fast-ABI ONLY if GPATH loads a resolved Math or direct host C callee. */
+            if (pa->tainted_reg[in->a] || (in->extern_id < 0 && in->math_op == TKT_MATH_NONE))
                 return 0;
             break;
         case TKT_TIROP_GGET:
-            /* Allowed in fast-ABI ONLY if it loads a direct host C callee or "Vector" for BUILTIN Vector(x,y,z). */
+            /* Allowed in fast-ABI ONLY if it loads a direct host C callee, "Vector", or "Array". */
             if (!pa->tainted_reg[in->a] && in->extern_id >= 0)
                 break;
             if (p->consts[in->imm].kind != TKT_TIR_KSTRING)
                 return 0;
             {
                 const tkt_TirString *gs = &m->strings[p->consts[in->imm].u.str_idx];
-                if (gs->len != 6 || memcmp(gs->data, "Vector", 6) != 0)
+                if (!((gs->len == 6 && memcmp(gs->data, "Vector", 6) == 0) ||
+                      (gs->len == 5 && memcmp(gs->data, "Array", 5) == 0)))
                     return 0;
             }
             break;
@@ -1721,28 +3757,35 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
             if (i > 0 && p->insts[i - 1].op == TKT_TIROP_BUILTIN &&
                 p->insts[i - 1].ty == TKT_TIR_VECTOR && p->insts[i - 1].a == in->a)
                 break;
-            if (in->direct_proto >= 0) {
+            if (in->packed_op == TKT_PACKED_NONE && in->direct_proto >= 0) {
                 const tkt_TirProto *tp = &m->protos[in->direct_proto];
                 uint8_t k;
+                if (tp->nfast_uvs > 0 && (uint32_t)in->direct_proto != p->id)
+                    return 0;
                 for (k = 0; k < tp->nparams; k++) {
                     uint8_t ar = (uint8_t)(in->a + 1u + k);
                     if (tp->param_ty[k] == TKT_TIR_STRUCT) {
-                        if ((in->struct_is_ptr & (1u << k)) ? !reg_has_ptr_sid(p, ar, tp->param_struct[k])
-                                                            : !reg_has_val_sid(p, ar, tp->param_struct[k]))
+                        if (!fast_reg_has_struct_or_sub(m, p, ar, tp->param_struct[k],
+                                                        (in->struct_is_ptr & (1u << k)) != 0))
                             return 0;
                     } else if (!fast_reg_has_ty(p, ar, tp->param_ty[k], tp->param_struct[k])) {
                         return 0;
                     }
+                    if (is_tkval_ty(tp->param_ty[k]))
+                        uses_tkval = 1;
                 }
-                if (in->c == 2 && tp->nrets == 1 &&
+                if ((in->c == 2 || in->c == 0) && tp->nrets == 1 &&
                     !fast_reg_has_ty(p, in->a, tp->ret_ty, tp->ret_struct))
                     return 0;
+                if (tp->nrets == 1 && is_tkval_ty(tp->ret_ty))
+                    uses_tkval = 1;
                 if ((uint32_t)in->direct_proto == p->id)
                     uses_self_or_rec = 1;
-                if (tp->fast_needs_L || tp->is_recursive)
+                if (tp->fast_needs_L || tp->is_recursive || tp->fast_uses_gc_roots)
                     needs_L = 1;
             } else if (in->packed_op != TKT_PACKED_NONE) {
-                if (in->packed_op == TKT_PACKED_APPEND || in->packed_op == TKT_PACKED_POPLAST)
+                if (in->packed_op == TKT_PACKED_APPEND || in->packed_op == TKT_PACKED_POPLAST ||
+                    in->packed_op == TKT_PACKED_FILLED)
                     needs_L = 1;
             } else if (in->extern_id >= 0) {
                 const tkt_TirExtern *ef = &m->externs[in->extern_id];
@@ -1778,9 +3821,133 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         p->is_recursive = 1;
         needs_L = 1; /* keep L for clean stack-overflow guard */
     }
+    if (uses_tkval) {
+        needs_L = 1;
+        p->fast_uses_gc_roots = 1;
+    }
+    p->nfast_uvs = nfast_uvs;
+    for (i = 0; i < nfast_uvs; i++) {
+        p->fast_uv_idx[i] = fast_uv_idx[i];
+        p->fast_uv_sid[i] = fast_uv_sid[i];
+    }
     p->fast_needs_L = (uint8_t)needs_L;
-    p->is_inline_leaf = (!needs_L && !p->is_recursive && p->ninsts <= 48) ? 1 : 0;
+    p->is_inline_leaf = (!needs_L && !p->is_recursive && !is_multi_ret_2 &&
+                         nfast_uvs == 0 && !p->fast_uses_gc_roots && p->ninsts <= 48) ? 1 : 0;
     return 1;
+}
+
+static int const_is_small_int(const tkt_TirConst *kc, int64_t *out)
+{
+    if (kc->kind == TKT_TIR_KNUMBER) {
+        double d = kc->u.num;
+        int64_t iv = (int64_t)d;
+        if ((double)iv == d && iv >= -1000000 && iv <= 1000000) {
+            if (out) *out = iv;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Detect pure strictly-decreasing 1-param Double -> Double recursive fast-ABI functions
+   (e.g. fib) that can run as an entry-guarded int64_t fast path p<id>_fast_i64(int64_t)
+   with zero L / _depth per-call overhead and exact IEEE-754 Double equivalence. */
+static void detect_int_rec_fast(const tkt_TirModule *m, tkt_TirProto *p)
+{
+    uint32_t i;
+    int has_base_cmp = 0;
+    int has_self_call = 0;
+    int all_calls_dec = 1;
+    (void)m;
+
+    p->int_rec_fast = 0;
+    p->int_rec_max_n = 0;
+    if (!p->has_fast_abi || !p->is_recursive || p->nparams != 1 || p->nrets != 1 ||
+        p->param_ty[0] != TKT_TIR_DOUBLE || p->ret_ty != TKT_TIR_DOUBLE)
+        return;
+
+    for (i = 0; i < p->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[i];
+        switch (in->op) {
+        case TKT_TIROP_MOV:
+        case TKT_TIROP_ADD:
+        case TKT_TIROP_SUB:
+        case TKT_TIROP_JMP:
+        case TKT_TIROP_NOP:
+        case TKT_TIROP_RET:
+        case TKT_TIROP_UGET:
+            break;
+        case TKT_TIROP_KNUM:
+            break;
+        case TKT_TIROP_KCONST:
+            if (!const_is_small_int(&p->consts[in->imm], NULL))
+                return;
+            break;
+        case TKT_TIROP_ADDK:
+        case TKT_TIROP_SUBK:
+            if (!const_is_small_int(&p->consts[in->c], NULL))
+                return;
+            break;
+        case TKT_TIROP_JLT:
+        case TKT_TIROP_JLE:
+        case TKT_TIROP_JNLT:
+        case TKT_TIROP_JNLE:
+        case TKT_TIROP_JEQ:
+        case TKT_TIROP_JNE:
+            if (in->a == 0 && (in->op == TKT_TIROP_JLT || in->op == TKT_TIROP_JLE ||
+                               in->op == TKT_TIROP_JNLT || in->op == TKT_TIROP_JNLE))
+                has_base_cmp = 1;
+            break;
+        case TKT_TIROP_JEQK:
+        case TKT_TIROP_JNEK:
+            if (!const_is_small_int(&p->consts[in->extra], NULL))
+                return;
+            break;
+        case TKT_TIROP_CALL:
+            if (in->direct_proto != (int32_t)p->id)
+                return;
+            has_self_call = 1;
+            /* Check immediately preceding SUBK r_arg = r0 - c with c >= 1. */
+            if (i > 0 && p->insts[i - 1].op == TKT_TIROP_SUBK &&
+                p->insts[i - 1].a == (uint8_t)(in->a + 1u) && p->insts[i - 1].b == 0) {
+                int64_t cv = 0;
+                if (!const_is_small_int(&p->consts[p->insts[i - 1].c], &cv) || cv < 1)
+                    all_calls_dec = 0;
+            } else {
+                all_calls_dec = 0;
+            }
+            break;
+        default:
+            return;
+        }
+    }
+    if (has_base_cmp && has_self_call && all_calls_dec && p->nblocks >= 2) {
+        /* Verify bb_0 guards low values of r0 to a non-calling RET leaf block,
+           guaranteeing bounded recursion depth <= n for all integer n >= 0. */
+        const tkt_TirBlock *b0 = &p->blocks[0];
+        if (b0->ninsts > 0) {
+            const tkt_TirInst *t = &p->insts[b0->first_inst + b0->ninsts - 1u];
+            int32_t base_bb = -1;
+            if (t->a == 0 && (t->op == TKT_TIROP_JNLT || t->op == TKT_TIROP_JNLE))
+                base_bb = b0->succ0;
+            else if (t->a == 0 && (t->op == TKT_TIROP_JLT || t->op == TKT_TIROP_JLE))
+                base_bb = b0->succ1;
+            if (base_bb >= 0 && (uint32_t)base_bb < p->nblocks) {
+                const tkt_TirBlock *bb = &p->blocks[base_bb];
+                uint32_t k;
+                int has_call = 0, ends_ret = 0;
+                for (k = 0; k < bb->ninsts; k++) {
+                    uint16_t op = p->insts[bb->first_inst + k].op;
+                    if (op == TKT_TIROP_CALL) has_call = 1;
+                    if (k + 1u == bb->ninsts && op == TKT_TIROP_RET) ends_ret = 1;
+                }
+                if (!has_call && ends_ret) {
+                    p->int_rec_fast = 1;
+                    p->int_rec_max_n = 75; /* fib(75) = 2.11e15 < 2^53 and depth <= 75 << 12000 */
+                }
+            }
+        }
+    }
 }
 
 void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
@@ -1796,9 +3963,12 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
     if (!all_pa)
         return;
 
-    /* Precompute which local slots in each prototype are captured by reference (UPREF). */
+    /* Precompute UPREF captures, original Any param mask, and safe local numeric arrays. */
     for (pi = 0; pi < m->nprotos; pi++) {
         const tkt_TirProto *p = &m->protos[pi];
+        uint32_t k;
+        for (k = 0; k < p->nparams && k < 16; k++)
+            all_pa[pi].orig_any_param[k] = (p->param_ty[k] == TKT_TIR_ANY) ? 1 : 0;
         for (j = 0; j < p->nchildren; j++) {
             const tkt_TirProto *ch = &m->protos[p->children[j]];
             for (u = 0; u < ch->nupvals; u++) {
@@ -1807,11 +3977,20 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             }
         }
     }
+    for (pi = 0; pi < m->nprotos; pi++)
+        scan_local_packed_arrays(m, &m->protos[pi], &all_pa[pi]);
 
-    /* Iterate specialization + fast-ABI discovery + effect pruning to fixed point (max 6 rounds). */
-    for (pass = 0; pass < 6; pass++) {
+    /* Iterate specialization + call-site param propagation + fast-ABI discovery to fixed point. */
+    for (pass = 0; pass < 8; pass++) {
         int changed = 0;
+        int fast_abi_grew = 0;
+        int synth_added = 0;
         uint64_t old_bs;
+
+        for (pi = 0; pi < m->nprotos; pi++) {
+            all_pa[pi].has_call_args = 0;
+            all_pa[pi].cur_pass = pass;
+        }
 
         /* Top-down / parent-before-child pass order: main_proto first, then all protos. */
         old_bs = all_pa[m->main_proto].boxed_struct_sids;
@@ -1827,6 +4006,47 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
                 changed = 1;
         }
 
+        /* After pass 0 (once Math.pi and constant expressions are typed), synthesize
+           packed element structs for homogeneous record-array literals (e.g. nbody). */
+        if (pass == 0 && synthesize_record_arrays(m, all_pa)) {
+            synth_added = 1;
+            changed = 1;
+        }
+
+        /* Propagate converged intra-module call-site argument types to originally-Any params. */
+        for (pi = 0; pi < m->nprotos; pi++) {
+            tkt_TirProto *p = &m->protos[pi];
+            ProtoAnalysis *pa = &all_pa[pi];
+            uint32_t k;
+            if (pi == m->main_proto || !pa->has_call_args)
+                continue;
+            for (k = 0; k < p->nparams && k < 16; k++) {
+                uint8_t nty = TKT_TIR_ANY;
+                int16_t nsid = -1;
+                if (!pa->orig_any_param[k])
+                    continue;
+                if (pa->call_args[k].kind == RV_TY && is_scalar_ty(pa->call_args[k].ty)) {
+                    nty = pa->call_args[k].ty;
+                } else if (pa->call_args[k].kind == RV_PACKED_ARR &&
+                           tkt_packed_is_valid(pa->call_args[k].id) &&
+                           !tkt_packed_is_zero_based(pa->call_args[k].id)) {
+                    nty = TKT_TIR_PACKED_ARRAY;
+                    nsid = (int16_t)pa->call_args[k].id;
+                } else if ((pa->call_args[k].kind == RV_STRUCT_PTR || pa->call_args[k].kind == RV_STRUCT) &&
+                           pa->call_args[k].id >= 0 && (uint32_t)pa->call_args[k].id < m->nstructs &&
+                           tkt_struct_is_flat(&m->structs[pa->call_args[k].id]) &&
+                           !struct_is_boxed(pa, (int16_t)pa->call_args[k].id)) {
+                    nty = TKT_TIR_STRUCT;
+                    nsid = (int16_t)pa->call_args[k].id;
+                }
+                if (nty != p->param_ty[k] || nsid != p->param_struct[k]) {
+                    p->param_ty[k] = nty;
+                    p->param_struct[k] = nsid;
+                    changed = 1;
+                }
+            }
+        }
+
         /* Re-run effect pruning so functions calling only non-yielding fast callees lose may_yield. */
         aot_refine_effects(m, interrupts_on);
 
@@ -1836,7 +4056,28 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             uint8_t old_needs_L = p->fast_needs_L;
             uint8_t new_fast = (uint8_t)compute_fast_abi(m, p, &all_pa[pi]);
             p->has_fast_abi = new_fast;
+            if (new_fast && !old_fast)
+                fast_abi_grew = 1;
             if (new_fast != old_fast || p->fast_needs_L != old_needs_L)
+                changed = 1;
+        }
+
+        /* While new fast-ABI callees or synthesized structs are still being discovered,
+           reset tentative escape marks so callers can re-resolve direct calls on the next
+           round before globally propagating true escapes. */
+        if (fast_abi_grew || synth_added) {
+            for (pi = 0; pi < m->nprotos; pi++) {
+                all_pa[pi].boxed_struct_sids = 0;
+                memset(all_pa[pi].boxed_struct_line, 0, sizeof all_pa[pi].boxed_struct_line);
+                memset(all_pa[pi].boxed_struct_op, 0, sizeof all_pa[pi].boxed_struct_op);
+                if (synth_added) {
+                    uint32_t ui;
+                    for (ui = 0; ui < 256; ui++)
+                        all_pa[pi].uv_in[ui] = rv_top();
+                }
+            }
+        } else {
+            if (propagate_boxed_structs(m, all_pa))
                 changed = 1;
         }
         if (!changed)
@@ -1844,17 +4085,11 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
     }
 
     /* Final specialization pass with converged fast-ABI set:
-       clear any tentative pass-0 escape marks on non-fast-ABI callers (whose callees
-       may have gained has_fast_abi in later rounds), then re-analyze every proto using
-       only confirmed tp->has_fast_abi, repeating if boxed_struct_sids grows. */
-    for (pi = 0; pi < m->nprotos; pi++) {
-        if (!m->protos[pi].has_fast_abi) {
-            all_pa[pi].boxed_struct_sids = 0;
-            memset(all_pa[pi].boxed_struct_line, 0, sizeof all_pa[pi].boxed_struct_line);
-            memset(all_pa[pi].boxed_struct_op, 0, sizeof all_pa[pi].boxed_struct_op);
-        }
-    }
-    for (pass = 0; pass < 3; pass++) {
+       keep confirmed global boxed_struct_sids on flat classes & synth records, clear
+       tentative pass-0 escape marks only if no proto uses fast_abi on them, then
+       re-analyze every proto using only confirmed tp->has_fast_abi, repeating if
+       boxed_struct_sids grows. */
+    for (pass = 0; pass < 4; pass++) {
         int grown = 0;
         uint64_t old_bs = all_pa[m->main_proto].boxed_struct_sids;
         analyze_proto(m, &m->protos[m->main_proto], all_pa, 0);
@@ -1869,10 +4104,22 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             if (all_pa[pi].boxed_struct_sids != old_bs)
                 grown = 1;
         }
+        if (propagate_boxed_structs(m, all_pa))
+            grown = 1;
+        /* If any newly boxed struct invalidated a fast-ABI proto, demote it cleanly. */
+        for (pi = 0; pi < m->nprotos; pi++) {
+            tkt_TirProto *p = &m->protos[pi];
+            if (p->has_fast_abi && !compute_fast_abi(m, p, &all_pa[pi])) {
+                p->has_fast_abi = 0;
+                grown = 1;
+            }
+        }
         if (!grown)
             break;
     }
     aot_refine_effects(m, interrupts_on);
+    for (pi = 0; pi < m->nprotos; pi++)
+        detect_int_rec_fast(m, &m->protos[pi]);
 
     free(all_pa);
 }

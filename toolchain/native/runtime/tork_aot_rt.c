@@ -10,6 +10,8 @@
 #include "tork_lib.h"
 #include "tk_vmops.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -278,6 +280,22 @@ static tka_ModState *get_or_init_modstate(tk_State *L, const tka_ModuleDesc *des
     tk_pushboolean(L, 1);
     tk_rawsetp(L, -2, ms);
     tk_pop(L, 1);
+    /* Cache genuine stdlib String.format closure pointer when String table matches stock builtins. */
+    ms->std_str_format = NULL;
+    if (L->gt && L->g->builtins[1].obj != NULL) {
+        const tk_Value *sv = tki_tgetstr(L->gt, tki_newlstr(L, "String", 6));
+        if (sv->tag == TKI_TTABLE) {
+            const tki_Table *st = tki_tabv(sv);
+            const tk_Value *bv = tki_tgetstr(st, tki_newlstr(L, "bytes", 5));
+            const tk_Value *fv = tki_tgetstr(st, tki_newlstr(L, "format", 6));
+            if (bv->tag == TKI_TFUNCTION && bv->u.obj == L->g->builtins[1].obj &&
+                fv->tag == TKI_TFUNCTION && tki_clv(fv)->isc) {
+                const tki_CClosure *fc = (const tki_CClosure *)tki_clv(fv);
+                if (fc->nupvals == 0 && fc->name && strcmp(fc->name, "format") == 0)
+                    ms->std_str_format = fv->u.obj;
+            }
+        }
+    }
     return ms;
 }
 
@@ -647,6 +665,21 @@ void tka_tset_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c)
     if (rb->tag == TKI_TTABLE) {
         tki_Table *t = tki_tabv(rb);
         if (t->meta == NULL || tki_fasttm(L->g, t->meta, TKI_TM_NEWINDEX) == NULL) {
+            /* Fast power-of-2 array append growth: avoids rehash() full-table countkey scan. */
+            if (rc->tag == TKI_TNUMBER && !(t->flags & TKI_TF_READONLY) &&
+                !tki_isnil(base + a) && tki_isdummy(t) &&
+                rc->u.num == (double)t->asize + 1.0 && t->asize < (1u << 29)) {
+                uint32_t ai = t->asize;
+                uint32_t nasize = ai ? ai * 2u : 8u;
+                tki_resize(L, t, nasize, 0);
+                base = L->stack + L->ci->base;
+                t->array[ai] = base[a];
+                if (ai == t->acount)
+                    t->acount = ai + 1u;
+                tki_barriert(L->g, t, &base[a]);
+                tka_gccheck(L);
+                return;
+            }
             tki_rawset(L, t, rc, base + a);
             tka_gccheck(L);
             return;
@@ -660,6 +693,21 @@ void tka_tgetn_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c)
     tk_Value key;
     tki_setnum(&key, (double)c + 1.0);
     tki_gettable(L, L->stack + L->ci->base + b, &key, L->ci->base + a);
+}
+
+tk_Value tka_val_tgetn_slow(tk_State *L, const tk_Value *rb, uint32_t c)
+{
+    tk_Value obj = *rb;
+    tk_Value key, res;
+    size_t top0 = (size_t)(L->top - L->stack);
+    tk_rawcheckstack(L, 2);
+    tki_setnum(&key, (double)c + 1.0);
+    L->stack[top0] = obj;
+    L->top = L->stack + top0 + 2;
+    tki_gettable(L, L->stack + top0, &key, (uint32_t)(top0 + 1));
+    res = L->stack[top0 + 1];
+    L->top = L->stack + top0;
+    return res;
 }
 
 void tka_tsetn_slow(tk_State *L, uint8_t a, uint8_t b, uint8_t c)
@@ -1166,8 +1214,43 @@ void tka_len_slow(tk_State *L, uint8_t a, uint8_t b)
 void tka_cat(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t frame_top)
 {
     tk_Value *base = L->stack + L->ci->base;
+    int n = (int)c - (int)b + 1;
+    if (tki_likely(n >= 2 && n <= 4)) {
+        char tmp[160];
+        size_t len = 0;
+        int i, fast_ok = 1;
+        for (i = 0; i < n; i++) {
+            const tk_Value *v = base + b + i;
+            if (v->tag == TKI_TSTRING) {
+                const tki_String *s = tki_strv(v);
+                if (len + s->len > sizeof(tmp)) { fast_ok = 0; break; }
+                memcpy(tmp + len, tki_strdata(s), s->len);
+                len += s->len;
+            } else if (v->tag == TKI_TNUMBER) {
+                double d = v->u.num;
+                int64_t iv;
+                if (len + TKI_MAXNUM2STR > sizeof(tmp)) { fast_ok = 0; break; }
+                if (d >= -4503599627370496.0 && d <= 4503599627370496.0 &&
+                    (iv = (int64_t)d, (double)iv == d) && (d != 0.0 || !signbit(d))) {
+                    len += (size_t)tka_fmt_i64(tmp + len, iv);
+                } else {
+                    len += (size_t)tki_num2str(tmp + len, d);
+                }
+            } else {
+                fast_ok = 0;
+                break;
+            }
+        }
+        if (tki_likely(fast_ok)) {
+            tki_String *ts = tki_newlstr(L, tmp, len);
+            base = L->stack + L->ci->base;
+            tki_setstr(base + a, ts);
+            tka_gccheck(L);
+            return;
+        }
+    }
     L->top = base + c + 1;
-    tki_concat(L, (int)c - (int)b + 1);
+    tki_concat(L, n);
     base = L->stack + L->ci->base;
     base[a] = base[b];
     L->top = base + (frame_top > L->ci->top - L->ci->base ? frame_top : L->ci->top - L->ci->base);
@@ -1630,7 +1713,7 @@ void tka_set_struct_mt(tk_State *L, const void *key)
         tk_pop(L, 1);
 }
 
-tka_PackedArr *tka_packed_new(tk_State *L, uint8_t dst_reg, const tka_PackedOps *ops)
+tka_PackedArr *tka_packed_new_at(tk_State *L, size_t abs_slot, const tka_PackedOps *ops)
 {
     tka_PackedArr *pa;
     tk_Value *top_save;
@@ -1646,7 +1729,907 @@ tka_PackedArr *tka_packed_new(tk_State *L, uint8_t dst_reg, const tka_PackedOps 
     pa->ops = ops;
     push_packed_mt(L);
     tk_setmetatable(L, -2);
-    L->stack[L->ci->base + dst_reg] = *(L->top - 1);
+    L->stack[abs_slot] = *(L->top - 1);
     L->top = top_save;
     return pa;
+}
+
+tka_PackedArr *tka_packed_new(tk_State *L, uint8_t dst_reg, const tka_PackedOps *ops)
+{
+    return tka_packed_new_at(L, L->ci->base + dst_reg, ops);
+}
+
+static void box_double_elem(tk_State *L, const void *elem)
+{
+    tk_pushnumber(L, *(const double *)elem);
+}
+
+static int unbox_double_elem(tk_State *L, int idx, void *out_elem)
+{
+    if (tk_type(L, idx) != TK_TNUMBER)
+        return 0;
+    *(double *)out_elem = tk_tonumber(L, idx);
+    return 1;
+}
+
+static void box_int_elem(tk_State *L, const void *elem)
+{
+    tk_pushinteger(L, *(const int64_t *)elem);
+}
+
+static int unbox_int_elem(tk_State *L, int idx, void *out_elem)
+{
+    if (tk_type(L, idx) == TK_TINTEGER) {
+        *(int64_t *)out_elem = tk_tointeger(L, idx);
+        return 1;
+    }
+    if (tk_type(L, idx) == TK_TNUMBER) {
+        *(int64_t *)out_elem = (int64_t)tk_tonumber(L, idx);
+        return 1;
+    }
+    return 0;
+}
+
+const tka_PackedOps tka_packed_double_ops = {
+    "Double", (uint32_t)sizeof(double), TKA_HASH_DOUBLE, box_double_elem, unbox_double_elem
+};
+
+const tka_PackedOps tka_packed_int_ops = {
+    "Int", (uint32_t)sizeof(int64_t), TKA_HASH_INT, box_int_elem, unbox_int_elem
+};
+
+tka_PackedArr *tka_packed_new_filled_d_at(tk_State *L, size_t abs_slot, double val, double count)
+{
+    tka_PackedArr *pa = tka_packed_new_at(L, abs_slot, &tka_packed_double_ops);
+    int64_t n = (int64_t)count;
+    if (n > 0) {
+        uint32_t un = (uint32_t)n;
+        double *p;
+        tka_packed_grow(L, pa, un);
+        p = (double *)pa->data;
+        if (val == 0.0) {
+            memset(p, 0, (size_t)un * sizeof(double));
+        } else {
+            uint32_t i;
+            for (i = 0; i < un; i++)
+                p[i] = val;
+        }
+        pa->len = un;
+    }
+    return pa;
+}
+
+tka_PackedArr *tka_packed_new_filled_d(tk_State *L, uint8_t dst_reg, double val, double count)
+{
+    return tka_packed_new_filled_d_at(L, L->ci->base + dst_reg, val, count);
+}
+
+tka_PackedArr *tka_packed_new_filled_i_at(tk_State *L, size_t abs_slot, int64_t val, double count)
+{
+    tka_PackedArr *pa = tka_packed_new_at(L, abs_slot, &tka_packed_int_ops);
+    int64_t n = (int64_t)count;
+    if (n > 0) {
+        uint32_t un = (uint32_t)n;
+        int64_t *p;
+        tka_packed_grow(L, pa, un);
+        p = (int64_t *)pa->data;
+        if (val == 0) {
+            memset(p, 0, (size_t)un * sizeof(int64_t));
+        } else {
+            uint32_t i;
+            for (i = 0; i < un; i++)
+                p[i] = val;
+        }
+        pa->len = un;
+    }
+    return pa;
+}
+
+tka_PackedArr *tka_packed_new_filled_i(tk_State *L, uint8_t dst_reg, int64_t val, double count)
+{
+    return tka_packed_new_filled_i_at(L, L->ci->base + dst_reg, val, count);
+}
+
+/* ---- Native introsort for packed scalar arrays (exact strict-order semantics) ---- */
+
+void tka_sort_order_err(tk_State *L)
+{
+    tki_runerror(L, "invalid order function for sorting");
+    abort();
+}
+
+#define TKA_DEF_SCALAR_SORT(NAME, T, HAS_L, CHECK_ORDER) \
+static void NAME##_ins(T *a, uint32_t lo, uint32_t hi) \
+{ \
+    uint32_t i, j; \
+    for (i = lo + 1u; i <= hi; i++) { \
+        T v = a[i]; \
+        j = i; \
+        while (j > lo && v < a[j - 1u]) { \
+            a[j] = a[j - 1u]; \
+            j--; \
+        } \
+        a[j] = v; \
+    } \
+} \
+static void NAME##_sift(T *a, uint32_t lo, uint32_t count, uint32_t root) \
+{ \
+    for (;;) { \
+        uint32_t child = 2u * root + 1u, big = root; \
+        if (child >= count) return; \
+        if (a[lo + big] < a[lo + child]) big = child; \
+        if (child + 1u < count && a[lo + big] < a[lo + child + 1u]) big = child + 1u; \
+        if (big == root) return; \
+        { T tmp = a[lo + root]; a[lo + root] = a[lo + big]; a[lo + big] = tmp; } \
+        root = big; \
+    } \
+} \
+static void NAME##_heap(T *a, uint32_t lo, uint32_t hi) \
+{ \
+    uint32_t count = hi - lo + 1u, i; \
+    for (i = count / 2u; i-- > 0;) NAME##_sift(a, lo, count, i); \
+    for (i = count - 1u; i > 0; i--) { \
+        T tmp = a[lo]; a[lo] = a[lo + i]; a[lo + i] = tmp; \
+        NAME##_sift(a, lo, i, 0); \
+    } \
+} \
+static void NAME##_quick(HAS_L T *a, uint32_t lo, uint32_t hi, uint32_t budget) \
+{ \
+    while (lo < hi) { \
+        uint32_t mid, i, j, piv; \
+        T pv, tmp; \
+        if (hi - lo <= 20u) { NAME##_ins(a, lo, hi); return; } \
+        if (budget == 0) { NAME##_heap(a, lo, hi); return; } \
+        if (a[hi] < a[lo]) { tmp = a[lo]; a[lo] = a[hi]; a[hi] = tmp; } \
+        mid = lo + ((hi - lo) >> 1); \
+        if (a[mid] < a[lo]) { tmp = a[mid]; a[mid] = a[lo]; a[lo] = tmp; } \
+        else if (a[hi] < a[mid]) { tmp = a[mid]; a[mid] = a[hi]; a[hi] = tmp; } \
+        piv = hi - 1u; \
+        tmp = a[mid]; a[mid] = a[piv]; a[piv] = tmp; \
+        pv = a[piv]; \
+        i = lo; j = piv; \
+        for (;;) { \
+            while (a[++i] < pv) { CHECK_ORDER(i >= hi) } \
+            while (pv < a[--j]) { CHECK_ORDER(j <= lo) } \
+            if (j < i) break; \
+            tmp = a[i]; a[i] = a[j]; a[j] = tmp; \
+        } \
+        tmp = a[piv]; a[piv] = a[i]; a[i] = tmp; \
+        budget = (budget >> 1) + (budget >> 2); \
+        if (i - lo < hi - i) { \
+            if (i > lo) NAME##_quick(HAS_L##_ARG a, lo, i - 1u, budget); \
+            lo = i + 1u; \
+        } else { \
+            NAME##_quick(HAS_L##_ARG a, i + 1u, hi, budget); \
+            if (i == 0) return; \
+            hi = i - 1u; \
+        } \
+    } \
+}
+
+#define TKA_SL_L tk_State *L,
+#define TKA_SL_L_ARG L,
+#define TKA_SL_NOL
+#define TKA_SL_NOL_ARG
+#define TKA_CHK_D(cond) if (tki_unlikely(cond)) tka_sort_order_err(L);
+#define TKA_CHK_I(cond) (void)0;
+
+TKA_DEF_SCALAR_SORT(sortd, double, TKA_SL_L, TKA_CHK_D)
+TKA_DEF_SCALAR_SORT(sorti, int64_t, TKA_SL_NOL, TKA_CHK_I)
+
+void tka_packed_sort_d(tk_State *L, tka_PackedArr *pa)
+{
+    if (!pa || pa->len <= 1u)
+        return;
+    sortd_quick(L, (double *)pa->data, 0u, pa->len - 1u, pa->len);
+}
+
+void tka_packed_sort_i(tka_PackedArr *pa)
+{
+    if (!pa || pa->len <= 1u)
+        return;
+    sorti_quick((int64_t *)pa->data, 0u, pa->len - 1u, pa->len);
+}
+
+/* ---- Fast 2-digit integer formatter & exact fixed-point float formatter ---- */
+
+static const char tka_digits200[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+int tka_fmt_i64(char *dst, int64_t v)
+{
+    char tmp[24];
+    char *p = tmp + sizeof(tmp);
+    uint64_t u;
+    int neg = (v < 0);
+    int n;
+    u = neg ? (0ULL - (uint64_t)v) : (uint64_t)v;
+    while (u >= 100ULL) {
+        uint32_t q = (uint32_t)(u % 100ULL) * 2u;
+        u /= 100ULL;
+        p -= 2;
+        p[0] = tka_digits200[q];
+        p[1] = tka_digits200[q + 1u];
+    }
+    if (u >= 10ULL) {
+        uint32_t q = (uint32_t)u * 2u;
+        p -= 2;
+        p[0] = tka_digits200[q];
+        p[1] = tka_digits200[q + 1u];
+    } else {
+        *--p = (char)('0' + (int)u);
+    }
+    if (neg)
+        *--p = '-';
+    n = (int)((tmp + sizeof(tmp)) - p);
+    memcpy(dst, p, (size_t)n);
+    return n;
+}
+
+int tka_fmt_fixed(char *dst, size_t cap, double d, int prec)
+{
+    static const double pow10d[7] = { 1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0 };
+    static const uint64_t pow10u[7] = { 1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL };
+    if (tki_likely(prec >= 0 && prec <= 6 && isfinite(d) && fabs(d) < 1e12 && cap >= 48u)) {
+        double ad = fabs(d);
+        double scaled = ad * pow10d[prec];
+        double fl = floor(scaled);
+        double frac = scaled - fl;
+        if (tki_likely(fabs(frac - 0.5) > 1e-7)) {
+            uint64_t rounded = (uint64_t)(fl + (frac >= 0.5 ? 1.0 : 0.0));
+            uint64_t scale = pow10u[prec];
+            uint64_t ip = rounded / scale;
+            uint64_t fp = rounded % scale;
+            int n = 0;
+            if (signbit(d))
+                dst[n++] = '-';
+            n += tka_fmt_i64(dst + n, (int64_t)ip);
+            if (prec > 0) {
+                int k;
+                dst[n++] = '.';
+                for (k = prec - 1; k >= 0; k--) {
+                    dst[n + k] = (char)('0' + (int)(fp % 10ULL));
+                    fp /= 10ULL;
+                }
+                n += prec;
+            }
+            return n;
+        }
+    }
+    {
+        int n = snprintf(dst, cap, "%.*f", prec, d);
+        return (n > 0 && (size_t)n < cap) ? n : 0;
+    }
+}
+
+/* ---- Non-escaping packed string array (tka_PackedStrArr) ---- */
+
+static void strarr_dtor(void *payload)
+{
+    tka_PackedStrArr *sa = (tka_PackedStrArr *)payload;
+    if (sa && sa->magic == TKA_STRARR_MAGIC) {
+        free(sa->spans);
+        free(sa->buf);
+        sa->spans = NULL;
+        sa->buf = NULL;
+        sa->magic = 0;
+    }
+}
+
+tka_PackedStrArr *tka_strarr_new(tk_State *L, uint8_t dst_reg)
+{
+    tka_PackedStrArr *sa;
+    tk_Value *top_save;
+    tk_rawcheckstack(L, 2);
+    top_save = L->top;
+    sa = (tka_PackedStrArr *)tk_newuserdatadtor(L, sizeof(tka_PackedStrArr), strarr_dtor);
+    sa->magic = TKA_STRARR_MAGIC;
+    sa->len = 0;
+    sa->cap = 0;
+    sa->spans = NULL;
+    sa->buf = NULL;
+    sa->blen = 0;
+    sa->bcap = 0;
+    sa->ordered = 1;
+    L->stack[L->ci->base + dst_reg] = *(L->top - 1);
+    L->top = top_save;
+    return sa;
+}
+
+void tka_strarr_buf_grow(tk_State *L, tka_PackedStrArr *sa, size_t extra)
+{
+    size_t need = sa->blen + extra;
+    size_t nc = sa->bcap ? sa->bcap : 4096u;
+    char *nb;
+    while (nc < need) {
+        if (nc > ((size_t)-1) / 2u)
+            tki_throw(L, TK_ERRMEM);
+        nc *= 2u;
+    }
+    nb = (char *)realloc(sa->buf, nc);
+    if (!nb)
+        tki_throw(L, TK_ERRMEM);
+    sa->buf = nb;
+    sa->bcap = nc;
+}
+
+static void strarr_grow_spans(tk_State *L, tka_PackedStrArr *sa, uint32_t need)
+{
+    uint32_t nc = sa->cap ? sa->cap : 64u;
+    tka_StrSpan *ns;
+    while (nc < need) {
+        if (nc > 0x3FFFFFFFu)
+            tki_throw(L, TK_ERRMEM);
+        nc *= 2u;
+    }
+    ns = (tka_StrSpan *)realloc(sa->spans, (size_t)nc * sizeof(tka_StrSpan));
+    if (!ns)
+        tki_throw(L, TK_ERRMEM);
+    sa->spans = ns;
+    sa->cap = nc;
+}
+
+static inline uint64_t strspan_prefix(const char *s, uint32_t len)
+{
+    uint64_t p = 0;
+    uint32_t i, m = len < 8u ? len : 8u;
+    for (i = 0; i < m; i++)
+        p |= ((uint64_t)(unsigned char)s[i]) << (56u - i * 8u);
+    return p;
+}
+
+void tka_strarr_commit(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint32_t off, uint32_t len)
+{
+    tka_StrSpan *sp;
+    if (tki_unlikely(idx1 < 1 || idx1 > 0x3FFFFFFFLL))
+        tka_packed_bounds_err(L, (double)idx1, sa->len);
+    if (tki_likely((uint32_t)idx1 == sa->len + 1u)) {
+        if (tki_unlikely(sa->len == sa->cap))
+            strarr_grow_spans(L, sa, sa->len + 1u);
+        sp = &sa->spans[sa->len++];
+    } else if ((uint32_t)(idx1 - 1) < sa->len) {
+        sa->ordered = 0;
+        sp = &sa->spans[idx1 - 1];
+    } else {
+        uint32_t ni = (uint32_t)idx1;
+        uint32_t k;
+        sa->ordered = 0;
+        if (ni > sa->cap)
+            strarr_grow_spans(L, sa, ni);
+        for (k = sa->len; k < ni - 1u; k++) {
+            sa->spans[k].prefix = 0;
+            sa->spans[k].off = 0xFFFFFFFFu;
+            sa->spans[k].len = 0;
+        }
+        sa->len = ni;
+        sp = &sa->spans[ni - 1u];
+    }
+    sp->off = off;
+    sp->len = len;
+    sp->prefix = (len > 0) ? strspan_prefix(sa->buf + off, len) : 0ULL;
+}
+
+void tka_strarr_set_str(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, const tk_Value *v)
+{
+    if (tki_likely(v->tag == TKI_TSTRING)) {
+        const tki_String *s = tki_strv(v);
+        uint32_t off = (uint32_t)sa->blen;
+        if (tki_unlikely(sa->bcap - sa->blen < s->len))
+            tka_strarr_buf_grow(L, sa, s->len);
+        memcpy(sa->buf + off, tki_strdata(s), s->len);
+        sa->blen += s->len;
+        tka_strarr_commit(L, sa, idx1, off, s->len);
+    } else if (v->tag == TKI_TNIL) {
+        if (idx1 >= 1 && (uint64_t)(idx1 - 1) < (uint64_t)sa->len) {
+            sa->spans[idx1 - 1].off = 0xFFFFFFFFu;
+            sa->spans[idx1 - 1].len = 0;
+            sa->spans[idx1 - 1].prefix = 0;
+            sa->ordered = 0;
+            while (sa->len > 0 && sa->spans[sa->len - 1u].off == 0xFFFFFFFFu)
+                sa->len--;
+        }
+    } else {
+        tkL_error(L, "expected string for packed string array");
+    }
+}
+
+void tka_strarr_set_cat(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint8_t b, uint8_t c, uint32_t frame_top)
+{
+    tk_Value *base = L->stack + L->ci->base;
+    int n = (int)c - (int)b + 1, i;
+    uint32_t off = (uint32_t)sa->blen;
+    size_t saved_blen = sa->blen;
+
+    for (i = 0; i < n; i++) {
+        const tk_Value *v = base + b + i;
+        if (v->tag == TKI_TSTRING) {
+            const tki_String *s = tki_strv(v);
+            if (tki_unlikely(sa->bcap - sa->blen < s->len))
+                tka_strarr_buf_grow(L, sa, s->len);
+            memcpy(sa->buf + sa->blen, tki_strdata(s), s->len);
+            sa->blen += s->len;
+        } else if (v->tag == TKI_TNUMBER) {
+            double d = v->u.num;
+            int64_t iv;
+            if (tki_unlikely(sa->bcap - sa->blen < TKI_MAXNUM2STR))
+                tka_strarr_buf_grow(L, sa, TKI_MAXNUM2STR);
+            if (d >= -4503599627370496.0 && d <= 4503599627370496.0 &&
+                (iv = (int64_t)d, (double)iv == d) && (d != 0.0 || !signbit(d))) {
+                sa->blen += (size_t)tka_fmt_i64(sa->buf + sa->blen, iv);
+            } else {
+                sa->blen += (size_t)tki_num2str(sa->buf + sa->blen, d);
+            }
+        } else {
+            /* Metamethod / error fallback: restore blen, run tki_concat, store result string. */
+            sa->blen = saved_blen;
+            L->top = base + c + 1;
+            tki_concat(L, n);
+            base = L->stack + L->ci->base;
+            tka_strarr_set_str(L, sa, idx1, base + b);
+            L->top = base + (frame_top > L->ci->top - L->ci->base ? frame_top : L->ci->top - L->ci->base);
+            tka_gccheck(L);
+            return;
+        }
+    }
+    tka_strarr_commit(L, sa, idx1, off, (uint32_t)(sa->blen - off));
+}
+
+void tka_strarr_get(tk_State *L, const tka_PackedStrArr *sa, int64_t idx1, tk_Value *dst)
+{
+    if (tki_likely(idx1 >= 1 && (uint64_t)(idx1 - 1) < (uint64_t)sa->len)) {
+        const tka_StrSpan *sp = &sa->spans[idx1 - 1];
+        if (tki_likely(sp->off != 0xFFFFFFFFu)) {
+            tki_String *ts = tki_newlstr(L, sa->buf + sp->off, sp->len);
+            tki_setstr(dst, ts);
+            tka_gccheck(L);
+            return;
+        }
+    }
+    tki_setnil(dst);
+}
+
+double tka_strarr_elem_len(tk_State *L, const tka_PackedStrArr *sa, int64_t idx1)
+{
+    if (tki_likely(idx1 >= 1 && (uint64_t)(idx1 - 1) < (uint64_t)sa->len)) {
+        const tka_StrSpan *sp = &sa->spans[idx1 - 1];
+        if (tki_likely(sp->off != 0xFFFFFFFFu))
+            return (double)sp->len;
+    }
+    tki_runerror(L, "attempt to get length of a nil value");
+    return 0.0;
+}
+
+static uint32_t strarr_eff_len(const tka_PackedStrArr *sa)
+{
+    uint32_t i;
+    if (tki_likely(sa->ordered))
+        return sa->len;
+    for (i = 0; i < sa->len; i++) {
+        if (sa->spans[i].off == 0xFFFFFFFFu)
+            return i;
+    }
+    return sa->len;
+}
+
+void tka_strarr_joined(tk_State *L, const tka_PackedStrArr *sa, const tk_Value *sepv, tk_Value *dst)
+{
+    const char *sep = "";
+    size_t lsep = 0, total = 0;
+    uint32_t n = strarr_eff_len(sa), i;
+    tki_String *r;
+    char *p;
+
+    if (sepv && sepv->tag != TKI_TNIL) {
+        if (tki_unlikely(sepv->tag != TKI_TSTRING))
+            tkL_error(L, "bad argument #2 to 'joined' (string expected)");
+        sep = tki_strdata(tki_strv(sepv));
+        lsep = tki_strv(sepv)->len;
+    }
+    if (n == 0) {
+        tki_setstr(dst, tki_newlstr(L, "", 0));
+        return;
+    }
+    if (lsep == 0 && sa->ordered && sa->blen > 0) {
+        tki_gccheck(L);
+        tki_setstr(dst, tki_newlstr(L, sa->buf, sa->blen));
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        total += sa->spans[i].len + (i + 1u < n ? lsep : 0u);
+        if (tki_unlikely(total >= 0x7FFFFFFFu))
+            tki_throw(L, TK_ERRMEM);
+    }
+    if (total == 0) {
+        tki_setstr(dst, tki_newlstr(L, "", 0));
+        return;
+    }
+    tki_gccheck(L);
+    if (total > TKI_MAXSMALL) {
+        r = tki_strbegin(L, total);
+        p = tki_strdata(r);
+    } else {
+        r = NULL;
+        p = tki_sbreserve(L, total);
+    }
+    for (i = 0; i < n; i++) {
+        const tka_StrSpan *sp = &sa->spans[i];
+        if (sp->len > 0) {
+            memcpy(p, sa->buf + sp->off, sp->len);
+            p += sp->len;
+        }
+        if (i + 1u < n && lsep > 0) {
+            memcpy(p, sep, lsep);
+            p += lsep;
+        }
+    }
+    if (r) {
+        r = tki_strend(L, r);
+    } else {
+        tki_sbadvance(L->g, total);
+        r = tki_sbfinish(L);
+    }
+    tki_setstr(dst, r);
+}
+
+static inline int strspan_less(const char *buf, const tka_StrSpan *a, const tka_StrSpan *b)
+{
+    if (a->prefix != b->prefix)
+        return a->prefix < b->prefix;
+    {
+        uint32_t m = a->len < b->len ? a->len : b->len;
+        if (m > 0) {
+            int r = memcmp(buf + a->off, buf + b->off, m);
+            if (r != 0)
+                return r < 0;
+        }
+        return a->len < b->len;
+    }
+}
+
+static void strspan_ins(const char *buf, tka_StrSpan *a, uint32_t lo, uint32_t hi)
+{
+    uint32_t i, j;
+    for (i = lo + 1u; i <= hi; i++) {
+        tka_StrSpan v = a[i];
+        j = i;
+        while (j > lo && strspan_less(buf, &v, &a[j - 1u])) {
+            a[j] = a[j - 1u];
+            j--;
+        }
+        a[j] = v;
+    }
+}
+
+static void strspan_sift(const char *buf, tka_StrSpan *a, uint32_t lo, uint32_t count, uint32_t root)
+{
+    for (;;) {
+        uint32_t child = 2u * root + 1u, big = root;
+        if (child >= count) return;
+        if (strspan_less(buf, &a[lo + big], &a[lo + child])) big = child;
+        if (child + 1u < count && strspan_less(buf, &a[lo + big], &a[lo + child + 1u])) big = child + 1u;
+        if (big == root) return;
+        { tka_StrSpan tmp = a[lo + root]; a[lo + root] = a[lo + big]; a[lo + big] = tmp; }
+        root = big;
+    }
+}
+
+static void strspan_heap(const char *buf, tka_StrSpan *a, uint32_t lo, uint32_t hi)
+{
+    uint32_t count = hi - lo + 1u, i;
+    for (i = count / 2u; i-- > 0;) strspan_sift(buf, a, lo, count, i);
+    for (i = count - 1u; i > 0; i--) {
+        tka_StrSpan tmp = a[lo]; a[lo] = a[lo + i]; a[lo + i] = tmp;
+        strspan_sift(buf, a, lo, i, 0);
+    }
+}
+
+static void strspan_quick(const char *buf, tka_StrSpan *a, uint32_t lo, uint32_t hi, uint32_t budget)
+{
+    while (lo < hi) {
+        uint32_t mid, i, j, piv;
+        tka_StrSpan pv, tmp;
+        if (hi - lo <= 20u) { strspan_ins(buf, a, lo, hi); return; }
+        if (budget == 0) { strspan_heap(buf, a, lo, hi); return; }
+        if (strspan_less(buf, &a[hi], &a[lo])) { tmp = a[lo]; a[lo] = a[hi]; a[hi] = tmp; }
+        mid = lo + ((hi - lo) >> 1);
+        if (strspan_less(buf, &a[mid], &a[lo])) { tmp = a[mid]; a[mid] = a[lo]; a[lo] = tmp; }
+        else if (strspan_less(buf, &a[hi], &a[mid])) { tmp = a[mid]; a[mid] = a[hi]; a[hi] = tmp; }
+        piv = hi - 1u;
+        tmp = a[mid]; a[mid] = a[piv]; a[piv] = tmp;
+        pv = a[piv];
+        i = lo; j = piv;
+        for (;;) {
+            while (strspan_less(buf, &a[++i], &pv)) {}
+            while (strspan_less(buf, &pv, &a[--j])) {}
+            if (j < i) break;
+            tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+        }
+        tmp = a[piv]; a[piv] = a[i]; a[i] = tmp;
+        budget = (budget >> 1) + (budget >> 2);
+        if (i - lo < hi - i) {
+            if (i > lo) strspan_quick(buf, a, lo, i - 1u, budget);
+            lo = i + 1u;
+        } else {
+            strspan_quick(buf, a, i + 1u, hi, budget);
+            if (i == 0) return;
+            hi = i - 1u;
+        }
+    }
+}
+
+void tka_strarr_sort(tka_PackedStrArr *sa)
+{
+    uint32_t n;
+    if (!sa)
+        return;
+    n = strarr_eff_len(sa);
+    if (n <= 1u)
+        return;
+    sa->ordered = 0;
+    strspan_quick(sa->buf, sa->spans, 0u, n - 1u, n);
+}
+
+/* ---- Loop StringBuilder (tka_StrBuf, longjmp-safe via GC userdata on >4KB overflow) ---- */
+
+typedef struct tka_SbOverflow {
+    char *ptr;
+} tka_SbOverflow;
+
+static void sboverflow_dtor(void *payload)
+{
+    tka_SbOverflow *o = (tka_SbOverflow *)payload;
+    if (o && o->ptr) {
+        free(o->ptr);
+        o->ptr = NULL;
+    }
+}
+
+void tka_strbuf_grow(tk_State *L, tka_StrBuf *sb, size_t extra)
+{
+    size_t need = sb->len + extra;
+    size_t nc = sb->cap ? sb->cap * 2u : 8192u;
+    char *nb;
+    while (nc < need) {
+        if (nc > ((size_t)-1) / 2u)
+            tki_throw(L, TK_ERRMEM);
+        nc *= 2u;
+    }
+    nb = (char *)malloc(nc);
+    if (!nb)
+        tki_throw(L, TK_ERRMEM);
+    if (sb->len > 0)
+        memcpy(nb, sb->data, sb->len);
+    /* Root heap block in base[root_reg] via GC userdata so neither GC nor longjmp can leak or UAF it. */
+    {
+        tk_Value *top_save;
+        tka_SbOverflow *ov;
+        tk_rawcheckstack(L, 2);
+        top_save = L->top;
+        ov = (tka_SbOverflow *)tk_newuserdatadtor(L, sizeof(tka_SbOverflow), sboverflow_dtor);
+        ov->ptr = nb;
+        L->stack[L->ci->base + sb->root_reg] = *(L->top - 1);
+        L->top = top_save;
+    }
+    sb->data = nb;
+    sb->cap = nc;
+}
+
+int tka_strbuf_append_val(tk_State *L, tka_StrBuf *sb, const tk_Value *v)
+{
+    if (v->tag == TKI_TSTRING) {
+        const tki_String *s = tki_strv(v);
+        tka_strbuf_append_lit(L, sb, tki_strdata(s), s->len);
+        return 1;
+    }
+    if (v->tag == TKI_TNUMBER) {
+        double d = v->u.num;
+        int64_t iv;
+        if (tki_unlikely(sb->cap - sb->len < TKI_MAXNUM2STR))
+            tka_strbuf_grow(L, sb, TKI_MAXNUM2STR);
+        if (d >= -4503599627370496.0 && d <= 4503599627370496.0 &&
+            (iv = (int64_t)d, (double)iv == d) && (d != 0.0 || !signbit(d))) {
+            sb->len += (size_t)tka_fmt_i64(sb->data + sb->len, iv);
+        } else {
+            sb->len += (size_t)tki_num2str(sb->data + sb->len, d);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void tka_strbuf_finish(tk_State *L, tka_StrBuf *sb, tk_Value *dst)
+{
+    tki_String *ts = tki_newlstr(L, sb->data, sb->len);
+    tki_setstr(dst, ts);
+    tka_gccheck(L);
+}
+
+/* ---- Specialized non-escaping hash maps (tka_NumMap & tka_StrMap) ---- */
+
+void tka_map_nan_err(tk_State *L)
+{
+    tki_runerror(L, "table index is NaN");
+    abort();
+}
+
+void tka_map_nil_err(tk_State *L)
+{
+    tki_runerror(L, "table index is nil");
+    abort();
+}
+
+static void nummap_dtor(void *payload)
+{
+    tka_NumMap *m = (tka_NumMap *)payload;
+    if (m && m->magic == TKA_NUMMAP_MAGIC) {
+        free(m->entries);
+        m->entries = NULL;
+        m->magic = 0;
+    }
+}
+
+tka_NumMap *tka_nummap_new(tk_State *L, uint8_t dst_reg)
+{
+    tka_NumMap *m;
+    tk_Value *top_save;
+    tk_rawcheckstack(L, 2);
+    top_save = L->top;
+    m = (tka_NumMap *)tk_newuserdatadtor(L, sizeof(tka_NumMap), nummap_dtor);
+    m->magic = TKA_NUMMAP_MAGIC;
+    m->mask = 0;
+    m->count = 0;
+    m->used = 0;
+    m->entries = NULL;
+    L->stack[L->ci->base + dst_reg] = *(L->top - 1);
+    L->top = top_save;
+    tka_gccheck(L);
+    return m;
+}
+
+void tka_nummap_grow(tk_State *L, tka_NumMap *m)
+{
+    uint32_t ocap = m->entries ? (m->mask + 1u) : 0u;
+    uint32_t ncap = 16u;
+    uint32_t need = (m->count + 1u) * 2u;
+    tka_NumMapEnt *ne;
+    uint32_t i, nmask;
+    while (ncap < need) {
+        if (ncap >= (1u << 28))
+            tki_throw(L, TK_ERRMEM);
+        ncap <<= 1;
+    }
+    ne = (tka_NumMapEnt *)malloc((size_t)ncap * sizeof(tka_NumMapEnt));
+    if (!ne)
+        tki_throw(L, TK_ERRMEM);
+    for (i = 0; i < ncap; i++)
+        ne[i].kbits = TKA_NMAP_EMPTY;
+    nmask = ncap - 1u;
+    for (i = 0; i < ocap; i++) {
+        uint64_t kb = m->entries[i].kbits;
+        if (kb != TKA_NMAP_EMPTY && kb != TKA_NMAP_TOMB) {
+            uint64_t x = kb;
+            uint32_t idx;
+            x ^= x >> 32;
+            x *= 0xD6E8FEB86659FD93ULL;
+            x ^= x >> 32;
+            idx = (uint32_t)x & nmask;
+            while (ne[idx].kbits != TKA_NMAP_EMPTY)
+                idx = (idx + 1u) & nmask;
+            ne[idx].kbits = kb;
+            ne[idx].val = m->entries[i].val;
+        }
+    }
+    free(m->entries);
+    m->entries = ne;
+    m->mask = nmask;
+    m->used = m->count;
+}
+
+static void strmap_dtor(void *payload)
+{
+    tka_StrMap *m = (tka_StrMap *)payload;
+    if (m && m->magic == TKA_STRMAP_MAGIC) {
+        free(m->entries);
+        m->entries = NULL;
+        m->magic = 0;
+    }
+}
+
+tka_StrMap *tka_strmap_new(tk_State *L, uint8_t dst_reg)
+{
+    tka_StrMap *m;
+    tki_Udata *u;
+    tki_Table *anchor;
+    tk_Value *top_save;
+    tk_rawcheckstack(L, 3);
+    top_save = L->top;
+    m = (tka_StrMap *)tk_newuserdatadtor(L, sizeof(tka_StrMap), strmap_dtor);
+    m->magic = TKA_STRMAP_MAGIC;
+    m->mask = 0;
+    m->count = 0;
+    m->used = 0;
+    m->entries = NULL;
+    m->anchor = NULL;
+    m->anchor_len = 0;
+    u = tki_udv(L->top - 1);
+    anchor = tki_newtable(L, 16, 0);
+    u->meta = anchor;
+    tki_barrierobj(L->g, &u->h, &anchor->h);
+    m->anchor = anchor;
+    L->stack[L->ci->base + dst_reg] = *(L->top - 1);
+    L->top = top_save;
+    tka_gccheck(L);
+    return m;
+}
+
+static void strmap_compact_anchor(tk_State *L, tka_StrMap *m)
+{
+    tki_Table *a = m->anchor;
+    uint32_t cap = m->entries ? (m->mask + 1u) : 0u;
+    uint32_t i, n = 0;
+    if (m->count > a->asize) {
+        uint32_t ns = a->asize ? a->asize : 16u;
+        while (ns < m->count) ns <<= 1;
+        tki_resize(L, a, ns, 0);
+    }
+    for (i = 0; i < cap; i++) {
+        tki_String *ek = m->entries[i].key;
+        if (ek != NULL && ek != TKA_SMAP_TOMB) {
+            tki_setstr(&a->array[n++], ek);
+            tki_barrierobj(L->g, &a->h, &ek->h);
+        }
+    }
+    for (i = n; i < m->anchor_len && i < a->asize; i++)
+        tki_setnil(&a->array[i]);
+    m->anchor_len = n;
+}
+
+void tka_strmap_anchor_grow(tk_State *L, tka_StrMap *m, tki_String *k)
+{
+    tki_Table *a = m->anchor;
+    if (m->anchor_len > m->count * 2u + 64u) {
+        strmap_compact_anchor(L, m);
+        return; /* k is already in m->entries and was just anchored by compaction */
+    }
+    tki_resize(L, a, a->asize ? a->asize * 2u : 32u, 0);
+    tki_setstr(&a->array[m->anchor_len++], k);
+    tki_barrierobj(L->g, &a->h, &k->h);
+}
+
+void tka_strmap_grow(tk_State *L, tka_StrMap *m)
+{
+    uint32_t ocap = m->entries ? (m->mask + 1u) : 0u;
+    uint32_t ncap = 16u;
+    uint32_t need = (m->count + 1u) * 2u;
+    tka_StrMapEnt *ne;
+    uint32_t i, nmask;
+    while (ncap < need) {
+        if (ncap >= (1u << 28))
+            tki_throw(L, TK_ERRMEM);
+        ncap <<= 1;
+    }
+    ne = (tka_StrMapEnt *)calloc((size_t)ncap, sizeof(tka_StrMapEnt));
+    if (!ne)
+        tki_throw(L, TK_ERRMEM);
+    nmask = ncap - 1u;
+    for (i = 0; i < ocap; i++) {
+        tki_String *ek = m->entries[i].key;
+        if (ek != NULL && ek != TKA_SMAP_TOMB) {
+            uint32_t idx = ek->hash & nmask;
+            while (ne[idx].key != NULL)
+                idx = (idx + 1u) & nmask;
+            ne[idx].key = ek;
+            ne[idx].val = m->entries[i].val;
+        }
+    }
+    free(m->entries);
+    m->entries = ne;
+    m->mask = nmask;
+    m->used = m->count;
+    if (m->anchor_len > m->count * 2u + 64u)
+        strmap_compact_anchor(L, m);
 }

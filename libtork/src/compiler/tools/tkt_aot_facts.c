@@ -74,6 +74,14 @@ static uint8_t ty_to_tir_ext(K *k, Ty *t, const Class *const *cls_ptrs, uint32_t
                         if (vt->u.cls.c && vt->u.cls.c->is_value)
                             return TKT_TIR_PACKED_ARRAY;
                     }
+                } else if (vt && vt->k == K_NUMBER) {
+                    if (out_cls) *out_cls = TKT_PACKED_SID_DOUBLE;
+                    if (out_is_arr) *out_is_arr = 1;
+                    return TKT_TIR_PACKED_ARRAY;
+                } else if (vt && vt->k == K_INT) {
+                    if (out_cls) *out_cls = TKT_PACKED_SID_INT;
+                    if (out_is_arr) *out_is_arr = 1;
+                    return TKT_TIR_PACKED_ARRAY;
                 }
             }
         }
@@ -321,7 +329,10 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
                     goto oom;
                 tkt_where(&target->S, td->pos, &line, &col);
                 cf->linedefined = (uint32_t)line;
+                cf->parent_class = -1;
                 cf->has_open_parent = td->cls->openparent != 0;
+                cf->has_deinit = (td->cls->decl && td->cls->decl->info && td->cls->decl->info->hasdeinit) ? 1 : 0;
+                cf->has_sub = (td->cls->decl && td->cls->decl->info && td->cls->decl->info->hassub) ? 1 : 0;
                 cf->is_value = td->cls->is_value != 0;
                 cf->is_public = td->ispublic != 0;
                 cf->is_leaf = cf->is_value || (!cf->has_open_parent && !class_is_subclassed(K, td->cls));
@@ -331,14 +342,19 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
         }
     }
 
-    /* 1b. Populate fields and methods for each exported class. */
+    /* 1b. Populate parent links, fields, and methods for each exported class. */
     for (ci = 0; ci < out->nclasses; ci++) {
         const Class *cls = cls_ptrs[ci];
         tkt_AotClassFact *cf = &out->classes[ci];
         uint32_t mi, nf = 0, nm = 0;
+        if (cls->parent) {
+            cf->parent_class = find_class_idx(cls_ptrs, out->nclasses, cls->parent);
+            if (cf->parent_class < 0)
+                cf->has_open_parent = 1; /* external parent */
+        }
         for (mi = 0; mi < cls->nmem; mi++) {
             if (cls->mems[mi].kind == M_PROP) nf++;
-            else if (cls->mems[mi].kind == M_METHOD) nm++;
+            else if (cls->mems[mi].kind == M_METHOD || cls->mems[mi].kind == M_INIT) nm++;
         }
         if (nf > 0) {
             cf->fields = (tkt_AotFieldFact *)calloc(nf, sizeof(tkt_AotFieldFact));
@@ -355,14 +371,14 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
                 if (!ff->name)
                     goto oom;
                 ff->ty = ty_to_tir_ext(K, m->t, cls_ptrs, out->nclasses, &ncls, NULL);
-                ff->nested_class = (ff->ty == TKT_TIR_STRUCT) ? ncls : -1;
+                ff->nested_class = (ncls >= 0 && (ff->ty == TKT_TIR_STRUCT || ff->ty == TKT_TIR_TABLE)) ? ncls : -1;
                 if (m->m && m->m->value)
                     extract_const_default(m->m->value, ff);
                 cf->nfields++;
             }
         }
         if (!cf->is_value && cf->is_leaf && cls->parent == NULL && cf->nfields > 0 &&
-            (!cls->decl || !cls->decl->info || (!cls->decl->info->hasdeinit && !cls->decl->info->hassub))) {
+            !cf->has_deinit && !cf->has_sub) {
             uint32_t fi;
             int ok = 1;
             for (fi = 0; fi < cf->nfields; fi++) {
@@ -383,10 +399,10 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
                 const Mem *m = &cls->mems[mi];
                 tkt_AotMethodFact *mf;
                 unsigned mline = 0, mcol = 0;
-                if (m->kind != M_METHOD || !m->name || !m->m || !m->m->f)
+                if ((m->kind != M_METHOD && m->kind != M_INIT) || !m->name || !m->m || !m->m->f)
                     continue;
                 mf = &cf->methods[cf->nmethods];
-                mf->name = dup_cstr(m->name->s);
+                mf->name = dup_cstr(m->kind == M_INIT ? "__init" : m->name->s);
                 if (!mf->name)
                     goto oom;
                 tkt_where(&target->S, m->m->f->pos, &mline, &mcol);
@@ -485,8 +501,8 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
         }
     }
 
-    /* 4. Export local typed array hints (`var xs: [ValueClass] = []`) for packed-array lowering. */
-    if (K->vars.k && out->nclasses > 0) {
+    /* 4. Export local typed array hints (`var xs: [ValueClass|Double|Int] = []`) for packed-array lowering. */
+    if (K->vars.k) {
         uint32_t slot;
         for (slot = 0; slot <= K->vars.mask; slot++) {
             const tkc_Local *loc = (const tkc_Local *)K->vars.k[slot];
@@ -497,7 +513,7 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
             if (!loc || !v || v->file != target)
                 continue;
             (void)ty_to_tir_ext(K, v->decl ? v->decl : v->t, cls_ptrs, out->nclasses, &acls, &is_arr);
-            if (!is_arr || acls < 0)
+            if (!is_arr || !tkt_packed_is_valid(acls))
                 continue;
             tkt_where(&target->S, v->defpos, &line, &col);
             if (line == 0)

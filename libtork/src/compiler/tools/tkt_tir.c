@@ -808,6 +808,8 @@ void tkt_tir_free(tkt_TirModule *m)
         free(p->call_labels);
         free(p->insts);
         free(p->blocks);
+        free(p->loops);
+        free(p->inst_bce);
     }
     free(m->protos);
     for (i = 0; i < m->nexterns; i++) {

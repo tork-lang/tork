@@ -147,9 +147,15 @@ static void emit_c_field_name(Buf *b, const char *name)
 static uint32_t struct_type_hash(const tkt_TirModule *m, int16_t sid)
 {
     uint32_t h = 2166136261u;
-    const tkt_TirStruct *st = &m->structs[sid];
-    const char *p = st->name ? st->name : "";
+    const tkt_TirStruct *st;
+    const char *p;
     uint32_t i;
+    if (tkt_packed_is_double(sid))
+        return 0x444F5542u; /* TKA_HASH_DOUBLE ('DOUB') */
+    if (tkt_packed_is_int(sid))
+        return 0x494E5436u; /* TKA_HASH_INT ('INT6') */
+    st = &m->structs[sid];
+    p = st->name ? st->name : "";
     while (*p) { h ^= (uint8_t)*p++; h *= 16777619u; }
     for (i = 0; i < st->nfields; i++) {
         const char *fn = st->fields[i].name ? st->fields[i].name : "";
@@ -158,6 +164,168 @@ static uint32_t struct_type_hash(const tkt_TirModule *m, int16_t sid)
         h *= 16777619u;
     }
     return h ? h : 1u;
+}
+
+static void emit_packed_elem_ctype(Buf *b, int16_t sid)
+{
+    if (tkt_packed_is_double(sid))
+        emitf(b, "double");
+    else if (tkt_packed_is_int(sid))
+        emitf(b, "int64_t");
+    else
+        emitf(b, "tork_s_%d", (int)sid);
+}
+
+static void emit_packed_ops_ptr(Buf *b, int16_t sid)
+{
+    if (tkt_packed_is_double(sid))
+        emitf(b, "&tka_packed_double_ops");
+    else if (tkt_packed_is_int(sid))
+        emitf(b, "&tka_packed_int_ops");
+    else
+        emitf(b, "&s%d_packed_ops", (int)sid);
+}
+
+static const tkt_TirLoop *find_loop_by_prep(const tkt_TirProto *p, uint32_t gidx)
+{
+    uint32_t i;
+    for (i = 0; i < p->nloops; i++) {
+        if (p->loops[i].prep_inst == gidx)
+            return &p->loops[i];
+    }
+    return NULL;
+}
+
+static const tkt_TirLoop *find_loop_by_latch(const tkt_TirProto *p, uint32_t bi, uint8_t idx_reg)
+{
+    uint32_t i;
+    for (i = 0; i < p->nloops; i++) {
+        if (p->loops[i].latch_bb == bi && p->loops[i].idx_reg == idx_reg)
+            return &p->loops[i];
+    }
+    return NULL;
+}
+
+static void emit_loop_decls(Buf *b, const tkt_TirProto *p)
+{
+    uint8_t seen_il[256], seen_pd[256], seen_ai[256], seen_sb[256];
+    uint32_t i, k;
+    memset(seen_il, 0, sizeof seen_il);
+    memset(seen_pd, 0, sizeof seen_pd);
+    memset(seen_ai, 0, sizeof seen_ai);
+    memset(seen_sb, 0, sizeof seen_sb);
+
+    for (i = 0; i < p->nloops; i++) {
+        const tkt_TirLoop *lp = &p->loops[i];
+        if (lp->is_int_ind && !seen_il[lp->idx_reg]) {
+            seen_il[lp->idx_reg] = 1;
+            emitf(b, "    int64_t _il_%u = 0, _ih_%u = 0;\n",
+                  (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+            emitf(b, "    (void)_il_%u; (void)_ih_%u;\n",
+                  (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+        }
+        if (lp->str_acc_ok && !seen_sb[lp->str_acc_reg]) {
+            seen_sb[lp->str_acc_reg] = 1;
+            emitf(b, "    tka_StrBuf _sb_%u;\n    int _sba_%u = 0;\n    (void)_sb_%u; (void)_sba_%u;\n",
+                  (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg,
+                  (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg);
+        }
+        for (k = 0; k < lp->ninv; k++) {
+            uint8_t ar = lp->inv_regs[k];
+            if (!seen_pd[ar]) {
+                seen_pd[ar] = 1;
+                emitf(b, "    ");
+                emit_packed_elem_ctype(b, lp->inv_sids[k]);
+                emitf(b, " *_pd_%u = NULL;\n", (unsigned)ar);
+                emitf(b, "    uint32_t _pl_%u = 0;\n", (unsigned)ar);
+                emitf(b, "    (void)_pd_%u; (void)_pl_%u;\n", (unsigned)ar, (unsigned)ar);
+            }
+        }
+    }
+    for (i = 0; i < p->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[i];
+        if ((in->op == TKT_TIROP_AFORPREP || in->op == TKT_TIROP_GFORPREP) &&
+            in->packed_op == TKT_PACKED_AFOR && !seen_ai[in->a]) {
+            seen_ai[in->a] = 1;
+            emitf(b, "    uint32_t _ai_%u = 0;\n    (void)_ai_%u;\n",
+                  (unsigned)in->a, (unsigned)in->a);
+        }
+    }
+}
+
+static void emit_pa_expr(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p,
+                         uint8_t arr_r, int16_t sid)
+{
+    if (p->reg_pa_struct[arr_r] == sid)
+        emitf(b, "pa_r%u", (unsigned)arr_r);
+    else
+        emitf(b, "tka_packed_check(base + %u, 0x%08xU)",
+              (unsigned)arr_r, (unsigned)struct_type_hash(m, sid));
+}
+
+static int is_tkval_ty(uint8_t ty)
+{
+    return ty == TKT_TIR_ANY || ty == TKT_TIR_TABLE;
+}
+
+static int emit_is_ancestor(const tkt_TirModule *m, int16_t anc, int16_t sid)
+{
+    int steps = 0;
+    if (anc < 0 || sid < 0 || (uint32_t)anc >= m->nstructs || (uint32_t)sid >= m->nstructs)
+        return 0;
+    while (sid >= 0 && (uint32_t)sid < m->nstructs && steps++ < 16) {
+        if (sid == anc)
+            return 1;
+        sid = m->structs[sid].parent_sid;
+    }
+    return 0;
+}
+
+static int find_fast_uv_for_reg(const tkt_TirProto *p, uint8_t r)
+{
+    uint32_t i;
+    uint8_t fi;
+    if (!p->has_fast_abi || p->nfast_uvs == 0 || r < p->nparams)
+        return -1;
+    for (i = 0; i < p->ninsts; i++) {
+        if (p->insts[i].op == TKT_TIROP_UGET && p->insts[i].a == r) {
+            for (fi = 0; fi < p->nfast_uvs; fi++) {
+                if (p->fast_uv_idx[fi] == p->insts[i].b)
+                    return (int)p->insts[i].b;
+            }
+        }
+    }
+    return -1;
+}
+
+static void emit_simple_const_scalar(Buf *b, const tkt_TirSimpleConst *sc)
+{
+    switch (sc->kind) {
+    case TKT_TIR_KNUMBER:
+        emit_double_expr(b, sc->u.num);
+        break;
+    case TKT_TIR_KINTEGER:
+        emit_i64_lit(b, sc->u.i64);
+        break;
+    case TKT_TIR_KTRUE:
+        emitf(b, "1");
+        break;
+    case TKT_TIR_KFALSE:
+        emitf(b, "0");
+        break;
+    case TKT_TIR_KVECTOR:
+        emitf(b, "tka_v3_make((float)");
+        emit_double_expr(b, (double)sc->u.vec[0]);
+        emitf(b, ", (float)");
+        emit_double_expr(b, (double)sc->u.vec[1]);
+        emitf(b, ", (float)");
+        emit_double_expr(b, (double)sc->u.vec[2]);
+        emitf(b, ")");
+        break;
+    default:
+        emitf(b, "0");
+        break;
+    }
 }
 
 static const char *c_type_for_tir(uint8_t ty)
@@ -169,6 +337,8 @@ static const char *c_type_for_tir(uint8_t ty)
     case TKT_TIR_VECTOR:       return "tka_Vec3";
     case TKT_TIR_STRING:       return "const char *";
     case TKT_TIR_PACKED_ARRAY: return "tka_PackedArr *";
+    case TKT_TIR_TABLE:
+    case TKT_TIR_ANY:          return "tk_Value";
     default:                   return "void";
     }
 }
@@ -191,6 +361,8 @@ static const char *reg_prefix(uint8_t ty)
     case TKT_TIR_VECTOR:       return "v_r";
     case TKT_TIR_STRUCT:       return "s_r";
     case TKT_TIR_PACKED_ARRAY: return "pa_r";
+    case TKT_TIR_TABLE:
+    case TKT_TIR_ANY:          return "val_r";
     default:                   return "r";
     }
 }
@@ -284,6 +456,12 @@ static void emit_reload_all_unboxed(Buf *b, const tkt_TirModule *m, const tkt_Ti
 {
     uint32_t r;
     for (r = 0; r < p->maxregs; r++) {
+        if (tkt_packed_is_strarr(p->reg_pa_struct[r]))
+            emitf(b, "%ssa_r%u = tka_strarr_check(base + %u);\n", indent, (unsigned)r, (unsigned)r);
+        else if (tkt_packed_is_nummap(p->reg_pa_struct[r]))
+            emitf(b, "%snm_r%u = tka_nummap_check(base + %u);\n", indent, (unsigned)r, (unsigned)r);
+        else if (tkt_packed_is_strmap(p->reg_pa_struct[r]))
+            emitf(b, "%ssm_r%u = tka_strmap_check(base + %u);\n", indent, (unsigned)r, (unsigned)r);
         if (!p->reg_is_unboxed[r])
             continue;
         switch (p->reg_ty[r]) {
@@ -300,9 +478,9 @@ static void emit_reload_all_unboxed(Buf *b, const tkt_TirModule *m, const tkt_Ti
             emitf(b, "%sv_r%u = tka_v3_from(base + %u);\n", indent, (unsigned)r, (unsigned)r);
             break;
         case TKT_TIR_PACKED_ARRAY:
-            if (p->reg_struct[r] >= 0)
+            if (tkt_packed_is_valid(p->reg_pa_struct[r]))
                 emitf(b, "%spa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
-                      indent, (unsigned)r, (unsigned)r, (unsigned)struct_type_hash(m, p->reg_struct[r]));
+                      indent, (unsigned)r, (unsigned)r, (unsigned)struct_type_hash(m, p->reg_pa_struct[r]));
             break;
         case TKT_TIR_STRUCT:
             if (p->reg_struct[r] >= 0) {
@@ -344,6 +522,400 @@ static void emit_read_scalar(Buf *b, const tkt_TirProto *p, uint8_t r, uint8_t w
     }
 }
 
+static void emit_packed_elem_lval(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p,
+                                  uint32_t gidx, const tkt_TirInst *in)
+{
+    const tkt_TirInstBce *ib = p->inst_bce ? &p->inst_bce[gidx] : NULL;
+    int zbase = tkt_packed_is_zero_based(in->struct_id);
+
+    if (ib && ib->hoist && (in->flags & TKT_TIR_F_NO_BOUNDS)) {
+        if (ib->kind == 1u) {
+            emitf(b, "_pd_%u[(size_t)(_il_%u - 1)]", (unsigned)in->b, (unsigned)ib->idx_reg);
+            return;
+        }
+        if (ib->kind == 2u) {
+            emitf(b, "_pd_%u[(size_t)((int64_t)", (unsigned)in->b);
+            emit_read_scalar(b, p, ib->row_reg, TKT_TIR_DOUBLE);
+            emitf(b, " + _il_%u)]", (unsigned)ib->idx_reg);
+            return;
+        }
+        if (ib->kind == 3u) {
+            emitf(b, "_pd_%u[(size_t)_il_%u]", (unsigned)in->b, (unsigned)ib->idx_reg);
+            return;
+        }
+    }
+
+    if (ib && ib->hoist) {
+        emitf(b, "_pd_%u[", (unsigned)in->b);
+    } else {
+        emitf(b, "((");
+        emit_packed_elem_ctype(b, in->struct_id);
+        emitf(b, " *)");
+        emit_pa_expr(b, m, p, in->b, in->struct_id);
+        emitf(b, "->data)[");
+    }
+    if (in->op == TKT_TIROP_TGETN || in->op == TKT_TIROP_TSETN) {
+        if (zbase) {
+            emitf(b, "tka_packed_idx0_i64(L, ");
+            emit_pa_expr(b, m, p, in->b, in->struct_id);
+            emitf(b, ", %uLL)", (unsigned)in->c + 1u);
+        } else {
+            emitf(b, "tka_packed_idx_u(L, ");
+            emit_pa_expr(b, m, p, in->b, in->struct_id);
+            emitf(b, ", %uU)", (unsigned)in->c + 1u);
+        }
+    } else {
+        int idx_is_i64 = (p->reg_is_unboxed[in->c] && p->reg_ty[in->c] == TKT_TIR_INT) ||
+                         (p->has_fast_abi && scalar_mask_has(p, in->c, TKT_TIR_INT) && !scalar_mask_has(p, in->c, TKT_TIR_DOUBLE));
+        if (zbase)
+            emitf(b, "%s(L, ", idx_is_i64 ? "tka_packed_idx0_i64" : "tka_packed_idx0");
+        else
+            emitf(b, "%s(L, ", idx_is_i64 ? "tka_packed_idx_i64" : "tka_packed_idx");
+        emit_pa_expr(b, m, p, in->b, in->struct_id);
+        emitf(b, ", ");
+        emit_read_scalar(b, p, in->c, idx_is_i64 ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+        emitf(b, ")");
+    }
+    emitf(b, "]");
+}
+
+static const tkt_TirLoop *find_enclosing_boxed_int_loop(const tkt_TirProto *p, uint32_t bb, uint8_t reg)
+{
+    uint32_t i;
+    for (i = 0; i < p->nloops; i++) {
+        const tkt_TirLoop *lp = &p->loops[i];
+        if (lp->is_int_ind && lp->boxed_idx && lp->idx_reg == reg &&
+            bb >= lp->header_bb && bb <= lp->latch_bb)
+            return lp;
+    }
+    return NULL;
+}
+
+static void emit_int_acc_operand(Buf *b, const tkt_TirLoop *lp, uint8_t reg, const uint8_t *is_acc)
+{
+    if (reg == lp->idx_reg)
+        emitf(b, "_il_%u", (unsigned)reg);
+    else if (is_acc[reg])
+        emitf(b, "_ia_%u", (unsigned)reg);
+    else
+        emitf(b, "_it_%u", (unsigned)reg);
+}
+
+static void emit_int_acc_fast_loop(Buf *b, const tkt_TirProto *p, const tkt_TirInst *prep,
+                                   const tkt_TirLoop *lp)
+{
+    const tkt_TirBlock *blk = &p->blocks[lp->header_bb];
+    uint8_t is_acc[256], seen_tmp[256];
+    uint32_t ii, k;
+
+    memset(is_acc, 0, sizeof is_acc);
+    memset(seen_tmp, 0, sizeof seen_tmp);
+    for (k = 0; k < lp->nacc; k++)
+        is_acc[lp->acc_regs[k]] = 1;
+
+    emitf(b, "    {\n");
+    for (k = 0; k < lp->nacc; k++) {
+        uint8_t r = lp->acc_regs[k];
+        emitf(b, "        int64_t _ia_%u = (int64_t)d_r%u;\n", (unsigned)r, (unsigned)r);
+    }
+    emitf(b, "        uint64_t _trips = (uint64_t)(_ih_%u - _il_%u) + 1ULL;\n",
+          (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+    emitf(b, "        if (tki_likely(");
+    for (k = 0; k < lp->nacc; k++) {
+        uint8_t r = lp->acc_regs[k];
+        uint64_t max_trips = 2251799813685248ULL / lp->acc_max_delta[k];
+        if (k > 0)
+            emitf(b, " && ");
+        emitf(b, "(double)_ia_%u == d_r%u && fabs(d_r%u) <= 2251799813685248.0 && _trips <= %lluULL",
+              (unsigned)r, (unsigned)r, (unsigned)r, (unsigned long long)max_trips);
+    }
+    emitf(b, ")) {\n");
+    for (ii = 0; ii + 1u < blk->ninsts; ii++) {
+        uint8_t dst = p->insts[blk->first_inst + ii].a;
+        if (!is_acc[dst] && !seen_tmp[dst]) {
+            seen_tmp[dst] = 1;
+            emitf(b, "            int64_t _it_%u = 0;\n", (unsigned)dst);
+        }
+    }
+    emitf(b, "            for (; _il_%u <= _ih_%u; _il_%u++) {\n",
+          (unsigned)lp->idx_reg, (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+    for (ii = 0; ii + 1u < blk->ninsts; ii++) {
+        const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+        emitf(b, "                ");
+        emit_int_acc_operand(b, lp, in->a, is_acc);
+        emitf(b, " = ");
+        switch (in->op) {
+        case TKT_TIROP_MODK:
+            emitf(b, "_il_%u %% ", (unsigned)in->b);
+            emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+            break;
+        case TKT_TIROP_KNUM:
+            emit_i64_lit(b, (int64_t)in->imm);
+            break;
+        case TKT_TIROP_KCONST:
+            emit_i64_lit(b, p->consts[in->imm].kind == TKT_TIR_KINTEGER
+                             ? p->consts[in->imm].u.i64 : (int64_t)p->consts[in->imm].u.num);
+            break;
+        case TKT_TIROP_MOV:
+            emit_int_acc_operand(b, lp, in->b, is_acc);
+            break;
+        case TKT_TIROP_NEG:
+            emitf(b, "-");
+            emit_int_acc_operand(b, lp, in->b, is_acc);
+            break;
+        case TKT_TIROP_ADD:
+        case TKT_TIROP_SUB:
+            emit_int_acc_operand(b, lp, in->b, is_acc);
+            emitf(b, " %s ", in->op == TKT_TIROP_ADD ? "+" : "-");
+            emit_int_acc_operand(b, lp, in->c, is_acc);
+            break;
+        case TKT_TIROP_ADDK:
+        case TKT_TIROP_SUBK:
+        case TKT_TIROP_MULK:
+            emit_int_acc_operand(b, lp, in->b, is_acc);
+            emitf(b, " %s ", in->op == TKT_TIROP_ADDK ? "+" : (in->op == TKT_TIROP_SUBK ? "-" : "*"));
+            emit_i64_lit(b, p->consts[in->c].kind == TKT_TIR_KINTEGER
+                             ? p->consts[in->c].u.i64 : (int64_t)p->consts[in->c].u.num);
+            break;
+        case TKT_TIROP_RSUBK:
+            emit_i64_lit(b, p->consts[in->c].kind == TKT_TIR_KINTEGER
+                             ? p->consts[in->c].u.i64 : (int64_t)p->consts[in->c].u.num);
+            emitf(b, " - ");
+            emit_int_acc_operand(b, lp, in->b, is_acc);
+            break;
+        default:
+            emitf(b, "0");
+            break;
+        }
+        emitf(b, ";\n");
+    }
+    emitf(b, "            }\n");
+    for (k = 0; k < lp->nacc; k++) {
+        uint8_t r = lp->acc_regs[k];
+        emitf(b, "            d_r%u = (double)_ia_%u;\n", (unsigned)r, (unsigned)r);
+    }
+    emitf(b, "            d_r%u = (double)(_il_%u - 1LL);\n", (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+    emitf(b, "            goto bb_%d;\n", (int)prep->imm);
+    emitf(b, "        }\n");
+    emitf(b, "    }\n");
+}
+
+static const tkt_TirLoop *find_str_acc_loop_by_cat(const tkt_TirProto *p, uint32_t cat_gidx)
+{
+    uint32_t i;
+    for (i = 0; i < p->nloops; i++) {
+        if (p->loops[i].str_acc_ok && p->loops[i].str_acc_cat == cat_gidx)
+            return &p->loops[i];
+    }
+    return NULL;
+}
+
+static const tkt_TirLoop *find_enclosing_str_acc_loop(const tkt_TirProto *p, uint32_t bb)
+{
+    uint32_t i;
+    for (i = 0; i < p->nloops; i++) {
+        if (p->loops[i].str_acc_ok && bb >= p->loops[i].header_bb && bb <= p->loops[i].latch_bb)
+            return &p->loops[i];
+    }
+    return NULL;
+}
+
+/* Emit compile-time literal String(format: fmt, args...) either directly into a
+   tka_PackedStrArr (`sa_reg >= 0`) or into a stack tka_StrBuf (`sa_reg < 0`).
+   Emits `if (tki_likely(...)) { ... } else { <caller emits fallback> }`. */
+static void emit_fmt_lit_fast(Buf *b, const tkt_TirModule *m, const tkt_TirProto *pe,
+                              uint32_t bb, const tkt_TirInst *call_in, int sa_reg,
+                              uint8_t idx_reg, int is_append)
+{
+    const tkt_TirString *fs = &m->strings[call_in->imm];
+    const char *s = fs->data;
+    uint32_t len = fs->len, i = 0, arg_i = 0;
+    uint8_t base_a = call_in->a;
+
+    /* First pass: emit stock String.format identity + argument type guard. */
+    emitf(b, "    if (tki_likely(base[%u].tag == TKI_TFUNCTION && base[%u].u.obj == ps->mod->std_str_format",
+          (unsigned)base_a, (unsigned)base_a);
+    while (i < len) {
+        if (s[i] != '%') { i++; continue; }
+        i++;
+        if (s[i] == '%') { i++; continue; }
+        {
+            uint8_t ar = (uint8_t)(base_a + 2u + arg_i);
+            arg_i++;
+            if (s[i] == 'd' || s[i] == 'i') {
+                if (find_enclosing_boxed_int_loop(pe, bb, ar) ||
+                    (pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_INT)) {
+                    /* always exact int64 */
+                } else if (pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_DOUBLE) {
+                    emitf(b, " && d_r%u >= -4503599627370496.0 && d_r%u <= 4503599627370496.0 && (double)(int64_t)d_r%u == d_r%u",
+                          (unsigned)ar, (unsigned)ar, (unsigned)ar, (unsigned)ar);
+                } else {
+                    emitf(b, " && (base[%u].tag == TKI_TINTEGER || (base[%u].tag == TKI_TNUMBER && base[%u].u.num >= -4503599627370496.0 && base[%u].u.num <= 4503599627370496.0 && (double)(int64_t)base[%u].u.num == base[%u].u.num))",
+                          (unsigned)ar, (unsigned)ar, (unsigned)ar, (unsigned)ar, (unsigned)ar, (unsigned)ar);
+                }
+                i++;
+            } else if (s[i] == 's') {
+                emitf(b, " && base[%u].tag == TKI_TSTRING", (unsigned)ar);
+                i++;
+            } else if (s[i] == '.') {
+                if (!(pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_DOUBLE))
+                    emitf(b, " && base[%u].tag == TKI_TNUMBER", (unsigned)ar);
+                i += 3u;
+            }
+        }
+    }
+    emitf(b, ")) {\n");
+
+    /* Second pass: emit direct appends into sa_r<sa_reg> or stack tka_StrBuf. */
+    if (sa_reg >= 0) {
+        emitf(b, "        uint32_t _foff = (uint32_t)sa_r%d->blen;\n", sa_reg);
+    } else {
+        emitf(b, "        tka_StrBuf _fsb;\n        _fsb.data = _fsb.inline_buf; _fsb.len = 0; _fsb.cap = sizeof(_fsb.inline_buf); _fsb.root_reg = %uU;\n",
+              (unsigned)base_a);
+    }
+    i = 0;
+    arg_i = 0;
+    while (i < len) {
+        uint32_t lit_start = i;
+        while (i < len && s[i] != '%')
+            i++;
+        if (i > lit_start) {
+            if (sa_reg >= 0)
+                emitf(b, "        tka_strarr_buf_lit(L, sa_r%d, ", sa_reg);
+            else
+                emitf(b, "        tka_strbuf_append_lit(L, &_fsb, ");
+            emit_c_string_lit(b, s + lit_start, i - lit_start);
+            emitf(b, ", %uU);\n", (unsigned)(i - lit_start));
+        }
+        if (i >= len)
+            break;
+        i++; /* skip '%' */
+        if (s[i] == '%') {
+            if (sa_reg >= 0)
+                emitf(b, "        tka_strarr_buf_lit(L, sa_r%d, \"%%\", 1U);\n", sa_reg);
+            else
+                emitf(b, "        tka_strbuf_append_lit(L, &_fsb, \"%%\", 1U);\n");
+            i++;
+            continue;
+        }
+        {
+            uint8_t ar = (uint8_t)(base_a + 2u + arg_i);
+            arg_i++;
+            if (s[i] == 'd' || s[i] == 'i') {
+                if (sa_reg >= 0) emitf(b, "        tka_strarr_buf_i64(L, sa_r%d, ", sa_reg);
+                else emitf(b, "        tka_strbuf_append_i64(L, &_fsb, ");
+                if (find_enclosing_boxed_int_loop(pe, bb, ar))
+                    emitf(b, "_il_%u", (unsigned)ar);
+                else if (pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_INT)
+                    emitf(b, "i_r%u", (unsigned)ar);
+                else if (pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_DOUBLE)
+                    emitf(b, "(int64_t)d_r%u", (unsigned)ar);
+                else
+                    emitf(b, "base[%u].tag == TKI_TINTEGER ? base[%u].u.i64 : (int64_t)base[%u].u.num",
+                          (unsigned)ar, (unsigned)ar, (unsigned)ar);
+                emitf(b, ");\n");
+                i++;
+            } else if (s[i] == 's') {
+                if (sa_reg >= 0)
+                    emitf(b, "        { const tki_String *_fs = tki_strv(base + %u); tka_strarr_buf_lit(L, sa_r%d, tki_strdata(_fs), _fs->len); }\n",
+                          (unsigned)ar, sa_reg);
+                else
+                    emitf(b, "        { const tki_String *_fs = tki_strv(base + %u); tka_strbuf_append_lit(L, &_fsb, tki_strdata(_fs), _fs->len); }\n",
+                          (unsigned)ar);
+                i++;
+            } else if (s[i] == '.') {
+                int prec = s[i + 1u] - '0';
+                if (sa_reg >= 0) emitf(b, "        tka_strarr_buf_fixed(L, sa_r%d, ", sa_reg);
+                else emitf(b, "        tka_strbuf_append_fixed(L, &_fsb, ");
+                emit_read_scalar(b, pe, ar, TKT_TIR_DOUBLE);
+                emitf(b, ", %d);\n", prec);
+                i += 3u;
+            }
+        }
+    }
+    if (sa_reg >= 0) {
+        const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bb, idx_reg);
+        emitf(b, "        tka_strarr_commit(L, sa_r%d, ", sa_reg);
+        if (is_append)
+            emitf(b, "(int64_t)sa_r%d->len + 1LL", sa_reg);
+        else if (blp_k)
+            emitf(b, "_il_%u", (unsigned)idx_reg);
+        else {
+            emitf(b, "(int64_t)");
+            emit_read_scalar(b, pe, idx_reg, TKT_TIR_DOUBLE);
+        }
+        emitf(b, ", _foff, (uint32_t)(sa_r%d->blen - _foff));\n", sa_reg);
+    } else {
+        emitf(b, "        tka_strbuf_finish(L, &_fsb, base + %u);\n", (unsigned)base_a);
+        emitf(b, "        base = L->stack + L->ci->base;\n");
+    }
+    emitf(b, "    } else {\n");
+}
+
+static void emit_rforprep_loop(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in,
+                               const tkt_TirLoop *lp)
+{
+    uint32_t k;
+    emitf(b, "    if (!(");
+    emit_read_scalar(b, p, in->a, TKT_TIR_DOUBLE);
+    emitf(b, " %s ", in->extra ? "<" : "<=");
+    emit_read_scalar(b, p, (uint8_t)(in->a + 1), TKT_TIR_DOUBLE);
+    emitf(b, ")) goto bb_%d;\n", (int)in->imm);
+    if (lp->is_int_ind) {
+        emitf(b, "    _il_%u = (int64_t)", (unsigned)in->a);
+        emit_read_scalar(b, p, in->a, TKT_TIR_DOUBLE);
+        emitf(b, ";\n");
+        emitf(b, "    { double _lim = ");
+        emit_read_scalar(b, p, (uint8_t)(in->a + 1), TKT_TIR_DOUBLE);
+        if (in->extra) {
+            emitf(b, "; _ih_%u = (_lim > 4503599627370496.0) ? 4503599627370496LL : ((int64_t)ceil(_lim) - 1LL); }\n",
+                  (unsigned)in->a);
+        } else {
+            emitf(b, "; _ih_%u = (_lim > 4503599627370496.0) ? 4503599627370496LL : (int64_t)floor(_lim); }\n",
+                  (unsigned)in->a);
+        }
+        if (lp->boxed_idx && lp->sync_boxed_idx)
+            emitf(b, "    tki_setnum(base + %u, (double)_il_%u);\n", (unsigned)in->a, (unsigned)in->a);
+    }
+    for (k = 0; k < lp->ninv; k++) {
+        uint8_t ar = lp->inv_regs[k];
+        int fuv = find_fast_uv_for_reg(p, ar);
+        emitf(b, "    _pd_%u = (", (unsigned)ar);
+        emit_packed_elem_ctype(b, lp->inv_sids[k]);
+        if (fuv >= 0) {
+            emitf(b, " *)uv_pa_%d->data; _pl_%u = uv_pa_%d->len;\n",
+                  fuv, (unsigned)ar, fuv);
+        } else {
+            emitf(b, " *)pa_r%u->data; _pl_%u = pa_r%u->len;\n",
+                  (unsigned)ar, (unsigned)ar, (unsigned)ar);
+        }
+    }
+    for (k = 0; k < lp->nbce; k++) {
+        const tkt_TirLoopBce *bc = &lp->bce[k];
+        if (bc->kind == 1u) {
+            emitf(b, "    if (tki_unlikely(_il_%u < 1 || (uint64_t)_ih_%u > (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _il_%u < 1 ? (double)_il_%u : (double)_ih_%u, _pl_%u);\n",
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg);
+        } else if (bc->kind == 3u) {
+            emitf(b, "    if (tki_unlikely(_il_%u < 0 || (uint64_t)_ih_%u >= (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _il_%u < 0 ? (double)_il_%u : (double)_ih_%u, _pl_%u);\n",
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg);
+        } else if (bc->kind == 2u) {
+            emitf(b, "    { double _rd = ");
+            emit_read_scalar(b, p, bc->row_reg, TKT_TIR_DOUBLE);
+            emitf(b, "; int64_t _br = (int64_t)_rd; if (tki_unlikely(_rd < -4503599627370496.0 || _rd > 4503599627370496.0 || (double)_br != _rd || _br + _il_%u < 0 || (uint64_t)(_br + _ih_%u) >= (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _rd + (double)_il_%u + 1.0, _pl_%u); }\n",
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
+                  (unsigned)in->a, (unsigned)bc->arr_reg);
+        }
+    }
+    if (lp->int_acc_ok)
+        emit_int_acc_fast_loop(b, p, in, lp);
+    if (lp->str_acc_ok)
+        emitf(b, "    _sba_%u = tka_strbuf_init(L, &_sb_%u, %uU, base + %u);\n    base = L->stack + L->ci->base;\n",
+              (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg,
+              (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg);
+}
+
 /* Emit a constant scalar literal from p->consts[kidx]. */
 static void emit_const_scalar(Buf *b, const tkt_TirConst *kc)
 {
@@ -375,6 +947,16 @@ static void emit_const_scalar(Buf *b, const tkt_TirConst *kc)
     }
 }
 
+/* Check if d is a positive exact power of two in [2, 2^52] (mantissa bits == 0). */
+static int is_pos_pow2_double(double d)
+{
+    uint64_t bits = 0;
+    if (!(d >= 2.0 && d <= 4503599627370496.0))
+        return 0;
+    memcpy(&bits, &d, 8);
+    return (bits & ((1ULL << 52) - 1ULL)) == 0ULL;
+}
+
 /* Emit an unboxed arithmetic RHS for op(lhs, rhs) of type ty. */
 static void emit_unboxed_arith_expr(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in,
                                     int is_k, int is_rev)
@@ -388,6 +970,21 @@ static void emit_unboxed_arith_expr(Buf *b, const tkt_TirProto *p, const tkt_Tir
         int is_mod = (op == TKT_TIROP_MOD || op == TKT_TIROP_MODK);
         int is_pow = (op == TKT_TIROP_POW || op == TKT_TIROP_POWK);
         int is_idiv = (op == TKT_TIROP_IDIV || op == TKT_TIROP_IDIVK);
+
+        /* Exact IEEE-754 power-of-2 modulo: x - floor(x * (1/C)) * C avoids FP division. */
+        if (op == TKT_TIROP_MODK && kc && kc->kind == TKT_TIR_KNUMBER && is_pos_pow2_double(kc->u.num)) {
+            emitf(b, "((");
+            emit_read_scalar(b, p, in->b, TKT_TIR_DOUBLE);
+            emitf(b, ") - floor((");
+            emit_read_scalar(b, p, in->b, TKT_TIR_DOUBLE);
+            emitf(b, ") * ");
+            emit_double_expr(b, 1.0 / kc->u.num);
+            emitf(b, ") * ");
+            emit_double_expr(b, kc->u.num);
+            emitf(b, ")");
+            return;
+        }
+
         if (op == TKT_TIROP_ADD || op == TKT_TIROP_ADDK) bin = "+";
         else if (op == TKT_TIROP_SUB || op == TKT_TIROP_SUBK || op == TKT_TIROP_RSUBK) bin = "-";
         else if (op == TKT_TIROP_MUL || op == TKT_TIROP_MULK) bin = "*";
@@ -616,7 +1213,9 @@ static void emit_fast_sig(Buf *b, const tkt_TirProto *p, const char *name_prefix
     uint32_t i;
     int first = 1;
     emitf(b, "%s ", p->is_inline_leaf ? "static inline" : "static");
-    if (p->nrets == 1)
+    if (p->nrets == 2)
+        emitf(b, "int");
+    else if (p->nrets == 1)
         emit_c_type_ext(b, p->ret_ty, p->ret_struct, 0);
     else
         emitf(b, "void");
@@ -627,6 +1226,10 @@ static void emit_fast_sig(Buf *b, const tkt_TirProto *p, const char *name_prefix
     }
     if (p->is_recursive) {
         emitf(b, "%sint _depth", first ? "" : ", ");
+        first = 0;
+    }
+    for (i = 0; i < p->nfast_uvs; i++) {
+        emitf(b, "%stka_PackedArr *uv_pa_%u", first ? "" : ", ", (unsigned)p->fast_uv_idx[i]);
         first = 0;
     }
     for (i = 0; i < p->nparams; i++) {
@@ -643,8 +1246,26 @@ static void emit_fast_sig(Buf *b, const tkt_TirProto *p, const char *name_prefix
     emitf(b, ")");
 }
 
+static void emit_struct_arg_expr(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p,
+                                 uint8_t ar, int16_t psid, int is_ptr)
+{
+    uint64_t mask = is_ptr ? p->reg_ptr_mask[ar] : p->reg_val_mask[ar];
+    uint32_t si;
+    if (psid >= 0 && psid < 64 && (mask & (1ULL << (unsigned)psid))) {
+        emitf(b, "%s%d_r%u", is_ptr ? "p" : "&s", (int)psid, (unsigned)ar);
+        return;
+    }
+    for (si = 0; si < m->nstructs && si < 64; si++) {
+        if ((mask & (1ULL << si)) && emit_is_ancestor(m, psid, (int16_t)si)) {
+            emitf(b, "(tork_s_%d *)%s%u_r%u", (int)psid, is_ptr ? "p" : "&s", (unsigned)si, (unsigned)ar);
+            return;
+        }
+    }
+    emitf(b, "%s%d_r%u", is_ptr ? "p" : "&s", (int)psid, (unsigned)ar);
+}
+
 static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p,
-                                  const tkt_TirInst *in, int in_fast_body)
+                                  const tkt_TirInst *in, int in_fast_body, const int *val_slot)
 {
     const tkt_TirProto *tp = &m->protos[in->direct_proto];
     uint8_t a = in->a;
@@ -652,9 +1273,34 @@ static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
     uint8_t nres = is_multret ? tp->nrets : (uint8_t)(in->c - 1u);
     uint32_t i;
     int first = 1;
+    int ret_is_tkval = (nres == 1 && tp->nrets == 1 && is_tkval_ty(tp->ret_ty));
+
+    if (tp->int_rec_fast && tp->nparams == 1 && tp->nrets == 1 &&
+        tp->param_ty[0] == TKT_TIR_DOUBLE && tp->ret_ty == TKT_TIR_DOUBLE &&
+        nres == 1 && !(in_fast_body && tp->id == p->id)) {
+        uint8_t ar = (uint8_t)(a + 1u);
+        emitf(b, "    { double _fa = ");
+        emit_read_scalar(b, p, ar, TKT_TIR_DOUBLE);
+        emitf(b, "; double _fr = (_fa >= 0.0 && _fa <= %d.0 && (double)(int64_t)_fa == _fa) ? (double)p%u_fast_i64((int64_t)_fa) : p%u_fast(",
+              (int)tp->int_rec_max_n, (unsigned)tp->id, (unsigned)tp->id);
+        if (tp->fast_needs_L) emitf(b, "L, ");
+        if (tp->is_recursive) emitf(b, "%s, ", (in_fast_body && p->is_recursive) ? "_depth + 1" : "0");
+        emitf(b, "_fa); ");
+        if (!is_multret && (in_fast_body || p->reg_is_unboxed[a]))
+            emitf(b, "d_r%u = _fr; }\n", (unsigned)a);
+        else
+            emitf(b, "tki_setnum(base + %u, _fr); }\n", (unsigned)a);
+        if (!in_fast_body && tp->fast_needs_L)
+            emit_reload_base(b);
+        if (is_multret && !in_fast_body)
+            emitf(b, "    L->top = base + %u;\n", (unsigned)(a + 1u));
+        return;
+    }
 
     emitf(b, "    ");
-    if (nres == 1 && tp->nrets == 1) {
+    if (ret_is_tkval) {
+        emitf(b, "{ tk_Value _tv = ");
+    } else if (nres == 1 && tp->nrets == 1) {
         if (!is_multret && tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0 &&
             (in_fast_body || (tp->ret_struct < 64 && (p->reg_val_mask[a] & (1ULL << (unsigned)tp->ret_struct)))))
             emitf(b, "s%d_r%u = ", (int)tp->ret_struct, (unsigned)a);
@@ -663,13 +1309,7 @@ static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
         else if (tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0)
             emitf(b, "{ tork_s_%d _sr = ", (int)tp->ret_struct);
         else {
-            switch (tp->ret_ty) {
-            case TKT_TIR_DOUBLE: emitf(b, "tki_setnum(base + %u, ", (unsigned)a); break;
-            case TKT_TIR_INT:    emitf(b, "tki_setint(base + %u, ", (unsigned)a); break;
-            case TKT_TIR_BOOL:   emitf(b, "tki_setbool(base + %u, ", (unsigned)a); break;
-            case TKT_TIR_VECTOR: emitf(b, "tka_v3_box(base + %u, ", (unsigned)a); break;
-            default: break;
-            }
+            emitf(b, "{ %s _rv = ", c_type_for_tir(tp->ret_ty));
         }
     }
     emitf(b, "p%u_fast(", (unsigned)tp->id);
@@ -681,6 +1321,17 @@ static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
         emitf(b, "%s%s", first ? "" : ", ", (in_fast_body && p->is_recursive) ? "_depth + 1" : "0");
         first = 0;
     }
+    for (i = 0; i < tp->nfast_uvs; i++) {
+        uint8_t u = tp->fast_uv_idx[i];
+        emitf(b, "%s", first ? "" : ", ");
+        if (in_fast_body && tp->id == p->id) {
+            emitf(b, "uv_pa_%u", (unsigned)u);
+        } else {
+            uint8_t cap_r = tp->upvals[u].idx;
+            emit_pa_expr(b, m, p, cap_r, tp->fast_uv_sid[i]);
+        }
+        first = 0;
+    }
     for (i = 0; i < tp->nparams; i++) {
         uint8_t ar = (uint8_t)(a + 1u + i);
         emitf(b, "%s", first ? "" : ", ");
@@ -690,30 +1341,50 @@ static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
             else
                 emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)ar, (unsigned)struct_type_hash(m, tp->param_struct[i]));
         } else if (tp->param_ty[i] == TKT_TIR_STRUCT) {
-            int16_t psid = tp->param_struct[i];
-            if ((in->struct_is_ptr & (1u << i)) != 0)
-                emitf(b, "p%d_r%u", (int)psid, (unsigned)ar);
+            emit_struct_arg_expr(b, m, p, ar, tp->param_struct[i], (in->struct_is_ptr & (1u << i)) != 0);
+        } else if (is_tkval_ty(tp->param_ty[i])) {
+            if (in_fast_body && val_slot && val_slot[ar] >= 0)
+                emitf(b, "L->stack[_top0 + %d]", val_slot[ar]);
             else
-                emitf(b, "&s%d_r%u", (int)psid, (unsigned)ar);
+                emitf(b, "base[%u]", (unsigned)ar);
         } else {
             emit_read_scalar(b, p, ar, tp->param_ty[i]);
         }
         first = 0;
     }
     emitf(b, ")");
+    if (ret_is_tkval) {
+        if (in_fast_body && val_slot && val_slot[a] >= 0)
+            emitf(b, "; L->stack[_top0 + %d] = _tv; }\n", val_slot[a]);
+        else
+            emitf(b, "; base = L->stack + L->ci->base; base[%u] = _tv; }\n", (unsigned)a);
+        if (is_multret && !in_fast_body)
+            emitf(b, "    L->top = base + %u;\n", (unsigned)(a + tp->nrets));
+        return;
+    }
     if (nres == 1 && tp->nrets == 1 && !in_fast_body &&
         (is_multret || (!(tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0 && tp->ret_struct < 64 &&
           (p->reg_val_mask[a] & (1ULL << (unsigned)tp->ret_struct))) && !p->reg_is_unboxed[a]))) {
         if (tp->ret_ty == TKT_TIR_STRUCT && tp->ret_struct >= 0) {
-            emitf(b, "; tk_Value *_ts = L->top; tka_box_s%d(L, &_sr); base = L->stack + L->ci->base; base[%u] = *(L->top - 1); L->top = _ts; }",
+            emitf(b, "; tk_Value *_ts = L->top; tka_box_s%d(L, &_sr); base = L->stack + L->ci->base; base[%u] = *(L->top - 1); L->top = _ts; }\n",
                   (int)tp->ret_struct, (unsigned)a);
         } else {
-            emitf(b, ")");
+            emitf(b, "; ");
+            if (tp->fast_needs_L)
+                emitf(b, "base = L->stack + L->ci->base; ");
+            switch (tp->ret_ty) {
+            case TKT_TIR_DOUBLE: emitf(b, "tki_setnum(base + %u, _rv); }\n", (unsigned)a); break;
+            case TKT_TIR_INT:    emitf(b, "tki_setint(base + %u, _rv); }\n", (unsigned)a); break;
+            case TKT_TIR_BOOL:   emitf(b, "tki_setbool(base + %u, _rv); }\n", (unsigned)a); break;
+            case TKT_TIR_VECTOR: emitf(b, "tka_v3_box(base + %u, _rv); }\n", (unsigned)a); break;
+            default:             emitf(b, "(void)_rv; }\n"); break;
+            }
         }
+    } else {
+        emitf(b, ";\n");
     }
-    emitf(b, ";\n");
-    if (is_multret) {
-        if (!in_fast_body && tp->fast_needs_L)
+    if (is_multret && !in_fast_body) {
+        if (tp->fast_needs_L)
             emit_reload_base(b);
         emitf(b, "    L->top = base + %u;\n", (unsigned)(a + tp->nrets));
         return;
@@ -774,10 +1445,9 @@ static void emit_extern_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
         emit_reload_base(b);
 }
 
-/* ---- Emit pure unboxed fast-ABI body (p<id>_fast) ---- */
+/* ---- Emit pure bounded int64_t recursive fast path (p<id>_fast_i64) ---- */
 
-static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
-                            const char *name_prefix, Buf *b)
+static void emit_int_rec_fast_proto(const tkt_TirProto *p, Buf *b)
 {
     uint32_t r, bi, ii;
     uint8_t *bb_used = compute_bb_used(p);
@@ -786,21 +1456,164 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
         return;
     }
 
+    emitf(b, "static int64_t p%u_fast_i64(int64_t i_r0)\n{\n", (unsigned)p->id);
+    for (r = 1; r < p->maxregs; r++) {
+        if (p->reg_scalar_mask[r] & 1u)
+            emitf(b, "    int64_t i_r%u = 0;\n", (unsigned)r);
+    }
+    emitf(b, "    (void)i_r0;\n");
+    for (r = 1; r < p->maxregs; r++) {
+        if (p->reg_scalar_mask[r] & 1u)
+            emitf(b, "    (void)i_r%u;\n", (unsigned)r);
+    }
+    for (bi = 0; bi < p->nblocks; bi++) {
+        const tkt_TirBlock *blk = &p->blocks[bi];
+        if (bb_used[bi])
+            emitf(b, "bb_%u:\n", (unsigned)bi);
+        for (ii = 0; ii < blk->ninsts; ii++) {
+            const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+            switch (in->op) {
+            case TKT_TIROP_NOP:
+            case TKT_TIROP_UGET:
+                break;
+            case TKT_TIROP_MOV:
+                emitf(b, "    i_r%u = i_r%u;\n", (unsigned)in->a, (unsigned)in->b);
+                break;
+            case TKT_TIROP_KNUM:
+                emitf(b, "    i_r%u = %dLL;\n", (unsigned)in->a, (int)in->imm);
+                break;
+            case TKT_TIROP_KCONST:
+                emitf(b, "    i_r%u = ", (unsigned)in->a);
+                emit_i64_lit(b, (int64_t)p->consts[in->imm].u.num);
+                emitf(b, ";\n");
+                break;
+            case TKT_TIROP_ADD:
+                emitf(b, "    i_r%u = i_r%u + i_r%u;\n", (unsigned)in->a, (unsigned)in->b, (unsigned)in->c);
+                break;
+            case TKT_TIROP_SUB:
+                emitf(b, "    i_r%u = i_r%u - i_r%u;\n", (unsigned)in->a, (unsigned)in->b, (unsigned)in->c);
+                break;
+            case TKT_TIROP_ADDK:
+                emitf(b, "    i_r%u = i_r%u + ", (unsigned)in->a, (unsigned)in->b);
+                emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                emitf(b, ";\n");
+                break;
+            case TKT_TIROP_SUBK:
+                emitf(b, "    i_r%u = i_r%u - ", (unsigned)in->a, (unsigned)in->b);
+                emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                emitf(b, ";\n");
+                break;
+            case TKT_TIROP_JMP:
+                emitf(b, "    goto bb_%d;\n", (int)in->imm);
+                break;
+            case TKT_TIROP_JEQ: case TKT_TIROP_JNE:
+            case TKT_TIROP_JLT: case TKT_TIROP_JLE:
+            case TKT_TIROP_JNLT: case TKT_TIROP_JNLE: {
+                const char *opstr = "==";
+                if (in->op == TKT_TIROP_JEQ) opstr = "==";
+                else if (in->op == TKT_TIROP_JNE) opstr = "!=";
+                else if (in->op == TKT_TIROP_JLT) opstr = "<";
+                else if (in->op == TKT_TIROP_JLE) opstr = "<=";
+                else if (in->op == TKT_TIROP_JNLT) opstr = ">=";
+                else if (in->op == TKT_TIROP_JNLE) opstr = ">";
+                emitf(b, "    if (i_r%u %s i_r%u) goto bb_%d;\n",
+                      (unsigned)in->a, opstr, (unsigned)in->b, (int)in->imm);
+                break;
+            }
+            case TKT_TIROP_JEQK: case TKT_TIROP_JNEK:
+                emitf(b, "    if (i_r%u %s ", (unsigned)in->a, in->op == TKT_TIROP_JEQK ? "==" : "!=");
+                emit_i64_lit(b, (int64_t)p->consts[in->extra].u.num);
+                emitf(b, ") goto bb_%d;\n", (int)in->imm);
+                break;
+            case TKT_TIROP_CALL:
+                emitf(b, "    i_r%u = p%u_fast_i64(i_r%u);\n",
+                      (unsigned)in->a, (unsigned)p->id, (unsigned)(in->a + 1u));
+                break;
+            case TKT_TIROP_RET:
+                emitf(b, "    return i_r%u;\n", (unsigned)in->a);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+    emitf(b, "    return 0;\n}\n\n");
+    free(bb_used);
+}
+
+/* ---- Emit pure unboxed fast-ABI body (p<id>_fast) ---- */
+
+static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
+                            const char *name_prefix, Buf *b)
+{
+    uint32_t r, bi, ii;
+    int local_pa_slot[256];
+    int val_slot[256];
+    int n_local_pa = 0;
+    int n_val_slots = 0;
+    int total_slots = 0;
+    uint8_t *bb_used = compute_bb_used(p);
+    if (!bb_used) {
+        b->failed = 1;
+        return;
+    }
+
+    for (r = 0; r < 256; r++) {
+        local_pa_slot[r] = -1;
+        val_slot[r] = -1;
+    }
+    for (ii = 0; ii < p->ninsts; ii++) {
+        const tkt_TirInst *in = &p->insts[ii];
+        if ((in->op == TKT_TIROP_TNEW && (in->packed_op == TKT_PACKED_NEW || in->packed_op == TKT_PACKED_NEW0)) ||
+            (in->op == TKT_TIROP_CALL && in->packed_op == TKT_PACKED_FILLED)) {
+            if (local_pa_slot[in->a] < 0)
+                local_pa_slot[in->a] = n_local_pa++;
+        }
+    }
+    if (p->fast_uses_gc_roots) {
+        for (r = 0; r < p->maxregs; r++) {
+            if ((p->reg_scalar_mask[r] & 0x10u) || (r < p->nparams && is_tkval_ty(p->param_ty[r])))
+                val_slot[r] = n_local_pa + (n_val_slots++);
+        }
+    }
+    total_slots = n_local_pa + n_val_slots;
+
     emit_fast_sig(b, p, name_prefix);
     emitf(b, "\n{\n");
+    if (total_slots > 0) {
+        emitf(b, "    size_t _top0 = (size_t)(L->top - L->stack);\n");
+        emitf(b, "    tk_rawcheckstack(L, %d);\n", total_slots + 4);
+        emitf(b, "    { int _li; for (_li = 0; _li < %d; _li++) tki_setnil(L->stack + _top0 + _li); }\n", total_slots);
+        emitf(b, "    L->top = L->stack + _top0 + %d;\n", total_slots);
+        for (r = 0; r < p->nparams; r++) {
+            if (is_tkval_ty(p->param_ty[r]) && val_slot[r] >= 0)
+                emitf(b, "    L->stack[_top0 + %d] = val_r%u;\n", val_slot[r], (unsigned)r);
+        }
+    }
     if (p->is_recursive) {
-        emitf(b, "    if (tki_unlikely(_depth > 12000)) { tka_stack_overflow(L); ");
+        emitf(b, "    if (tki_unlikely(_depth > 12000)) { ");
+        if (total_slots > 0)
+            emitf(b, "L->top = L->stack + _top0; ");
+        emitf(b, "tka_stack_overflow(L); ");
         if (p->nrets == 0)
             emitf(b, "return; }\n");
         else if (p->ret_ty == TKT_TIR_VECTOR)
             emitf(b, "return tka_v3_make(0.0f, 0.0f, 0.0f); }\n");
         else if (p->ret_ty == TKT_TIR_STRUCT && p->ret_struct >= 0)
             emitf(b, "return tka_init_s%d(); }\n", (int)p->ret_struct);
+        else if (is_tkval_ty(p->ret_ty))
+            emitf(b, "return tki_nilvalue; }\n");
         else
             emitf(b, "return 0; }\n");
     }
     if (p->fast_needs_L)
         emitf(b, "    (void)L;\n");
+    for (r = 0; r < p->nfast_uvs; r++)
+        emitf(b, "    (void)uv_pa_%u;\n", (unsigned)p->fast_uv_idx[r]);
+    for (r = 0; r < p->nparams; r++) {
+        if (is_tkval_ty(p->param_ty[r]))
+            emitf(b, "    (void)val_r%u;\n", (unsigned)r);
+    }
     for (r = 0; r < p->maxregs; r++) {
         uint8_t mask = p->reg_scalar_mask[r];
         uint32_t sid;
@@ -819,7 +1632,7 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 !(r < p->nparams && p->param_ty[r] == TKT_TIR_STRUCT && p->param_struct[r] == (int16_t)sid))
                 emitf(b, "    tork_s_%u *p%u_r%u = NULL;\n", (unsigned)sid, (unsigned)sid, (unsigned)r);
         }
-        if (p->reg_pa_struct[r] >= 0 && !(r < p->nparams && p->param_ty[r] == TKT_TIR_PACKED_ARRAY))
+        if (tkt_packed_is_valid(p->reg_pa_struct[r]) && !(r < p->nparams && p->param_ty[r] == TKT_TIR_PACKED_ARRAY))
             emitf(b, "    tka_PackedArr *pa_r%u = NULL;\n", (unsigned)r);
     }
     for (r = 0; r < p->maxregs; r++) {
@@ -836,22 +1649,34 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 (r < p->nparams && p->param_ty[r] == TKT_TIR_STRUCT && p->param_struct[r] == (int16_t)sid))
                 emitf(b, "    (void)p%u_r%u;\n", (unsigned)sid, (unsigned)r);
         }
-        if (p->reg_pa_struct[r] >= 0 || (r < p->nparams && p->param_ty[r] == TKT_TIR_PACKED_ARRAY))
+        if (tkt_packed_is_valid(p->reg_pa_struct[r]) || (r < p->nparams && p->param_ty[r] == TKT_TIR_PACKED_ARRAY))
             emitf(b, "    (void)pa_r%u;\n", (unsigned)r);
     }
+    emit_loop_decls(b, p);
 
     for (bi = 0; bi < p->nblocks; bi++) {
         const tkt_TirBlock *blk = &p->blocks[bi];
         if (bb_used[bi])
             emitf(b, "bb_%u:\n", (unsigned)bi);
         for (ii = 0; ii < blk->ninsts; ii++) {
-            const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+            uint32_t gidx = blk->first_inst + ii;
+            const tkt_TirInst *in = &p->insts[gidx];
             switch (in->op) {
             case TKT_TIROP_NOP:
-            case TKT_TIROP_UGET:
             case TKT_TIROP_GGET:
             case TKT_TIROP_GPATH:
             case TKT_TIROP_KNIL:
+                break;
+            case TKT_TIROP_UGET:
+                if (p->nfast_uvs > 0 && tkt_packed_is_valid(p->reg_pa_struct[in->a])) {
+                    uint8_t fi;
+                    for (fi = 0; fi < p->nfast_uvs; fi++) {
+                        if (p->fast_uv_idx[fi] == in->b) {
+                            emitf(b, "    pa_r%u = uv_pa_%u;\n", (unsigned)in->a, (unsigned)in->b);
+                            break;
+                        }
+                    }
+                }
                 break;
             case TKT_TIROP_BUILTIN:
                 if (in->ty == TKT_TIR_VECTOR) {
@@ -868,10 +1693,27 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                           reg_prefix(in->ty), (unsigned)in->a,
                           reg_prefix(in->ty), (unsigned)in->b);
                 } else if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                    if (in->struct_is_ptr)
+                    if (in->struct_is_ptr == 2)
+                        emitf(b, "    p%d_r%u = &s%d_r%u;\n", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id, (unsigned)in->b);
+                    else if (in->struct_is_ptr)
                         emitf(b, "    p%d_r%u = p%d_r%u;\n", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id, (unsigned)in->b);
                     else
                         emitf(b, "    s%d_r%u = s%d_r%u;\n", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id, (unsigned)in->b);
+                } else if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0 && val_slot[in->b] >= 0) {
+                    emitf(b, "    L->stack[_top0 + %d] = L->stack[_top0 + %d];\n", val_slot[in->a], val_slot[in->b]);
+                }
+                break;
+            case TKT_TIROP_TNEW:
+                if ((in->packed_op == TKT_PACKED_NEW || in->packed_op == TKT_PACKED_NEW0) &&
+                    tkt_packed_is_valid(in->struct_id) && local_pa_slot[in->a] >= 0) {
+                    emitf(b, "    pa_r%u = tka_packed_new_at(L, _top0 + %d, ",
+                          (unsigned)in->a, local_pa_slot[in->a]);
+                    emit_packed_ops_ptr(b, in->struct_id);
+                    emitf(b, ");\n");
+                } else if (in->packed_op == TKT_PACKED_NONE && val_slot[in->a] >= 0) {
+                    uint32_t nhash = in->b ? (1u << (in->b - 1u)) : 0u;
+                    emitf(b, "    { tk_Value _tv = tka_val_tnew(L, %uU, %uU); L->stack[_top0 + %d] = _tv; tka_gccheck(L); }\n",
+                          (unsigned)(uint32_t)in->imm, (unsigned)nhash, val_slot[in->a]);
                 }
                 break;
             case TKT_TIROP_TOBJ:
@@ -879,29 +1721,82 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                     emitf(b, "    s%d_r%u = tka_init_s%d();\n", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
                 break;
             case TKT_TIROP_TGET:
-                if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0)
-                    emitf(b, "    p%d_r%u = &((tork_s_%d *)pa_r%u->data)[tka_packed_idx(L, pa_r%u, d_r%u)];\n",
-                          (int)in->struct_id, (unsigned)in->a, (int)in->struct_id,
-                          (unsigned)in->b, (unsigned)in->b, (unsigned)in->c);
+                if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
+                    emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, ";\n");
+                } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, ";\n");
+                }
                 break;
             case TKT_TIROP_TGETN:
-                if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0)
-                    emitf(b, "    p%d_r%u = &((tork_s_%d *)pa_r%u->data)[tka_packed_idx_u(L, pa_r%u, %uU)];\n",
-                          (int)in->struct_id, (unsigned)in->a, (int)in->struct_id,
-                          (unsigned)in->b, (unsigned)in->b, (unsigned)in->c + 1u);
+                if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
+                    emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, ";\n");
+                } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, ";\n");
+                } else if (in->struct_id == -1 && val_slot[in->a] >= 0 && val_slot[in->b] >= 0) {
+                    emitf(b, "    { tk_Value _tv = tka_val_tgetn(L, &L->stack[_top0 + %d], %uU); L->stack[_top0 + %d] = _tv; }\n",
+                          val_slot[in->b], (unsigned)in->c, val_slot[in->a]);
+                }
+                break;
+            case TKT_TIROP_TFILL:
+                if (in->packed_op == TKT_PACKED_NONE && val_slot[in->a] >= 0) {
+                    uint32_t count = (in->c == 1) ? (uint32_t)in->b : (uint32_t)(p->insts[gidx - 1u].a - in->a);
+                    uint32_t start = (uint32_t)in->imm, fj;
+                    emitf(b, "    { tki_Table *_t = tki_tabv(L->stack + _top0 + %d);\n", val_slot[in->a]);
+                    emitf(b, "      if (tki_unlikely(%uU > _t->asize)) tki_resize(L, _t, %uU, tki_nodecap(_t));\n",
+                          (unsigned)(start + count), (unsigned)(start + count));
+                    for (fj = 0; fj < count; fj++) {
+                        int eslot = val_slot[(uint8_t)(in->a + 1u + fj)];
+                        emitf(b, "      _t->array[%uU] = L->stack[_top0 + %d]; tki_barriert(L->g, _t, &_t->array[%uU]);\n",
+                              (unsigned)(start + fj), eslot, (unsigned)(start + fj));
+                    }
+                    emitf(b, "    }\n");
+                }
                 break;
             case TKT_TIROP_TSET:
                 if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                    emitf(b, "    ((tork_s_%d *)pa_r%u->data)[tka_packed_idx(L, pa_r%u, d_r%u)] = %s%d_r%u;\n",
-                          (int)in->struct_id, (unsigned)in->b, (unsigned)in->b, (unsigned)in->c,
+                    emitf(b, "    ");
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, " = %s%d_r%u;\n",
                           in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    if ((in->flags & TKT_TIR_F_APPEND_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                        int isi = tkt_packed_is_int(in->struct_id);
+                        emitf(b, "    tka_packed_append_%c(L, pa_r%u, %s%u);\n",
+                              isi ? 'i' : 'd', (unsigned)in->b, reg_prefix(in->ty), (unsigned)in->a);
+                    } else if ((in->flags & TKT_TIR_F_GROW_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                        int zb = tkt_packed_is_zero_based(in->struct_id);
+                        int isi = tkt_packed_is_int(in->struct_id);
+                        emitf(b, "    tka_packed_set_grow%s_%c(L, pa_r%u, (int64_t)",
+                              zb ? "0" : "", isi ? 'i' : 'd', (unsigned)in->b);
+                        emit_read_scalar(b, p, in->c,
+                                         (scalar_mask_has(p, in->c, TKT_TIR_INT) && !scalar_mask_has(p, in->c, TKT_TIR_DOUBLE))
+                                             ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                        emitf(b, ", %s%u);\n", reg_prefix(in->ty), (unsigned)in->a);
+                    } else {
+                        emitf(b, "    ");
+                        emit_packed_elem_lval(b, m, p, gidx, in);
+                        emitf(b, " = %s%u;\n", reg_prefix(in->ty), (unsigned)in->a);
+                    }
                 }
                 break;
             case TKT_TIROP_TSETN:
                 if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                    emitf(b, "    ((tork_s_%d *)pa_r%u->data)[tka_packed_idx_u(L, pa_r%u, %uU)] = %s%d_r%u;\n",
-                          (int)in->struct_id, (unsigned)in->b, (unsigned)in->b, (unsigned)in->c + 1u,
+                    emitf(b, "    ");
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, " = %s%d_r%u;\n",
                           in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    emitf(b, "    ");
+                    emit_packed_elem_lval(b, m, p, gidx, in);
+                    emitf(b, " = %s%u;\n", reg_prefix(in->ty), (unsigned)in->a);
                 }
                 break;
             case TKT_TIROP_TGETF:
@@ -985,9 +1880,15 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
             case TKT_TIROP_ADDK: case TKT_TIROP_SUBK: case TKT_TIROP_MULK:
             case TKT_TIROP_DIVK: case TKT_TIROP_MODK: case TKT_TIROP_POWK:
             case TKT_TIROP_IDIVK:
-                emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
-                emit_unboxed_arith_expr(b, p, in, 1, 0);
-                emitf(b, ";\n");
+                if (in->op == TKT_TIROP_MODK && (in->flags & TKT_TIR_F_INT_NARROW) && in->ty == TKT_TIR_DOUBLE) {
+                    emitf(b, "    d_r%u = (double)(_il_%u %% ", (unsigned)in->a, (unsigned)in->b);
+                    emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                    emitf(b, ");\n");
+                } else {
+                    emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                    emit_unboxed_arith_expr(b, p, in, 1, 0);
+                    emitf(b, ";\n");
+                }
                 break;
             case TKT_TIROP_RSUBK: case TKT_TIROP_RDIVK:
                 emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
@@ -1023,17 +1924,26 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
             case TKT_TIROP_JT:
                 if (in->ty == TKT_TIR_BOOL)
                     emitf(b, "    if (b_r%u) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                else if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
+                    emitf(b, "    if (!tki_isfalse(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
                 else
                     emitf(b, "    goto bb_%d;\n", (int)in->imm);
                 break;
             case TKT_TIROP_JF:
                 if (in->ty == TKT_TIR_BOOL)
                     emitf(b, "    if (!b_r%u) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                else if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
+                    emitf(b, "    if (tki_isfalse(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
                 break;
             case TKT_TIROP_JNIL:
-                break; /* scalar is never nil */
+                if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
+                    emitf(b, "    if (tki_isnil(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
+                break;
             case TKT_TIROP_JNNIL:
-                emitf(b, "    goto bb_%d;\n", (int)in->imm);
+                if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
+                    emitf(b, "    if (!tki_isnil(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
+                else
+                    emitf(b, "    goto bb_%d;\n", (int)in->imm);
                 break;
             case TKT_TIROP_JEQ:
             case TKT_TIROP_JNE:
@@ -1080,19 +1990,50 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 }
                 break;
             }
-            case TKT_TIROP_RFORPREP:
-                emitf(b, "    if (!(%sd_r%u %s d_r%u)) goto bb_%d;\n",
-                      "", (unsigned)in->a, in->extra ? "<" : "<=", (unsigned)(in->a + 1), (int)in->imm);
+            case TKT_TIROP_RFORPREP: {
+                const tkt_TirLoop *lp = find_loop_by_prep(p, gidx);
+                if (lp) {
+                    emit_rforprep_loop(b, p, in, lp);
+                } else {
+                    emitf(b, "    if (!(d_r%u %s d_r%u)) goto bb_%d;\n",
+                          (unsigned)in->a, in->extra ? "<" : "<=", (unsigned)(in->a + 1), (int)in->imm);
+                }
                 break;
+            }
             case TKT_TIROP_RFORLOOP:
-                emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
-                emitf(b, "    if (tki_likely(d_r%u <= d_r%u)) goto bb_%d;\n",
-                      (unsigned)in->a, (unsigned)(in->a + 1), (int)in->imm);
+            case TKT_TIROP_RFORLOOPX: {
+                const tkt_TirLoop *lp = find_loop_by_latch(p, bi, in->a);
+                if (lp && lp->is_int_ind) {
+                    emitf(b, "    if (tki_likely(++_il_%u <= _ih_%u)) { d_r%u = (double)_il_%u; goto bb_%d; }\n",
+                          (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (int)in->imm);
+                } else {
+                    emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
+                    emitf(b, "    if (tki_likely(d_r%u %s d_r%u)) goto bb_%d;\n",
+                          (unsigned)in->a, in->op == TKT_TIROP_RFORLOOPX ? "<" : "<=",
+                          (unsigned)(in->a + 1), (int)in->imm);
+                }
                 break;
-            case TKT_TIROP_RFORLOOPX:
-                emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
-                emitf(b, "    if (tki_likely(d_r%u < d_r%u)) goto bb_%d;\n",
-                      (unsigned)in->a, (unsigned)(in->a + 1), (int)in->imm);
+            }
+            case TKT_TIROP_AFORPREP:
+                if (in->packed_op == TKT_PACKED_AFOR) {
+                    emitf(b, "    _ai_%u = 0;\n    goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                }
+                break;
+            case TKT_TIROP_AFORLOOP:
+                if (in->packed_op == TKT_PACKED_AFOR) {
+                    emitf(b, "    if (tki_likely(_ai_%u < pa_r%u->len)) {\n", (unsigned)in->a, (unsigned)in->a);
+                    if (in->extra) {
+                        emitf(b, "        d_r%u = (double)(_ai_%u + 1u);\n", (unsigned)(in->a + 3u), (unsigned)in->a);
+                        emitf(b, "        %s%u = ((", reg_prefix(in->ty), (unsigned)(in->a + 4u));
+                        emit_packed_elem_ctype(b, in->struct_id);
+                        emitf(b, " *)pa_r%u->data)[_ai_%u];\n", (unsigned)in->a, (unsigned)in->a);
+                    } else {
+                        emitf(b, "        %s%u = ((", reg_prefix(in->ty), (unsigned)(in->a + 3u));
+                        emit_packed_elem_ctype(b, in->struct_id);
+                        emitf(b, " *)pa_r%u->data)[_ai_%u];\n", (unsigned)in->a, (unsigned)in->a);
+                    }
+                    emitf(b, "        _ai_%u++;\n        goto bb_%d;\n    }\n", (unsigned)in->a, (int)in->imm);
+                }
                 break;
             case TKT_TIROP_NFORPREP:
                 emitf(b, "    if (!(d_r%u > 0.0 ? (d_r%u %s d_r%u) : (d_r%u %s d_r%u))) goto bb_%d;\n",
@@ -1109,18 +2050,41 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 break;
             case TKT_TIROP_CALL:
                 if (in->direct_proto >= 0) {
-                    emit_direct_call_stmt(b, m, p, in, 1);
+                    emit_direct_call_stmt(b, m, p, in, 1, val_slot);
                 } else if (in->packed_op != TKT_PACKED_NONE) {
-                    if (in->packed_op == TKT_PACKED_APPEND) {
-                        emitf(b, "    tka_packed_append(L, pa_r%u, %s%d_r%u);\n",
-                              (unsigned)(in->a + 1u), in->struct_is_ptr ? "p" : "&s", (int)in->struct_id, (unsigned)(in->a + 2u));
+                    if (in->packed_op == TKT_PACKED_FILLED && local_pa_slot[in->a] >= 0) {
+                        int isi = tkt_packed_is_int(in->struct_id);
+                        emitf(b, "    pa_r%u = tka_packed_new_filled_%c_at(L, _top0 + %d, ",
+                              (unsigned)in->a, isi ? 'i' : 'd', local_pa_slot[in->a]);
+                        emit_read_scalar(b, p, (uint8_t)(in->a + 1u), isi ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                        emitf(b, ", ");
+                        if (scalar_mask_has(p, (uint8_t)(in->a + 2u), TKT_TIR_INT) &&
+                            !scalar_mask_has(p, (uint8_t)(in->a + 2u), TKT_TIR_DOUBLE))
+                            emitf(b, "(double)i_r%u", (unsigned)(in->a + 2u));
+                        else
+                            emit_read_scalar(b, p, (uint8_t)(in->a + 2u), TKT_TIR_DOUBLE);
+                        emitf(b, ");\n");
+                    } else if (in->packed_op == TKT_PACKED_APPEND) {
+                        if (tkt_packed_is_double(in->struct_id))
+                            emitf(b, "    tka_packed_append_d(L, pa_r%u, d_r%u);\n", (unsigned)(in->a + 1u), (unsigned)(in->a + 2u));
+                        else if (tkt_packed_is_int(in->struct_id))
+                            emitf(b, "    tka_packed_append_i(L, pa_r%u, i_r%u);\n", (unsigned)(in->a + 1u), (unsigned)(in->a + 2u));
+                        else
+                            emitf(b, "    tka_packed_append(L, pa_r%u, %s%d_r%u);\n",
+                                  (unsigned)(in->a + 1u), in->struct_is_ptr ? "p" : "&s", (int)in->struct_id, (unsigned)(in->a + 2u));
                     } else if (in->packed_op == TKT_PACKED_COUNT && in->c == 2) {
                         emitf(b, "    d_r%u = (double)pa_r%u->len;\n", (unsigned)in->a, (unsigned)(in->a + 1u));
                     } else if (in->packed_op == TKT_PACKED_CLEAR) {
                         emitf(b, "    tka_packed_clear(pa_r%u);\n", (unsigned)(in->a + 1u));
                     } else if (in->packed_op == TKT_PACKED_POPLAST) {
-                        if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
-                            (p->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id)))
+                        if (in->c == 2 && tkt_packed_is_double(in->struct_id))
+                            emitf(b, "    d_r%u = *(const double *)tka_packed_poplast(L, pa_r%u);\n",
+                                  (unsigned)in->a, (unsigned)(in->a + 1u));
+                        else if (in->c == 2 && tkt_packed_is_int(in->struct_id))
+                            emitf(b, "    i_r%u = *(const int64_t *)tka_packed_poplast(L, pa_r%u);\n",
+                                  (unsigned)in->a, (unsigned)(in->a + 1u));
+                        else if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
+                                 (p->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id)))
                             emitf(b, "    s%d_r%u = *(const tork_s_%d *)tka_packed_poplast(L, pa_r%u);\n",
                                   (int)in->struct_id, (unsigned)in->a, (int)in->struct_id, (unsigned)(in->a + 1u));
                         else
@@ -1148,7 +2112,22 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 }
                 break;
             case TKT_TIROP_RET:
-                if (p->nrets == 1) {
+                if (p->nrets == 1 && is_tkval_ty(p->ret_ty) && val_slot[in->a] >= 0) {
+                    emitf(b, "    { tk_Value _rv = L->stack[_top0 + %d]; ", val_slot[in->a]);
+                    if (total_slots > 0)
+                        emitf(b, "L->top = L->stack + _top0; ");
+                    emitf(b, "return _rv; }\n");
+                    break;
+                }
+                if (total_slots > 0)
+                    emitf(b, "    L->top = L->stack + _top0;\n");
+                if (p->nrets == 2) {
+                    if (in->b == 3)
+                        emitf(b, "    { tk_Value *_rb = L->stack + L->ci->base; tki_setnum(_rb + 0, d_r%u); tki_setnum(_rb + 1, d_r%u); L->top = _rb + 2; return 2; }\n",
+                              (unsigned)in->a, (unsigned)(in->a + 1u));
+                    else
+                        emitf(b, "    return 0;\n");
+                } else if (p->nrets == 1) {
                     if (p->ret_ty == TKT_TIR_STRUCT && p->ret_struct >= 0) {
                         if (in->struct_is_ptr)
                             emitf(b, "    return *p%d_r%u;\n", (int)p->ret_struct, (unsigned)in->a);
@@ -1167,12 +2146,18 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
         }
     }
 
-    if (p->nrets == 1) {
+    if (total_slots > 0)
+        emitf(b, "    L->top = L->stack + _top0;\n");
+    if (p->nrets == 2) {
+        emitf(b, "    return 0;\n}\n\n");
+    } else if (p->nrets == 1) {
         switch (p->ret_ty) {
         case TKT_TIR_DOUBLE: emitf(b, "    return 0.0;\n}\n\n"); break;
         case TKT_TIR_INT:    emitf(b, "    return 0;\n}\n\n"); break;
         case TKT_TIR_BOOL:   emitf(b, "    return 0;\n}\n\n"); break;
         case TKT_TIR_VECTOR: emitf(b, "    return tka_v3_make(0.0f, 0.0f, 0.0f);\n}\n\n"); break;
+        case TKT_TIR_TABLE:
+        case TKT_TIR_ANY:    emitf(b, "    return tki_nilvalue;\n}\n\n"); break;
         case TKT_TIR_STRUCT:
             if (p->ret_struct >= 0) emitf(b, "    return tka_init_s%d();\n}\n\n", (int)p->ret_struct);
             else emitf(b, "}\n\n");
@@ -1192,6 +2177,7 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
     uint32_t i;
     int first = 1;
     int needs_safeenv = 0;
+    int has_flat_cls_param = 0;
 
     for (i = 0; i < p->ninsts; i++) {
         if (p->insts[i].math_op != TKT_MATH_NONE ||
@@ -1200,14 +2186,33 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
             break;
         }
     }
+    for (i = 0; i < p->nparams; i++) {
+        if (p->param_ty[i] == TKT_TIR_STRUCT && p->param_struct[i] >= 0 &&
+            (uint32_t)p->param_struct[i] < m->nstructs &&
+            (m->structs[p->param_struct[i]].is_flat_class ||
+             m->structs[p->param_struct[i]].is_synth_record)) {
+            has_flat_cls_param = 1;
+            break;
+        }
+    }
     emitf(b, "static int p%u_entry(tk_State *L)\n{\n", (unsigned)p->id);
+    if (has_flat_cls_param) {
+        /* Dynamic VM calls to flat-class methods use the boxed table path to preserve reference aliasing. */
+        emitf(b, "    (void)p%u_fast;\n    return p%u_boxed(L);\n}\n\n", (unsigned)p->id, (unsigned)p->id);
+        return;
+    }
     emitf(b, "    tki_Frame *ci = L->ci;\n");
-    if (needs_safeenv)
+    if (needs_safeenv || p->nfast_uvs > 0)
         emitf(b, "    tki_CClosure *cl = (tki_CClosure *)tki_clv(L->stack + ci->func);\n");
     emitf(b, "    tk_Value *args = L->stack + ci->base;\n");
     emitf(b, "    int nargs = (int)(L->top - args);\n");
+    for (i = 0; i < p->nfast_uvs; i++) {
+        uint8_t u = p->fast_uv_idx[i];
+        emitf(b, "    tka_PackedArr *_uv_pa_%u = tka_packed_check(&cl->up[%u], 0x%08xU);\n",
+              (unsigned)u, (unsigned)u, (unsigned)struct_type_hash(m, p->fast_uv_sid[i]));
+    }
     for (i = 0; i < p->nparams; i++) {
-        if (p->param_ty[i] == TKT_TIR_PACKED_ARRAY && p->param_struct[i] >= 0) {
+        if (p->param_ty[i] == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(p->param_struct[i])) {
             emitf(b, "    tka_PackedArr *_pa%u = (nargs > %u) ? tka_packed_check(args + %u, 0x%08xU) : NULL;\n",
                   (unsigned)i, (unsigned)i, (unsigned)i, (unsigned)struct_type_hash(m, p->param_struct[i]));
         } else if (p->param_ty[i] == TKT_TIR_STRUCT && p->param_struct[i] >= 0) {
@@ -1218,17 +2223,34 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
         }
     }
     emitf(b, "    if (tki_likely(%snargs >= %u", needs_safeenv ? "(cl->env->flags & TKI_TF_SAFEENV) && " : "", (unsigned)p->nparams);
+    for (i = 0; i < p->nfast_uvs; i++)
+        emitf(b, " && _uv_pa_%u != NULL", (unsigned)p->fast_uv_idx[i]);
     for (i = 0; i < p->nparams; i++) {
         if (p->param_ty[i] == TKT_TIR_PACKED_ARRAY)
             emitf(b, " && _pa%u != NULL", (unsigned)i);
         else if (p->param_ty[i] == TKT_TIR_STRUCT)
             emitf(b, " && _sok%u", (unsigned)i);
+        else if (p->param_ty[i] == TKT_TIR_ANY)
+            ; /* any tk_Value accepted */
+        else if (p->param_ty[i] == TKT_TIR_TABLE)
+            emitf(b, " && args[%u].tag == TKI_TTABLE", (unsigned)i);
         else
             emitf(b, " && args[%u].tag == %s", (unsigned)i, tki_tag_for_tir(p->param_ty[i]));
     }
     emitf(b, ")) {\n");
 
-    if (p->nrets == 1) {
+    if (p->int_rec_fast && p->nparams == 1 && p->nrets == 1 &&
+        p->param_ty[0] == TKT_TIR_DOUBLE && p->ret_ty == TKT_TIR_DOUBLE) {
+        emitf(b, "        double _fa = args[0].u.num;\n");
+        emitf(b, "        if (tki_likely(_fa >= 0.0 && _fa <= %d.0 && (double)(int64_t)_fa == _fa)) {\n",
+              (int)p->int_rec_max_n);
+        emitf(b, "            tki_setnum(args, (double)p%u_fast_i64((int64_t)_fa));\n", (unsigned)p->id);
+        emitf(b, "            L->top = args + 1;\n            return 1;\n        }\n");
+    }
+
+    if (p->nrets == 2) {
+        emitf(b, "        return p%u_fast(", (unsigned)p->id);
+    } else if (p->nrets == 1) {
         emitf(b, "        ");
         emit_c_type_ext(b, p->ret_ty, p->ret_struct, 0);
         emitf(b, " _res = p%u_fast(", (unsigned)p->id);
@@ -1243,6 +2265,10 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
         emitf(b, "%s0", first ? "" : ", ");
         first = 0;
     }
+    for (i = 0; i < p->nfast_uvs; i++) {
+        emitf(b, "%s_uv_pa_%u", first ? "" : ", ", (unsigned)p->fast_uv_idx[i]);
+        first = 0;
+    }
     for (i = 0; i < p->nparams; i++) {
         emitf(b, "%s", first ? "" : ", ");
         switch (p->param_ty[i]) {
@@ -1252,18 +2278,24 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
         case TKT_TIR_VECTOR:       emitf(b, "tka_v3_from(args + %u)", (unsigned)i); break;
         case TKT_TIR_PACKED_ARRAY: emitf(b, "_pa%u", (unsigned)i); break;
         case TKT_TIR_STRUCT:       emitf(b, "&_sa%u", (unsigned)i); break;
+        case TKT_TIR_TABLE:
+        case TKT_TIR_ANY:          emitf(b, "args[%u]", (unsigned)i); break;
         default:                   emitf(b, "0"); break;
         }
         first = 0;
     }
     emitf(b, ");\n");
-    if (p->nrets == 1) {
+    if (p->nrets == 2) {
+        /* already returned above */
+    } else if (p->nrets == 1) {
         emitf(b, "        args = L->stack + L->ci->base;\n");
         switch (p->ret_ty) {
         case TKT_TIR_DOUBLE: emitf(b, "        tki_setnum(args, _res);\n        L->top = args + 1;\n"); break;
         case TKT_TIR_INT:    emitf(b, "        tki_setint(args, _res);\n        L->top = args + 1;\n"); break;
         case TKT_TIR_BOOL:   emitf(b, "        tki_setbool(args, _res);\n        L->top = args + 1;\n"); break;
         case TKT_TIR_VECTOR: emitf(b, "        tka_v3_box(args, _res);\n        L->top = args + 1;\n"); break;
+        case TKT_TIR_TABLE:
+        case TKT_TIR_ANY:    emitf(b, "        args[0] = _res;\n        L->top = args + 1;\n"); break;
         case TKT_TIR_STRUCT:
             if (p->ret_struct >= 0) {
                 emitf(b, "        tka_box_s%d(L, &_res);\n", (int)p->ret_struct);
@@ -1296,7 +2328,9 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
     uint8_t *bb_used;
     const char *entry_name = p->has_fast_abi ? "boxed" : "entry";
 
-    /* If Dual-ABI fast entrypoint is enabled, emit p<id>_fast first. */
+    /* If Dual-ABI fast entrypoint is enabled, emit p<id>_fast_i64 (if any) and p<id>_fast first. */
+    if (p->int_rec_fast)
+        emit_int_rec_fast_proto(p, b);
     if (p->has_fast_abi)
         emit_fast_proto(m, p, NULL, b);
 
@@ -1380,8 +2414,14 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 if (p->reg_ptr_mask[r] & (1ULL << sid))
                     emitf(b, "    tork_s_%u *p%u_r%u = NULL;\n", (unsigned)sid, (unsigned)sid, (unsigned)r);
             }
-            if (p->reg_pa_struct[r] >= 0)
+            if (tkt_packed_is_valid(p->reg_pa_struct[r]))
                 emitf(b, "    tka_PackedArr *pa_r%u = NULL;\n", (unsigned)r);
+            else if (tkt_packed_is_strarr(p->reg_pa_struct[r]))
+                emitf(b, "    tka_PackedStrArr *sa_r%u = NULL;\n", (unsigned)r);
+            else if (tkt_packed_is_nummap(p->reg_pa_struct[r]))
+                emitf(b, "    tka_NumMap *nm_r%u = NULL;\n", (unsigned)r);
+            else if (tkt_packed_is_strmap(p->reg_pa_struct[r]))
+                emitf(b, "    tka_StrMap *sm_r%u = NULL;\n", (unsigned)r);
         }
         emitf(b, "    (void)g; (void)cl; (void)k; (void)caches; (void)ps; (void)base;\n");
         for (r = 0; r < p->maxregs; r++) {
@@ -1392,8 +2432,13 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 if (p->reg_val_mask[r] & (1ULL << sid)) emitf(b, "    (void)s%u_r%u;\n", (unsigned)sid, (unsigned)r);
                 if (p->reg_ptr_mask[r] & (1ULL << sid)) emitf(b, "    (void)p%u_r%u;\n", (unsigned)sid, (unsigned)r);
             }
-            if (p->reg_pa_struct[r] >= 0)  emitf(b, "    (void)pa_r%u;\n", (unsigned)r);
+            if (tkt_packed_is_valid(p->reg_pa_struct[r])) emitf(b, "    (void)pa_r%u;\n", (unsigned)r);
+            else if (tkt_packed_is_strarr(p->reg_pa_struct[r])) emitf(b, "    (void)sa_r%u;\n", (unsigned)r);
+            else if (tkt_packed_is_nummap(p->reg_pa_struct[r])) emitf(b, "    (void)nm_r%u;\n", (unsigned)r);
+            else if (tkt_packed_is_strmap(p->reg_pa_struct[r])) emitf(b, "    (void)sm_r%u;\n", (unsigned)r);
         }
+        if (!p->has_fast_abi)
+            emit_loop_decls(b, p);
         emitf(b, "    if (tki_unlikely(rstate != 0)) {\n");
         emitf(b, "        switch (rstate) {\n");
         for (ii = 0; ii < p->ninsts; ii++) {
@@ -1436,8 +2481,14 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     if (p->reg_ptr_mask[r] & (1ULL << sid))
                         emitf(b, "    tork_s_%u *p%u_r%u = NULL;\n", (unsigned)sid, (unsigned)sid, (unsigned)r);
                 }
-                if (p->reg_pa_struct[r] >= 0)
+                if (tkt_packed_is_valid(p->reg_pa_struct[r]))
                     emitf(b, "    tka_PackedArr *pa_r%u = NULL;\n", (unsigned)r);
+                else if (tkt_packed_is_strarr(p->reg_pa_struct[r]))
+                    emitf(b, "    tka_PackedStrArr *sa_r%u = NULL;\n", (unsigned)r);
+                else if (tkt_packed_is_nummap(p->reg_pa_struct[r]))
+                    emitf(b, "    tka_NumMap *nm_r%u = NULL;\n", (unsigned)r);
+                else if (tkt_packed_is_strmap(p->reg_pa_struct[r]))
+                    emitf(b, "    tka_StrMap *sm_r%u = NULL;\n", (unsigned)r);
             }
             for (r = 0; r < p->maxregs; r++) {
                 uint32_t sid;
@@ -1447,8 +2498,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     if (p->reg_val_mask[r] & (1ULL << sid)) emitf(b, "    (void)s%u_r%u;\n", (unsigned)sid, (unsigned)r);
                     if (p->reg_ptr_mask[r] & (1ULL << sid)) emitf(b, "    (void)p%u_r%u;\n", (unsigned)sid, (unsigned)r);
                 }
-                if (p->reg_pa_struct[r] >= 0)  emitf(b, "    (void)pa_r%u;\n", (unsigned)r);
+                if (tkt_packed_is_valid(p->reg_pa_struct[r])) emitf(b, "    (void)pa_r%u;\n", (unsigned)r);
+                else if (tkt_packed_is_strarr(p->reg_pa_struct[r])) emitf(b, "    (void)sa_r%u;\n", (unsigned)r);
+                else if (tkt_packed_is_nummap(p->reg_pa_struct[r])) emitf(b, "    (void)nm_r%u;\n", (unsigned)r);
+                else if (tkt_packed_is_strmap(p->reg_pa_struct[r])) emitf(b, "    (void)sm_r%u;\n", (unsigned)r);
             }
+            emit_loop_decls(b, p);
         }
         emitf(b, "    (void)g; (void)cl; (void)k; (void)caches; (void)ps; (void)base;\n");
     }
@@ -1483,7 +2538,8 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
             last_line = 0;
 
             for (ii = 0; ii < blk->ninsts; ii++) {
-                const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+                uint32_t gidx = blk->first_inst + ii;
+                const tkt_TirInst *in = &p->insts[gidx];
                 int allow_unbox_op = !p->has_fast_abi;
 
                 if (!strip_lines && in->line && in->line != last_line &&
@@ -1497,6 +2553,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     break;
                 case TKT_TIROP_MOV:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
+                        in->struct_is_ptr == 2 &&
+                        (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id)) &&
+                        (pe->reg_val_mask[in->b] & (1ULL << (unsigned)in->struct_id))) {
+                        emitf(b, "    p%d_r%u = &s%d_r%u;\n", (int)in->struct_id, (unsigned)in->a,
+                              (int)in->struct_id, (unsigned)in->b);
+                    } else if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         !in->struct_is_ptr &&
                         (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id)) &&
                         (pe->reg_val_mask[in->b] & (1ULL << (unsigned)in->struct_id))) {
@@ -1508,6 +2570,25 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         (pe->reg_ptr_mask[in->b] & (1ULL << (unsigned)in->struct_id))) {
                         emitf(b, "    p%d_r%u = p%d_r%u;\n", (int)in->struct_id, (unsigned)in->a,
                               (int)in->struct_id, (unsigned)in->b);
+                    } else if (allow_unbox_op && in->ty == TKT_TIR_PACKED_ARRAY && tkt_packed_is_nummap(pe->reg_pa_struct[in->a])) {
+                        emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_NUMMAP)
+                            emitf(b, "    nm_r%u = nm_r%u;\n", (unsigned)in->a, (unsigned)in->b);
+                        else
+                            emitf(b, "    nm_r%u = tka_nummap_check(base + %u);\n", (unsigned)in->a, (unsigned)in->a);
+                    } else if (allow_unbox_op && in->ty == TKT_TIR_PACKED_ARRAY && tkt_packed_is_strmap(pe->reg_pa_struct[in->a])) {
+                        emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRMAP)
+                            emitf(b, "    sm_r%u = sm_r%u;\n", (unsigned)in->a, (unsigned)in->b);
+                        else
+                            emitf(b, "    sm_r%u = tka_strmap_check(base + %u);\n", (unsigned)in->a, (unsigned)in->a);
+                    } else if (allow_unbox_op && in->ty == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(pe->reg_pa_struct[in->a])) {
+                        emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
+                        if (pe->reg_pa_struct[in->b] == pe->reg_pa_struct[in->a])
+                            emitf(b, "    pa_r%u = pa_r%u;\n", (unsigned)in->a, (unsigned)in->b);
+                        else
+                            emitf(b, "    pa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
+                                  (unsigned)in->a, (unsigned)in->a, (unsigned)struct_type_hash(m, pe->reg_pa_struct[in->a]));
                     } else if (pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->b] &&
                         pe->reg_ty[in->a] == pe->reg_ty[in->b] && pe->reg_ty[in->a] != TKT_TIR_STRUCT) {
                         emitf(b, "    %s%u = %s%u;\n",
@@ -1515,17 +2596,10 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                               reg_prefix(pe->reg_ty[in->b]), (unsigned)in->b);
                         if (pe->reg_ty[in->a] == TKT_TIR_PACKED_ARRAY)
                             emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
-                    } else if (in->ty == TKT_TIR_PACKED_ARRAY && pe->reg_pa_struct[in->a] >= 0) {
-                        emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
-                        if (pe->reg_pa_struct[in->b] == pe->reg_pa_struct[in->a])
-                            emitf(b, "    pa_r%u = pa_r%u;\n", (unsigned)in->a, (unsigned)in->b);
-                        else
-                            emitf(b, "    pa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
-                                  (unsigned)in->a, (unsigned)in->a, (unsigned)struct_type_hash(m, pe->reg_pa_struct[in->a]));
-                    } else if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_PACKED_ARRAY && pe->reg_struct[in->a] >= 0) {
+                    } else if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(pe->reg_pa_struct[in->a])) {
                         emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
                         emitf(b, "    pa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
-                              (unsigned)in->a, (unsigned)in->a, (unsigned)struct_type_hash(m, pe->reg_struct[in->a]));
+                              (unsigned)in->a, (unsigned)in->a, (unsigned)struct_type_hash(m, pe->reg_pa_struct[in->a]));
                     } else if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] != TKT_TIR_STRUCT) {
                         emitf(b, "    %s%u = ", reg_prefix(pe->reg_ty[in->a]), (unsigned)in->a);
                         emit_read_scalar(b, pe, in->b, pe->reg_ty[in->a]);
@@ -1585,7 +2659,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         default: break;
                         }
                     }
-                    if (pe->reg_pa_struct[in->a] >= 0)
+                    if (tkt_packed_is_valid(pe->reg_pa_struct[in->a]))
                         emitf(b, "    pa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
                               (unsigned)in->a, (unsigned)in->a, (unsigned)struct_type_hash(m, pe->reg_pa_struct[in->a]));
                     break;
@@ -1612,13 +2686,35 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     emit_reload_base(b);
                     break;
                 case TKT_TIROP_TNEW:
-                    if (allow_unbox_op && in->packed_op == TKT_PACKED_NEW && in->struct_id >= 0) {
-                        if (pe->reg_pa_struct[in->a] == in->struct_id)
-                            emitf(b, "    pa_r%u = tka_packed_new(L, %uU, &s%d_packed_ops);\n",
-                                  (unsigned)in->a, (unsigned)in->a, (int)in->struct_id);
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_NEW &&
+                        tkt_packed_is_nummap(in->struct_id)) {
+                        if (pe->reg_pa_struct[in->a] == TKT_PACKED_SID_NUMMAP)
+                            emitf(b, "    nm_r%u = tka_nummap_new(L, %uU);\n", (unsigned)in->a, (unsigned)in->a);
                         else
-                            emitf(b, "    (void)tka_packed_new(L, %uU, &s%d_packed_ops);\n",
-                                  (unsigned)in->a, (int)in->struct_id);
+                            emitf(b, "    (void)tka_nummap_new(L, %uU);\n", (unsigned)in->a);
+                        emit_reload_base(b);
+                    } else if (allow_unbox_op && in->packed_op == TKT_PACKED_NEW &&
+                        tkt_packed_is_strmap(in->struct_id)) {
+                        if (pe->reg_pa_struct[in->a] == TKT_PACKED_SID_STRMAP)
+                            emitf(b, "    sm_r%u = tka_strmap_new(L, %uU);\n", (unsigned)in->a, (unsigned)in->a);
+                        else
+                            emitf(b, "    (void)tka_strmap_new(L, %uU);\n", (unsigned)in->a);
+                        emit_reload_base(b);
+                    } else if (allow_unbox_op && in->packed_op == TKT_PACKED_NEW &&
+                        tkt_packed_is_strarr(in->struct_id)) {
+                        if (pe->reg_pa_struct[in->a] == TKT_PACKED_SID_STRING)
+                            emitf(b, "    sa_r%u = tka_strarr_new(L, %uU);\n", (unsigned)in->a, (unsigned)in->a);
+                        else
+                            emitf(b, "    (void)tka_strarr_new(L, %uU);\n", (unsigned)in->a);
+                        emit_reload_base(b);
+                    } else if (allow_unbox_op && (in->packed_op == TKT_PACKED_NEW || in->packed_op == TKT_PACKED_NEW0) &&
+                        tkt_packed_is_valid(in->struct_id)) {
+                        if (pe->reg_pa_struct[in->a] == in->struct_id)
+                            emitf(b, "    pa_r%u = tka_packed_new(L, %uU, ", (unsigned)in->a, (unsigned)in->a);
+                        else
+                            emitf(b, "    (void)tka_packed_new(L, %uU, ", (unsigned)in->a);
+                        emit_packed_ops_ptr(b, in->struct_id);
+                        emitf(b, ");\n");
                         emit_reload_base(b);
                     } else {
                         emitf(b, "    tka_tnew(L, %uU, %uU, %uU, %uU);\n",
@@ -1627,15 +2723,49 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     }
                     break;
                 case TKT_TIROP_TCLONE:
-                    emitf(b, "    tka_tclone(L, ps, %uU, %dU, 0);\n", (unsigned)in->a, (int)in->imm);
-                    emit_reload_base(b);
+                    if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
+                        (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
+                        const tkt_TirConst *kc = &p->consts[in->imm];
+                        uint32_t ti;
+                        emitf(b, "    s%d_r%u = tka_init_s%d();\n", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
+                        if (kc->kind == TKT_TIR_KTEMPLATE) {
+                            const tkt_TirStruct *ts = &m->structs[in->struct_id];
+                            for (ti = 0; ti < kc->u.tmpl.nfields; ti++) {
+                                const tkt_TirSimpleConst *sv = &kc->u.tmpl.fields[ti].val;
+                                const tkt_TirString *ks = &m->strings[kc->u.tmpl.fields[ti].key_str];
+                                uint32_t fi;
+                                uint8_t fty = TKT_TIR_ANY;
+                                uint8_t sty = (sv->kind == TKT_TIR_KNUMBER) ? TKT_TIR_DOUBLE
+                                            : (sv->kind == TKT_TIR_KINTEGER) ? TKT_TIR_INT
+                                            : (sv->kind == TKT_TIR_KTRUE || sv->kind == TKT_TIR_KFALSE) ? TKT_TIR_BOOL
+                                            : (sv->kind == TKT_TIR_KVECTOR) ? TKT_TIR_VECTOR : TKT_TIR_NIL;
+                                for (fi = 0; fi < ts->nfields; fi++) {
+                                    if (ts->fields[fi].name && strlen(ts->fields[fi].name) == ks->len &&
+                                        memcmp(ts->fields[fi].name, ks->data, ks->len) == 0) {
+                                        fty = ts->fields[fi].ty;
+                                        break;
+                                    }
+                                }
+                                if (sty != fty || fty == TKT_TIR_ANY)
+                                    continue;
+                                emitf(b, "    s%d_r%u.", (int)in->struct_id, (unsigned)in->a);
+                                emit_c_field_name(b, ks->data);
+                                emitf(b, " = ");
+                                emit_simple_const_scalar(b, sv);
+                                emitf(b, ";\n");
+                            }
+                        }
+                    } else {
+                        emitf(b, "    tka_tclone(L, ps, %uU, %dU, 0);\n", (unsigned)in->a, (int)in->imm);
+                        emit_reload_base(b);
+                    }
                     break;
                 case TKT_TIROP_TCLONER:
                     emitf(b, "    tka_tclone(L, ps, %uU, %dU, 1);\n", (unsigned)in->a, (int)in->imm);
                     emit_reload_base(b);
                     break;
                 case TKT_TIROP_TOBJ:
-                    if (in->struct_id >= 0 && in->struct_id < 64) {
+                    if (in->struct_id >= 0 && in->struct_id < 64 && m->structs[in->struct_id].is_value) {
                         emitf(b, "    if (tki_unlikely(!(ps->mod->struct_mt_mask & (1ULL << %uU)))) { tka_reg_struct_mt(L, &s%d_packed_ops, base + %u); base = L->stack + L->ci->base; ps->mod->struct_mt_mask |= (1ULL << %uU); }\n",
                               (unsigned)in->struct_id, (int)in->struct_id, (unsigned)in->b, (unsigned)in->struct_id);
                     }
@@ -1651,14 +2781,55 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 case TKT_TIROP_TGET:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
-                        emitf(b, "    p%d_r%u = (tork_s_%d *)tka_packed_at(L, ", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
-                        if (pe->reg_pa_struct[in->b] == in->struct_id)
-                            emitf(b, "pa_r%u", (unsigned)in->b);
+                        emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
+                        emit_packed_elem_lval(b, m, pe, gidx, in);
+                        emitf(b, ";\n");
+                    } else if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty) {
+                            emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ";\n");
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "    tki_setint(base + %u, ", (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ");\n");
+                        } else {
+                            emitf(b, "    tki_setnum(base + %u, ", (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ");\n");
+                        }
+                    } else if (allow_unbox_op && tkt_packed_is_nummap(in->struct_id)) {
+                        emitf(b, "    tka_nummap_get_val(");
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_NUMMAP)
+                            emitf(b, "nm_r%u", (unsigned)in->b);
                         else
-                            emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
+                            emitf(b, "tka_nummap_check(base + %u)", (unsigned)in->b);
                         emitf(b, ", ");
                         emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
-                        emitf(b, ");\n");
+                        emitf(b, ", base + %u);\n", (unsigned)in->a);
+                    } else if (allow_unbox_op && tkt_packed_is_strmap(in->struct_id)) {
+                        emit_sync_reg(b, pe, in->c);
+                        emitf(b, "    tka_strmap_get_val(");
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRMAP)
+                            emitf(b, "sm_r%u", (unsigned)in->b);
+                        else
+                            emitf(b, "tka_strmap_check(base + %u)", (unsigned)in->b);
+                        emitf(b, ", base + %u, base + %u);\n", (unsigned)in->c, (unsigned)in->a);
+                    } else if (allow_unbox_op && tkt_packed_is_strarr(in->struct_id)) {
+                        const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bi, in->c);
+                        emitf(b, "    tka_strarr_get(L, ");
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRING)
+                            emitf(b, "sa_r%u", (unsigned)in->b);
+                        else
+                            emitf(b, "tka_strarr_check(base + %u)", (unsigned)in->b);
+                        if (blp_k) {
+                            emitf(b, ", _il_%u, base + %u);\n", (unsigned)in->c, (unsigned)in->a);
+                        } else {
+                            emitf(b, ", (int64_t)");
+                            emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            emitf(b, ", base + %u);\n", (unsigned)in->a);
+                        }
+                        emit_reload_base(b);
                     } else if (pe->reg_is_unboxed[in->c] && pe->reg_ty[in->c] == TKT_TIR_DOUBLE) {
                         emitf(b, "    tka_tget_didx(L, g, &base, %uU, %uU, d_r%u);\n",
                               (unsigned)in->a, (unsigned)in->b, (unsigned)in->c);
@@ -1669,15 +2840,174 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     }
                     break;
                 case TKT_TIROP_TSET:
+                    if (allow_unbox_op && tkt_packed_is_nummap(in->struct_id)) {
+                        int nm_unb = (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_NUMMAP);
+                        if (in->ty == TKT_TIR_NIL) {
+                            emitf(b, "    tka_nummap_del(");
+                            if (nm_unb) emitf(b, "nm_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_nummap_check(base + %u)", (unsigned)in->b);
+                            emitf(b, ", ");
+                            emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                        } else {
+                            const tkt_TirLoop *blp_v = find_enclosing_boxed_int_loop(pe, bi, in->a);
+                            emitf(b, "    tka_nummap_set(L, ");
+                            if (nm_unb) emitf(b, "nm_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_nummap_check(base + %u)", (unsigned)in->b);
+                            emitf(b, ", ");
+                            emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            emitf(b, ", ");
+                            if (blp_v)
+                                emitf(b, "(double)_il_%u", (unsigned)in->a);
+                            else
+                                emit_read_scalar(b, pe, in->a, TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                        }
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_strmap(in->struct_id)) {
+                        int sm_unb = (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRMAP);
+                        emit_sync_reg(b, pe, in->c);
+                        if (in->ty == TKT_TIR_NIL) {
+                            emitf(b, "    tka_strmap_del(");
+                            if (sm_unb) emitf(b, "sm_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_strmap_check(base + %u)", (unsigned)in->b);
+                            emitf(b, ", base + %u);\n", (unsigned)in->c);
+                        } else {
+                            const tkt_TirLoop *blp_v = find_enclosing_boxed_int_loop(pe, bi, in->a);
+                            emitf(b, "    tka_strmap_set(L, ");
+                            if (sm_unb) emitf(b, "sm_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_strmap_check(base + %u)", (unsigned)in->b);
+                            emitf(b, ", base + %u, ", (unsigned)in->c);
+                            if (blp_v)
+                                emitf(b, "(double)_il_%u", (unsigned)in->a);
+                            else
+                                emit_read_scalar(b, pe, in->a, TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                            emit_reload_base(b);
+                        }
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_strarr(in->struct_id)) {
+                        const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bi, in->c);
+                        int sa_unb = (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRING);
+                        if (in->packed_op == TKT_PACKED_STR_CAT && gidx > blk->first_inst &&
+                            p->insts[gidx - 1u].op == TKT_TIROP_CAT) {
+                            const tkt_TirInst *cin = &p->insts[gidx - 1u];
+                            emit_sync_range(b, pe, cin->b, cin->c);
+                            emitf(b, "    tka_strarr_set_cat(L, ");
+                            if (sa_unb) emitf(b, "sa_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_strarr_check(base + %u)", (unsigned)in->b);
+                            if (in->flags & TKT_TIR_F_APPEND_SET) {
+                                emitf(b, ", (int64_t)");
+                                if (sa_unb) emitf(b, "sa_r%u->len + 1LL", (unsigned)in->b);
+                                else emitf(b, "tka_strarr_check(base + %u)->len + 1LL", (unsigned)in->b);
+                            } else if (blp_k) {
+                                emitf(b, ", _il_%u", (unsigned)in->c);
+                            } else {
+                                emitf(b, ", (int64_t)");
+                                emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            }
+                            emitf(b, ", %uU, %uU, %uU);\n", (unsigned)cin->b, (unsigned)cin->c, (unsigned)frame_top);
+                            emit_reload_base(b);
+                        } else if (in->packed_op == TKT_PACKED_STR_FMT && gidx > blk->first_inst &&
+                                   p->insts[gidx - 1u].op == TKT_TIROP_CALL && sa_unb) {
+                            const tkt_TirInst *cin = &p->insts[gidx - 1u];
+                            emit_fmt_lit_fast(b, m, pe, bi, cin, (int)in->b, in->c,
+                                              (in->flags & TKT_TIR_F_APPEND_SET) ? 1 : 0);
+                            emit_sync_range(b, pe, (uint8_t)(cin->a + 1u), (uint8_t)(cin->a + cin->b - 1u));
+                            emitf(b, "        (void)tka_call_fast(L, ps, &base, %uU, %uU, %uU, %uU, 0);\n",
+                                  (unsigned)cin->a, (unsigned)cin->b, (unsigned)cin->c, (unsigned)frame_top);
+                            emitf(b, "        tka_strarr_set_str(L, sa_r%u, ", (unsigned)in->b);
+                            if (in->flags & TKT_TIR_F_APPEND_SET)
+                                emitf(b, "(int64_t)sa_r%u->len + 1LL", (unsigned)in->b);
+                            else if (blp_k)
+                                emitf(b, "_il_%u", (unsigned)in->c);
+                            else {
+                                emitf(b, "(int64_t)");
+                                emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            }
+                            emitf(b, ", base + %u);\n    }\n", (unsigned)in->a);
+                        } else {
+                            emit_sync_reg(b, pe, in->a);
+                            emitf(b, "    tka_strarr_set_str(L, ");
+                            if (sa_unb) emitf(b, "sa_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_strarr_check(base + %u)", (unsigned)in->b);
+                            if (in->flags & TKT_TIR_F_APPEND_SET) {
+                                emitf(b, ", (int64_t)");
+                                if (sa_unb) emitf(b, "sa_r%u->len + 1LL", (unsigned)in->b);
+                                else emitf(b, "tka_strarr_check(base + %u)->len + 1LL", (unsigned)in->b);
+                            } else if (blp_k) {
+                                emitf(b, ", _il_%u", (unsigned)in->c);
+                            } else {
+                                emitf(b, ", (int64_t)");
+                                emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                            }
+                            emitf(b, ", base + %u);\n", (unsigned)in->a);
+                        }
+                        break;
+                    }
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                        emitf(b, "    *((tork_s_%d *)tka_packed_at(L, ", (int)in->struct_id);
-                        if (pe->reg_pa_struct[in->b] == in->struct_id)
-                            emitf(b, "pa_r%u", (unsigned)in->b);
-                        else
-                            emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
-                        emitf(b, ", ");
-                        emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
-                        emitf(b, ")) = %s%d_r%u;\n", in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                        if ((in->flags & TKT_TIR_F_GROW_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                            const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bi, in->c);
+                            emitf(b, "    tka_packed_set_grow_struct(L, ");
+                            emit_pa_expr(b, m, pe, in->b, in->struct_id);
+                            if (blp_k) {
+                                emitf(b, ", _il_%u, ", (unsigned)in->c);
+                            } else {
+                                emitf(b, ", (int64_t)");
+                                emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                                emitf(b, ", ");
+                            }
+                            emitf(b, "%s%d_r%u);\n", in->struct_is_ptr ? "p" : "&s",
+                                  (int)in->struct_id, (unsigned)in->a);
+                        } else {
+                            emitf(b, "    ");
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, " = %s%d_r%u;\n", in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                        }
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        if ((in->flags & TKT_TIR_F_APPEND_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                            int isi = tkt_packed_is_int(in->struct_id);
+                            const tkt_TirLoop *blp = find_enclosing_boxed_int_loop(pe, bi, in->a);
+                            emitf(b, "    tka_packed_append_%c(L, ", isi ? 'i' : 'd');
+                            emit_pa_expr(b, m, pe, in->b, in->struct_id);
+                            emitf(b, ", ");
+                            if (blp && !isi)
+                                emitf(b, "(double)_il_%u", (unsigned)in->a);
+                            else
+                                emit_read_scalar(b, pe, in->a, isi ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                        } else if ((in->flags & TKT_TIR_F_GROW_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                            int zb = tkt_packed_is_zero_based(in->struct_id);
+                            int isi = tkt_packed_is_int(in->struct_id);
+                            const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bi, in->c);
+                            const tkt_TirLoop *blp_v = find_enclosing_boxed_int_loop(pe, bi, in->a);
+                            emitf(b, "    tka_packed_set_grow%s_%c(L, ", zb ? "0" : "", isi ? 'i' : 'd');
+                            emit_pa_expr(b, m, pe, in->b, in->struct_id);
+                            if (blp_k) {
+                                emitf(b, ", _il_%u, ", (unsigned)in->c);
+                            } else {
+                                emitf(b, ", (int64_t)");
+                                emit_read_scalar(b, pe, in->c,
+                                                 (pe->reg_is_unboxed[in->c] && pe->reg_ty[in->c] == TKT_TIR_INT)
+                                                     ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                                emitf(b, ", ");
+                            }
+                            if (blp_v && !isi)
+                                emitf(b, "(double)_il_%u", (unsigned)in->a);
+                            else
+                                emit_read_scalar(b, pe, in->a, isi ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                        } else {
+                            emitf(b, "    ");
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, " = ");
+                            emit_read_scalar(b, pe, in->a, in->ty);
+                            emitf(b, ";\n");
+                        }
                         break;
                     }
                     emit_sync_reg(b, pe, in->a);
@@ -1693,12 +3023,35 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 case TKT_TIROP_TGETN:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
-                        emitf(b, "    p%d_r%u = (tork_s_%d *)tka_packed_at_u(L, ", (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
-                        if (pe->reg_pa_struct[in->b] == in->struct_id)
-                            emitf(b, "pa_r%u", (unsigned)in->b);
+                        emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
+                        emit_packed_elem_lval(b, m, pe, gidx, in);
+                        emitf(b, ";\n");
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty) {
+                            emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ";\n");
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "    tki_setint(base + %u, ", (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ");\n");
+                        } else {
+                            emitf(b, "    tki_setnum(base + %u, ", (unsigned)in->a);
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, ");\n");
+                        }
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_strarr(in->struct_id)) {
+                        emitf(b, "    tka_strarr_get(L, ");
+                        if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRING)
+                            emitf(b, "sa_r%u", (unsigned)in->b);
                         else
-                            emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
-                        emitf(b, ", %uU);\n", (unsigned)in->c + 1u);
+                            emitf(b, "tka_strarr_check(base + %u)", (unsigned)in->b);
+                        emitf(b, ", %uLL, base + %u);\n", (unsigned)in->c + 1u, (unsigned)in->a);
+                        emit_reload_base(b);
                         break;
                     }
                     emit_sync_reg(b, pe, in->b);
@@ -1706,13 +3059,32 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     break;
                 case TKT_TIROP_TSETN:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
-                        emitf(b, "    *((tork_s_%d *)tka_packed_at_u(L, ", (int)in->struct_id);
-                        if (pe->reg_pa_struct[in->b] == in->struct_id)
-                            emitf(b, "pa_r%u", (unsigned)in->b);
-                        else
-                            emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
-                        emitf(b, ", %uU)) = %s%d_r%u;\n", (unsigned)in->c + 1u,
-                              in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                        if ((in->flags & TKT_TIR_F_GROW_SET) && !(in->flags & TKT_TIR_F_NO_BOUNDS)) {
+                            const tkt_TirLoop *blp_k = find_enclosing_boxed_int_loop(pe, bi, in->c);
+                            emitf(b, "    tka_packed_set_grow_struct(L, ");
+                            emit_pa_expr(b, m, pe, in->b, in->struct_id);
+                            if (blp_k) {
+                                emitf(b, ", _il_%u, ", (unsigned)in->c);
+                            } else {
+                                emitf(b, ", (int64_t)");
+                                emit_read_scalar(b, pe, in->c, TKT_TIR_DOUBLE);
+                                emitf(b, ", ");
+                            }
+                            emitf(b, "%s%d_r%u);\n", in->struct_is_ptr ? "p" : "&s",
+                                  (int)in->struct_id, (unsigned)in->a);
+                        } else {
+                            emitf(b, "    ");
+                            emit_packed_elem_lval(b, m, pe, gidx, in);
+                            emitf(b, " = %s%d_r%u;\n", in->struct_is_ptr ? "*p" : "s", (int)in->struct_id, (unsigned)in->a);
+                        }
+                        break;
+                    }
+                    if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        emitf(b, "    ");
+                        emit_packed_elem_lval(b, m, pe, gidx, in);
+                        emitf(b, " = ");
+                        emit_read_scalar(b, pe, in->a, in->ty);
+                        emitf(b, ";\n");
                         break;
                     }
                     emit_sync_reg(b, pe, in->a);
@@ -1775,9 +3147,16 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         }
                         break;
                     }
+                    if (allow_unbox_op && in->direct_proto >= 0 && in->struct_id >= 0 && in->struct_id < 64 &&
+                        m->protos[in->direct_proto].has_fast_abi &&
+                        !(pe->boxed_struct_sids & (1ULL << (unsigned)in->struct_id))) {
+                        break; /* Resolved class method/init handle consumed by direct call. */
+                    }
                     emit_sync_reg(b, pe, in->b);
                     emitf(b, "    tka_tgetf(L, g, ps, &base, k, caches, %uU, %uU, %dU, %uU);\n",
                           (unsigned)in->a, (unsigned)in->b, (int)in->imm, (unsigned)in->extra);
+                    if (allow_unbox_op && pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
+                        emitf(b, "    d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                     break;
                 case TKT_TIROP_TSETF:
                     if (allow_unbox_op && in->struct_id >= 0 && in->field_idx >= 0) {
@@ -1804,6 +3183,16 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                           (unsigned)in->a, (unsigned)in->b, (int)in->imm, (unsigned)in->extra);
                     break;
                 case TKT_TIROP_TFILL:
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_TFILL && in->struct_id >= 0 && in->b > 0) {
+                        uint32_t fj;
+                        for (fj = 1; fj <= (uint32_t)in->b; fj++) {
+                            emitf(b, "    tka_packed_append(L, ");
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, ", &s%d_r%u);\n", (int)in->struct_id, (unsigned)(in->a + fj));
+                        }
+                        emit_reload_base(b);
+                        break;
+                    }
                     if (in->b > 0)
                         emit_sync_range(b, pe, (uint8_t)(in->a + 1), (uint8_t)(in->a + in->b));
                     else
@@ -1818,8 +3207,13 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     break;
                 case TKT_TIROP_SELF:
                     if (allow_unbox_op && in->packed_op != TKT_PACKED_NONE) {
-                        if (pe->reg_is_unboxed[in->a + 1u] && pe->reg_ty[in->a + 1u] == TKT_TIR_PACKED_ARRAY) {
-                            if (pe->reg_is_unboxed[in->b] && pe->reg_ty[in->b] == TKT_TIR_PACKED_ARRAY)
+                        if (tkt_packed_is_strarr(pe->reg_pa_struct[in->a + 1u])) {
+                            if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_STRING)
+                                emitf(b, "    sa_r%u = sa_r%u;\n", (unsigned)(in->a + 1u), (unsigned)in->b);
+                            else
+                                emitf(b, "    sa_r%u = tka_strarr_check(base + %u);\n", (unsigned)(in->a + 1u), (unsigned)in->b);
+                        } else if (tkt_packed_is_valid(pe->reg_pa_struct[in->a + 1u])) {
+                            if (pe->reg_pa_struct[in->b] == pe->reg_pa_struct[in->a + 1u])
                                 emitf(b, "    pa_r%u = pa_r%u;\n", (unsigned)(in->a + 1u), (unsigned)in->b);
                             else
                                 emitf(b, "    pa_r%u = tka_packed_check(base + %u, 0x%08xU);\n",
@@ -1842,7 +3236,26 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                           (unsigned)in->a, (unsigned)in->b, (int)in->imm, (unsigned)in->extra);
                     emit_reload_base(b);
                     break;
-                case TKT_TIROP_BUILTIN:
+                case TKT_TIROP_BUILTIN: {
+                    const tkt_TirLoop *slp = allow_unbox_op ? find_enclosing_str_acc_loop(pe, bi) : NULL;
+                    if (slp && in->b == 2 && in->c == 2 && (in->extra & 0x7FFu) == 1u &&
+                        in->imm >= 0 && (uint32_t)in->imm == slp->latch_bb &&
+                        p->insts[slp->str_acc_cat].b + 1u == in->a &&
+                        p->insts[slp->str_acc_cat].c == in->a) {
+                        /* Fast inline String(bytes: ch) directly into loop tka_StrBuf! */
+                        emit_sync_reg(b, pe, (uint8_t)(in->a + 1u));
+                        emitf(b, "    if (tki_likely(_sba_%u && base[%u].tag == TKI_TFUNCTION && base[%u].u.obj == g->builtins[1].obj && base[%u].tag == TKI_TNUMBER)) {\n",
+                              (unsigned)slp->str_acc_reg, (unsigned)in->a, (unsigned)in->a, (unsigned)(in->a + 1u));
+                        emitf(b, "        double _ch = base[%u].u.num;\n", (unsigned)(in->a + 1u));
+                        emitf(b, "        if (tki_likely(_ch >= 0.0 && _ch < 256.0 && (double)(int)_ch == _ch)) {\n");
+                        emitf(b, "            tka_strbuf_append_byte(L, &_sb_%u, (unsigned char)(int)_ch);\n",
+                              (unsigned)slp->str_acc_reg);
+                        emitf(b, "            base = L->stack + L->ci->base;\n");
+                        emitf(b, "            goto bb_sbdone_%u;\n        }\n    }\n", (unsigned)slp->str_acc_cat);
+                        emitf(b, "    if (_sba_%u) { tka_strbuf_finish(L, &_sb_%u, base + %u); base = L->stack + L->ci->base; _sba_%u = 0; base[%u] = base[%u]; }\n",
+                              (unsigned)slp->str_acc_reg, (unsigned)slp->str_acc_reg, (unsigned)slp->str_acc_reg,
+                              (unsigned)slp->str_acc_reg, (unsigned)p->insts[slp->str_acc_cat].b, (unsigned)slp->str_acc_reg);
+                    }
                     if (in->b > 1)
                         emit_sync_range(b, pe, (uint8_t)(in->a + 1), (uint8_t)(in->a + in->b - 1));
                     else if (in->b == 0)
@@ -1852,11 +3265,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                           (unsigned)in->extra, (int)in->imm);
                     emit_reload_base(b);
                     break;
+                }
                 case TKT_TIROP_CALL: {
                     int32_t lidx = (in->extra == TKT_TIR_NONE) ? -1 : (int32_t)in->extra;
                     int in_try = (blk->handler_bb >= 0) ? 1 : 0;
 
-                    if (allow_unbox_op && in->direct_proto >= 0 && !in_try) {
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_NONE && in->direct_proto >= 0 && !in_try) {
                         const tkt_TirProto *tp = &m->protos[in->direct_proto];
                         int need_guard = 0;
                         uint32_t ai;
@@ -1868,7 +3282,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                                 need_guard = 1;
                         }
                         if (!need_guard) {
-                            emit_direct_call_stmt(b, m, pe, in, 0);
+                            emit_direct_call_stmt(b, m, pe, in, 0, NULL);
                             break;
                         }
                         emitf(b, "    if (tki_likely(1");
@@ -1885,7 +3299,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                                 emitf(b, " && base[%u].tag == TKI_TVECTOR", (unsigned)ar);
                         }
                         emitf(b, ")) {\n");
-                        emit_direct_call_stmt(b, m, pe, in, 0);
+                        emit_direct_call_stmt(b, m, pe, in, 0, NULL);
                         emitf(b, "    } else {\n");
                         if (in->b > 1)
                             emit_sync_range(b, pe, (uint8_t)(in->a + 1), (uint8_t)(in->a + in->b - 1));
@@ -1916,12 +3330,42 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     }
                     if (allow_unbox_op && in->packed_op != TKT_PACKED_NONE && !in_try) {
                         uint8_t pr = (uint8_t)(in->a + 1u);
-                        int pr_unb = (pe->reg_is_unboxed[pr] && pe->reg_ty[pr] == TKT_TIR_PACKED_ARRAY);
-                        if (in->packed_op == TKT_PACKED_APPEND) {
-                            emitf(b, "    tka_packed_append(L, ");
-                            if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
-                            else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
-                            emitf(b, ", %s%d_r%u);\n", in->struct_is_ptr ? "p" : "&s", (int)in->struct_id, (unsigned)(in->a + 2u));
+                        int pr_unb = (pe->reg_pa_struct[pr] == in->struct_id && tkt_packed_is_valid(in->struct_id));
+                        if (in->packed_op == TKT_PACKED_FILLED) {
+                            int isi = tkt_packed_is_int(in->struct_id);
+                            if (pe->reg_pa_struct[in->a] == in->struct_id)
+                                emitf(b, "    pa_r%u = tka_packed_new_filled_%c(L, %uU, ", (unsigned)in->a, isi ? 'i' : 'd', (unsigned)in->a);
+                            else
+                                emitf(b, "    (void)tka_packed_new_filled_%c(L, %uU, ", isi ? 'i' : 'd', (unsigned)in->a);
+                            emit_read_scalar(b, pe, (uint8_t)(in->a + 1u), isi ? TKT_TIR_INT : TKT_TIR_DOUBLE);
+                            emitf(b, ", ");
+                            if (pe->reg_is_unboxed[in->a + 2u] && pe->reg_ty[in->a + 2u] == TKT_TIR_INT)
+                                emitf(b, "(double)i_r%u", (unsigned)(in->a + 2u));
+                            else
+                                emit_read_scalar(b, pe, (uint8_t)(in->a + 2u), TKT_TIR_DOUBLE);
+                            emitf(b, ");\n");
+                            emit_reload_base(b);
+                        } else if (in->packed_op == TKT_PACKED_APPEND) {
+                            if (tkt_packed_is_double(in->struct_id)) {
+                                emitf(b, "    tka_packed_append_d(L, ");
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, ", ");
+                                emit_read_scalar(b, pe, (uint8_t)(in->a + 2u), TKT_TIR_DOUBLE);
+                                emitf(b, ");\n");
+                            } else if (tkt_packed_is_int(in->struct_id)) {
+                                emitf(b, "    tka_packed_append_i(L, ");
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, ", ");
+                                emit_read_scalar(b, pe, (uint8_t)(in->a + 2u), TKT_TIR_INT);
+                                emitf(b, ");\n");
+                            } else {
+                                emitf(b, "    tka_packed_append(L, ");
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, ", %s%d_r%u);\n", in->struct_is_ptr ? "p" : "&s", (int)in->struct_id, (unsigned)(in->a + 2u));
+                            }
                             emit_reload_base(b);
                         } else if (in->packed_op == TKT_PACKED_COUNT && in->c == 2) {
                             if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
@@ -1939,31 +3383,80 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                             if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
                             else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
                             emitf(b, ");\n");
-                    } else if (in->packed_op == TKT_PACKED_POPLAST) {
-                        if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
-                            (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
-                            emitf(b, "    s%d_r%u = *(const tork_s_%d *)tka_packed_poplast(L, ",
-                                  (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
-                            if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
-                            else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                        } else if (in->packed_op == TKT_PACKED_SORT) {
+                            if (tkt_packed_is_strarr(in->struct_id)) {
+                                emitf(b, "    tka_strarr_sort(");
+                                if (pe->reg_pa_struct[pr] == TKT_PACKED_SID_STRING) emitf(b, "sa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_strarr_check(base + %u)", (unsigned)pr);
+                                emitf(b, ");\n");
+                            } else if (tkt_packed_is_int(in->struct_id)) {
+                                emitf(b, "    tka_packed_sort_i(");
+                                emit_pa_expr(b, m, pe, (uint8_t)(in->a + 1), in->struct_id);
+                                emitf(b, ");\n");
+                            } else {
+                                emitf(b, "    tka_packed_sort_d(L, ");
+                                emit_pa_expr(b, m, pe, (uint8_t)(in->a + 1), in->struct_id);
+                                emitf(b, ");\n");
+                            }
+                            break;
+                        } else if (in->packed_op == TKT_PACKED_STR_JOINED) {
+                            if (in->b >= 3)
+                                emit_sync_reg(b, pe, (uint8_t)(in->a + 2u));
+                            emitf(b, "    tka_strarr_joined(L, ");
+                            if (pe->reg_pa_struct[pr] == TKT_PACKED_SID_STRING) emitf(b, "sa_r%u", (unsigned)pr);
+                            else emitf(b, "tka_strarr_check(base + %u)", (unsigned)pr);
+                            if (in->b >= 3)
+                                emitf(b, ", base + %u, base + %u);\n", (unsigned)(in->a + 2u), (unsigned)in->a);
+                            else
+                                emitf(b, ", NULL, base + %u);\n", (unsigned)in->a);
+                            emit_reload_base(b);
+                            break;
+                        } else if (in->packed_op == TKT_PACKED_SORT_BY && in->struct_id >= 0 && in->direct_proto >= 0) {
+                            emitf(b, "    tka_sort_s%d_p%d(L, ", (int)in->struct_id, (int)in->direct_proto);
+                            emit_pa_expr(b, m, pe, (uint8_t)(in->a + 1), in->struct_id);
                             emitf(b, ");\n");
-                        } else {
-                            emitf(b, "    (void)tka_packed_poplast(L, ");
-                            if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
-                            else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
-                            emitf(b, ");\n");
+                            break;
+                        } else if (in->packed_op == TKT_PACKED_POPLAST) {
+                            if (in->c == 2 && tkt_packed_is_double(in->struct_id)) {
+                                if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
+                                    emitf(b, "    d_r%u = *(const double *)tka_packed_poplast(L, ", (unsigned)in->a);
+                                else
+                                    emitf(b, "    tki_setnum(base + %u, *(const double *)tka_packed_poplast(L, ", (unsigned)in->a);
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE) ? ");\n" : "));\n");
+                            } else if (in->c == 2 && tkt_packed_is_int(in->struct_id)) {
+                                if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_INT)
+                                    emitf(b, "    i_r%u = *(const int64_t *)tka_packed_poplast(L, ", (unsigned)in->a);
+                                else
+                                    emitf(b, "    tki_setint(base + %u, *(const int64_t *)tka_packed_poplast(L, ", (unsigned)in->a);
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_INT) ? ");\n" : "));\n");
+                            } else if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
+                                (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
+                                emitf(b, "    s%d_r%u = *(const tork_s_%d *)tka_packed_poplast(L, ",
+                                      (int)in->struct_id, (unsigned)in->a, (int)in->struct_id);
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, ");\n");
+                            } else {
+                                emitf(b, "    (void)tka_packed_poplast(L, ");
+                                if (pr_unb) emitf(b, "pa_r%u", (unsigned)pr);
+                                else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
+                                emitf(b, ");\n");
+                            }
+                        } else if (in->packed_op == TKT_PACKED_COPY) {
+                            if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
+                                (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
+                                emitf(b, "    s%d_r%u = %s%d_r%u;\n",
+                                      (int)in->struct_id, (unsigned)in->a,
+                                      in->struct_is_ptr ? "*p" : "s",
+                                      (int)in->struct_id, (unsigned)(in->a + 1u));
+                            }
+                        } else if (in->packed_op == TKT_PACKED_NOOP) {
+                            /* Elided __fill on stack struct */
                         }
-                    } else if (in->packed_op == TKT_PACKED_COPY) {
-                        if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
-                            (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
-                            emitf(b, "    s%d_r%u = %s%d_r%u;\n",
-                                  (int)in->struct_id, (unsigned)in->a,
-                                  in->struct_is_ptr ? "*p" : "s",
-                                  (int)in->struct_id, (unsigned)(in->a + 1u));
-                        }
-                    } else if (in->packed_op == TKT_PACKED_NOOP) {
-                        /* Elided __fill on stack struct */
-                    }
                         break;
                     }
                     if (allow_unbox_op && in->extern_id >= 0 && !in_try) {
@@ -2015,10 +3508,17 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         break;
                     }
                     if (allow_unbox_op && in->math_op != TKT_MATH_NONE && !in_try) {
-                        emitf(b, "    if (tki_likely(cl->env->flags & TKI_TF_SAFEENV)) {\n");
+                        uint8_t ma, nargs_m = (in->b > 0) ? (uint8_t)(in->b - 1u) : 0u;
+                        emitf(b, "    if (tki_likely((cl->env->flags & TKI_TF_SAFEENV)");
+                        for (ma = 0; ma < nargs_m; ma++) {
+                            uint8_t ar = (uint8_t)(in->a + 1u + ma);
+                            if (!(pe->reg_is_unboxed[ar] && pe->reg_ty[ar] == TKT_TIR_DOUBLE))
+                                emitf(b, " && base[%u].tag == TKI_TNUMBER", (unsigned)ar);
+                        }
+                        emitf(b, ")) {\n");
                         emitf(b, "        ");
                         if (in->c == 2) {
-                            if (pe->reg_is_unboxed[in->a])
+                            if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
                                 emitf(b, "d_r%u = ", (unsigned)in->a);
                             else
                                 emitf(b, "tki_setnum(base + %u, ", (unsigned)in->a);
@@ -2026,7 +3526,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                             emitf(b, "(void)");
                         }
                         emit_math_call_expr(b, pe, in);
-                        if (in->c == 2 && !pe->reg_is_unboxed[in->a])
+                        if (in->c == 2 && !(pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE))
                             emitf(b, ")");
                         emitf(b, ";\n    } else {\n");
                         if (in->b > 1)
@@ -2047,6 +3547,30 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         if (in->c == 2 && pe->reg_is_unboxed[in->a])
                             emitf(b, "        d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                         emitf(b, "    }\n");
+                        break;
+                    }
+
+                    if (allow_unbox_op && (in->flags & TKT_TIR_F_FMT_LIT) && !in_try &&
+                        in->c == 2 && lidx < 0) {
+                        emit_fmt_lit_fast(b, m, pe, bi, in, -1, 0, 0);
+                        if (in->b > 1)
+                            emit_sync_range(b, pe, (uint8_t)(in->a + 1), (uint8_t)(in->a + in->b - 1));
+                        emitf(b, "        if (tki_unlikely(tka_call_fast(L, ps, &base, %uU, %uU, %uU, %uU, %u) < 0)) {\n",
+                              (unsigned)in->a, (unsigned)in->b, (unsigned)in->c,
+                              (unsigned)frame_top, (unsigned)in->yield_id);
+                        emit_spill_all_unboxed(b, pe, "            ");
+                        emitf(b, "            return -1;\n        }\n    }\n");
+                        if (in->yield_id) {
+                            emitf(b, "    if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                            if (has_try) {
+                                emitf(b, "        ctx->handler_bb = %d; ctx->try_reg = %uU;\n",
+                                      (int)blk->handler_bb, (unsigned)blk->try_reg);
+                            }
+                            emitf(b, "        L->top = L->stack + L->ci->top;\n");
+                            emitf(b, "        base = L->stack + L->ci->base;\n");
+                            emit_reload_all_unboxed(b, m, pe, "        ");
+                            emitf(b, "    }\n");
+                        }
                         break;
                     }
 
@@ -2080,8 +3604,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                               (int)lidx, in_try, (unsigned)blk->try_reg, (unsigned)frame_top);
                         emit_spill_all_unboxed(b, pe, "        ");
                         emitf(b, "        return -1;\n    }\n");
-                        if (in->yield_id)
-                            emitf(b, "y_%u:\n", (unsigned)in->yield_id);
+                        if (in->yield_id) {
+                            emitf(b, "    if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                            emit_reload_base(b);
+                            emit_reload_all_unboxed(b, m, pe, "        ");
+                            emitf(b, "    }\n");
+                        }
                         if (has_try) {
                             emitf(b, "    ctx->handler_bb = %d; ctx->try_reg = %uU;\n",
                                   (int)blk->handler_bb, (unsigned)blk->try_reg);
@@ -2089,8 +3617,6 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         if (in->c != 0)
                             emitf(b, "    L->top = L->stack + L->ci->top;\n");
                         emit_reload_base(b);
-                        if (in->yield_id)
-                            emit_reload_all_unboxed(b, m, pe, "    ");
                     }
                     break;
                 }
@@ -2156,7 +3682,18 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     int can_unbox_arith = (allow_unbox_op && in->ty != TKT_TIR_ANY &&
                                            (in->ty == TKT_TIR_DOUBLE || in->ty == TKT_TIR_INT ||
                                             (in->ty == TKT_TIR_VECTOR && pe->reg_ty[in->b] != TKT_TIR_ANY)));
-                    if (can_unbox_arith && pe->reg_is_unboxed[in->a]) {
+                    if (allow_unbox_op && in->op == TKT_TIROP_MODK && (in->flags & TKT_TIR_F_INT_NARROW) &&
+                        in->ty == TKT_TIR_DOUBLE) {
+                        if (pe->reg_is_unboxed[in->a]) {
+                            emitf(b, "    d_r%u = (double)(_il_%u %% ", (unsigned)in->a, (unsigned)in->b);
+                            emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                            emitf(b, ");\n");
+                        } else {
+                            emitf(b, "    tki_setnum(base + %u, (double)(_il_%u %% ", (unsigned)in->a, (unsigned)in->b);
+                            emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                            emitf(b, "));\n");
+                        }
+                    } else if (can_unbox_arith && pe->reg_is_unboxed[in->a]) {
                         emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
                         emit_unboxed_arith_expr(b, pe, in, 1, 0);
                         emitf(b, ";\n");
@@ -2197,13 +3734,33 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     break;
                 }
                 case TKT_TIROP_NEG:
-                    if (allow_unbox_op && in->ty != TKT_TIR_ANY && pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->b]) {
-                        if (in->ty == TKT_TIR_DOUBLE)
-                            emitf(b, "    d_r%u = -d_r%u;\n", (unsigned)in->a, (unsigned)in->b);
-                        else if (in->ty == TKT_TIR_INT)
-                            emitf(b, "    i_r%u = tka_ineg(i_r%u);\n", (unsigned)in->a, (unsigned)in->b);
-                        else if (in->ty == TKT_TIR_VECTOR)
-                            emitf(b, "    v_r%u = tka_v3_neg(v_r%u);\n", (unsigned)in->a, (unsigned)in->b);
+                    if (allow_unbox_op && (in->ty == TKT_TIR_DOUBLE || in->ty == TKT_TIR_INT || in->ty == TKT_TIR_VECTOR)) {
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty) {
+                            emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
+                        } else if (in->ty == TKT_TIR_DOUBLE) {
+                            emitf(b, "    tki_setnum(base + %u, ", (unsigned)in->a);
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "    tki_setint(base + %u, ", (unsigned)in->a);
+                        } else {
+                            emitf(b, "    tka_v3_box(base + %u, ", (unsigned)in->a);
+                        }
+                        if (in->ty == TKT_TIR_DOUBLE) {
+                            emitf(b, "-(");
+                            emit_read_scalar(b, pe, in->b, TKT_TIR_DOUBLE);
+                            emitf(b, ")");
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "tka_ineg(");
+                            emit_read_scalar(b, pe, in->b, TKT_TIR_INT);
+                            emitf(b, ")");
+                        } else {
+                            emitf(b, "tka_v3_neg(");
+                            emit_read_scalar(b, pe, in->b, TKT_TIR_VECTOR);
+                            emitf(b, ")");
+                        }
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty)
+                            emitf(b, ";\n");
+                        else
+                            emitf(b, ");\n");
                     } else {
                         emit_sync_reg(b, pe, in->b);
                         emitf(b, "    tka_neg(L, &base, %uU, %uU);\n", (unsigned)in->a, (unsigned)in->b);
@@ -2224,14 +3781,20 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     }
                     break;
                 case TKT_TIROP_LEN:
-                    if (allow_unbox_op && in->packed_op == TKT_PACKED_COUNT && in->struct_id >= 0) {
-                        int br_unb = (pe->reg_is_unboxed[in->b] && pe->reg_ty[in->b] == TKT_TIR_PACKED_ARRAY);
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_COUNT &&
+                        (tkt_packed_is_valid(in->struct_id) || tkt_packed_is_strarr(in->struct_id))) {
+                        int br_unb = (pe->reg_pa_struct[in->b] == in->struct_id);
                         if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
                             emitf(b, "    d_r%u = (double)(", (unsigned)in->a);
                         else
                             emitf(b, "    tki_setnum(base + %u, (double)(", (unsigned)in->a);
-                        if (br_unb) emitf(b, "pa_r%u", (unsigned)in->b);
-                        else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
+                        if (tkt_packed_is_strarr(in->struct_id)) {
+                            if (br_unb) emitf(b, "sa_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_strarr_check(base + %u)", (unsigned)in->b);
+                        } else {
+                            if (br_unb) emitf(b, "pa_r%u", (unsigned)in->b);
+                            else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)in->b, (unsigned)struct_type_hash(m, in->struct_id));
+                        }
                         if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
                             emitf(b, "->len);\n");
                         else
@@ -2243,12 +3806,55 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
                         emitf(b, "    d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                     break;
-                case TKT_TIROP_CAT:
+                case TKT_TIROP_CAT: {
+                    const tkt_TirLoop *slp;
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_NOOP)
+                        break;
+                    slp = allow_unbox_op ? find_str_acc_loop_by_cat(pe, gidx) : NULL;
+                    if (slp) {
+                        uint8_t rj;
+                        emit_sync_range(b, pe, (uint8_t)(in->b + 1u), in->c);
+                        emitf(b, "    if (tki_likely(_sba_%u)) {\n", (unsigned)slp->str_acc_reg);
+                        emitf(b, "        int _sbok = 1;\n");
+                        for (rj = (uint8_t)(in->b + 1u); rj <= in->c; rj++) {
+                            emitf(b, "        if (_sbok && !tka_strbuf_append_val(L, &_sb_%u, base + %u)) _sbok = 0;\n",
+                                  (unsigned)slp->str_acc_reg, (unsigned)rj);
+                        }
+                        emitf(b, "        base = L->stack + L->ci->base;\n");
+                        emitf(b, "        if (tki_unlikely(!_sbok)) {\n");
+                        emitf(b, "            tka_strbuf_finish(L, &_sb_%u, base + %u); base = L->stack + L->ci->base; _sba_%u = 0;\n",
+                              (unsigned)slp->str_acc_reg, (unsigned)slp->str_acc_reg, (unsigned)slp->str_acc_reg);
+                        emitf(b, "            base[%u] = base[%u];\n", (unsigned)in->b, (unsigned)slp->str_acc_reg);
+                        emitf(b, "            tka_cat(L, %uU, %uU, %uU, %uU); base = L->stack + L->ci->base;\n        }\n",
+                              (unsigned)in->a, (unsigned)in->b, (unsigned)in->c, (unsigned)frame_top);
+                        emitf(b, "    } else {\n");
+                        emitf(b, "        tka_cat(L, %uU, %uU, %uU, %uU); base = L->stack + L->ci->base;\n    }\n",
+                              (unsigned)in->a, (unsigned)in->b, (unsigned)in->c, (unsigned)frame_top);
+                        {
+                            uint32_t sb_i;
+                            int need_lbl = 0;
+                            const tkt_TirBlock *hb = &p->blocks[slp->header_bb];
+                            for (sb_i = 0; sb_i < hb->ninsts; sb_i++) {
+                                const tkt_TirInst *bi_in = &p->insts[hb->first_inst + sb_i];
+                                if (bi_in->op == TKT_TIROP_BUILTIN && bi_in->b == 2 && bi_in->c == 2 &&
+                                    (bi_in->extra & 0x7FFu) == 1u && bi_in->imm >= 0 &&
+                                    (uint32_t)bi_in->imm == slp->latch_bb &&
+                                    in->b + 1u == bi_in->a && in->c == bi_in->a) {
+                                    need_lbl = 1;
+                                    break;
+                                }
+                            }
+                            if (need_lbl)
+                                emitf(b, "bb_sbdone_%u:\n", (unsigned)gidx);
+                        }
+                        break;
+                    }
                     emit_sync_range(b, pe, in->b, in->c);
                     emitf(b, "    tka_cat(L, %uU, %uU, %uU, %uU);\n",
                           (unsigned)in->a, (unsigned)in->b, (unsigned)in->c, (unsigned)frame_top);
                     emit_reload_base(b);
                     break;
+                }
                 case TKT_TIROP_ICAT:
                     emit_sync_range(b, pe, in->b, in->c);
                     emitf(b, "    tka_icat(L, %uU, %uU, %uU, %uU);\n",
@@ -2285,10 +3891,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         emitf(b, "        tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
                         emit_spill_all_unboxed(b, pe, "            ");
                         emitf(b, "            return -1;\n        }\n");
-                        emitf(b, "y_%u:\n", (unsigned)in->yield_id);
-                        if (has_try) emitf(b, "        ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "        if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                        if (has_try) emitf(b, "            ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "            base = L->stack + L->ci->base;\n");
+                        emit_reload_all_unboxed(b, m, pe, "            ");
+                        emitf(b, "        }\n");
                         emitf(b, "        base = L->stack + L->ci->base;\n");
-                        emit_reload_all_unboxed(b, m, pe, "        ");
                         emitf(b, "    }\n");
                     }
                     emitf(b, "    goto bb_%d;\n", (int)in->imm);
@@ -2430,22 +4038,29 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                               (unsigned)in->a, in->extra ? ">" : ">=", (unsigned)(in->a + 1));
                     } else {
                         emitf(b, "    if (tka_nforloop(base, %uU, %u)) {\n", (unsigned)in->a, (unsigned)in->extra);
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
+                            emitf(b, "        d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                     }
                     if (in->yield_id) {
                         emitf(b, "        if (tki_unlikely(g->interruptreq)) {\n");
                         emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
                         emit_spill_all_unboxed(b, pe, "                ");
                         emitf(b, "                return -1;\n            }\n");
-                        emitf(b, "y_%u:\n", (unsigned)in->yield_id);
-                        if (has_try) emitf(b, "            ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                        if (has_try) emitf(b, "                ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "                base = L->stack + L->ci->base;\n");
+                        emit_reload_all_unboxed(b, m, pe, "                ");
+                        emitf(b, "            }\n");
                         emitf(b, "            base = L->stack + L->ci->base;\n");
-                        emit_reload_all_unboxed(b, m, pe, "            ");
                         emitf(b, "        }\n");
                     }
                     emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
                     break;
-                case TKT_TIROP_RFORPREP:
-                    if (allow_unbox_op && pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->a + 1]) {
+                case TKT_TIROP_RFORPREP: {
+                    const tkt_TirLoop *lp = allow_unbox_op ? find_loop_by_prep(p, gidx) : NULL;
+                    if (lp) {
+                        emit_rforprep_loop(b, pe, in, lp);
+                    } else if (allow_unbox_op && pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->a + 1]) {
                         emitf(b, "    if (!(d_r%u %s d_r%u)) goto bb_%d;\n",
                               (unsigned)in->a, in->extra ? "<" : "<=", (unsigned)(in->a + 1), (int)in->imm);
                     } else {
@@ -2455,36 +4070,125 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         emit_reload_base(b);
                     }
                     break;
+                }
                 case TKT_TIROP_RFORLOOP:
-                case TKT_TIROP_RFORLOOPX:
-                    if (allow_unbox_op && pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->a + 1]) {
+                case TKT_TIROP_RFORLOOPX: {
+                    const tkt_TirLoop *lp = allow_unbox_op ? find_loop_by_latch(p, bi, in->a) : NULL;
+                    if (lp && lp->is_int_ind) {
+                        emitf(b, "    if (tki_likely(++_il_%u <= _ih_%u)) {\n", (unsigned)in->a, (unsigned)in->a);
+                        if (!lp->boxed_idx)
+                            emitf(b, "        d_r%u = (double)_il_%u;\n", (unsigned)in->a, (unsigned)in->a);
+                        else if (lp->sync_boxed_idx)
+                            emitf(b, "        tki_setnum(base + %u, (double)_il_%u);\n", (unsigned)in->a, (unsigned)in->a);
+                    } else if (allow_unbox_op && pe->reg_is_unboxed[in->a] && pe->reg_is_unboxed[in->a + 1]) {
                         emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
                         emitf(b, "    if (tki_likely(d_r%u %s d_r%u)) {\n",
                               (unsigned)in->a, in->op == TKT_TIROP_RFORLOOPX ? "<" : "<=", (unsigned)(in->a + 1));
                     } else {
                         emitf(b, "    if (tki_likely(%s(base, %uU))) {\n",
                               in->op == TKT_TIROP_RFORLOOPX ? "tka_rforloopx" : "tka_rforloop", (unsigned)in->a);
+                        if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)
+                            emitf(b, "        d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                     }
                     if (in->yield_id) {
                         emitf(b, "        if (tki_unlikely(g->interruptreq)) {\n");
                         emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
                         emit_spill_all_unboxed(b, pe, "                ");
+                        if (lp && lp->is_int_ind && lp->boxed_idx && !lp->sync_boxed_idx)
+                            emitf(b, "                tki_setnum(base + %u, (double)_il_%u);\n", (unsigned)in->a, (unsigned)in->a);
                         emitf(b, "                return -1;\n            }\n");
-                        emitf(b, "y_%u:\n", (unsigned)in->yield_id);
-                        if (has_try) emitf(b, "            ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                        if (has_try) emitf(b, "                ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "                base = L->stack + L->ci->base;\n");
+                        emit_reload_all_unboxed(b, m, pe, "                ");
+                        if (lp && lp->is_int_ind) {
+                            uint32_t rk;
+                            emitf(b, "                _il_%u = (int64_t)", (unsigned)in->a);
+                            emit_read_scalar(b, pe, in->a, TKT_TIR_DOUBLE);
+                            emitf(b, ";\n                { double _lim = ");
+                            emit_read_scalar(b, pe, (uint8_t)(in->a + 1), TKT_TIR_DOUBLE);
+                            if (in->op == TKT_TIROP_RFORLOOPX)
+                                emitf(b, "; _ih_%u = (_lim > 4503599627370496.0) ? 4503599627370496LL : ((int64_t)ceil(_lim) - 1LL); }\n",
+                                      (unsigned)in->a);
+                            else
+                                emitf(b, "; _ih_%u = (_lim > 4503599627370496.0) ? 4503599627370496LL : (int64_t)floor(_lim); }\n",
+                                      (unsigned)in->a);
+                            for (rk = 0; rk < lp->ninv; rk++) {
+                                uint8_t ar = lp->inv_regs[rk];
+                                emitf(b, "                _pd_%u = (", (unsigned)ar);
+                                emit_packed_elem_ctype(b, lp->inv_sids[rk]);
+                                emitf(b, " *)pa_r%u->data; _pl_%u = pa_r%u->len;\n",
+                                      (unsigned)ar, (unsigned)ar, (unsigned)ar);
+                            }
+                        }
+                        emitf(b, "            }\n");
                         emitf(b, "            base = L->stack + L->ci->base;\n");
-                        emit_reload_all_unboxed(b, m, pe, "            ");
                         emitf(b, "        }\n");
                     }
                     emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
+                    if (lp && lp->str_acc_ok) {
+                        emitf(b, "    if (_sba_%u) { tka_strbuf_finish(L, &_sb_%u, base + %u); base = L->stack + L->ci->base; _sba_%u = 0; }\n",
+                              (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg,
+                              (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg);
+                    }
                     break;
+                }
                 case TKT_TIROP_AFORPREP:
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_AFOR) {
+                        emitf(b, "    _ai_%u = 0;\n    goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                        break;
+                    }
                     emit_sync_reg(b, pe, in->a);
                     emitf(b, "    tka_aforprep(L, %uU, %u);\n", (unsigned)in->a, (unsigned)in->extra);
                     emit_reload_base(b);
                     emitf(b, "    goto bb_%d;\n", (int)in->imm);
                     break;
                 case TKT_TIROP_AFORLOOP:
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_AFOR) {
+                        uint8_t kreg = (uint8_t)(in->a + 3u);
+                        uint8_t vreg = in->extra ? (uint8_t)(in->a + 4u) : (uint8_t)(in->a + 3u);
+                        emitf(b, "    if (tki_likely(_ai_%u < ", (unsigned)in->a);
+                        emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                        emitf(b, "->len)) {\n");
+                        if (in->extra) {
+                            if (pe->reg_is_unboxed[kreg] && pe->reg_ty[kreg] == TKT_TIR_DOUBLE)
+                                emitf(b, "        d_r%u = (double)(_ai_%u + 1u);\n", (unsigned)kreg, (unsigned)in->a);
+                            else
+                                emitf(b, "        tki_setnum(base + %u, (double)(_ai_%u + 1u));\n", (unsigned)kreg, (unsigned)in->a);
+                        }
+                        if (pe->reg_is_unboxed[vreg] && pe->reg_ty[vreg] == in->ty) {
+                            emitf(b, "        %s%u = ((", reg_prefix(in->ty), (unsigned)vreg);
+                            emit_packed_elem_ctype(b, in->struct_id);
+                            emitf(b, " *)");
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u];\n", (unsigned)in->a);
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "        tki_setint(base + %u, ((int64_t *)", (unsigned)vreg);
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u]);\n", (unsigned)in->a);
+                        } else {
+                            emitf(b, "        tki_setnum(base + %u, ((double *)", (unsigned)vreg);
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u]);\n", (unsigned)in->a);
+                        }
+                        emitf(b, "        _ai_%u++;\n", (unsigned)in->a);
+                        if (in->yield_id) {
+                            emitf(b, "        if (tki_unlikely(g->interruptreq)) {\n");
+                            emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
+                            emitf(b, "                tki_setint(base + %u, (int64_t)_ai_%u);\n", (unsigned)(in->a + 2u), (unsigned)in->a);
+                            emit_spill_all_unboxed(b, pe, "                ");
+                            emitf(b, "                return -1;\n            }\n");
+                            emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                            emitf(b, "                base = L->stack + L->ci->base;\n");
+                            emitf(b, "                _ai_%u = (uint32_t)base[%u].u.i64;\n", (unsigned)in->a, (unsigned)(in->a + 2u));
+                            emit_reload_all_unboxed(b, m, pe, "                ");
+                            emitf(b, "            }\n");
+                            emitf(b, "            base = L->stack + L->ci->base;\n");
+                            emitf(b, "        }\n");
+                        }
+                        emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
+                        break;
+                    }
                     emitf(b, "    if (tka_aforloop(L, &base, %uU, %u, %uU)) {\n",
                           (unsigned)in->a, (unsigned)in->extra, (unsigned)frame_top);
                     if (in->yield_id) {
@@ -2492,31 +4196,129 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
                         emit_spill_all_unboxed(b, pe, "                ");
                         emitf(b, "                return -1;\n            }\n");
-                        emitf(b, "y_%u:\n", (unsigned)in->yield_id);
-                        if (has_try) emitf(b, "            ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                        if (has_try) emitf(b, "                ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "                base = L->stack + L->ci->base;\n");
+                        emit_reload_all_unboxed(b, m, pe, "                ");
+                        emitf(b, "            }\n");
                         emitf(b, "            base = L->stack + L->ci->base;\n");
-                        emit_reload_all_unboxed(b, m, pe, "            ");
                         emitf(b, "        }\n");
                     }
                     emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
                     break;
                 case TKT_TIROP_GFORPREP:
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_AFOR) {
+                        emitf(b, "    _ai_%u = 0;\n    goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                        break;
+                    }
                     emit_sync_range(b, pe, in->a, (uint8_t)(in->a + 2));
                     emitf(b, "    tka_gforprep(L, %uU);\n", (unsigned)in->a);
                     emit_reload_base(b);
                     emitf(b, "    goto bb_%d;\n", (int)in->imm);
                     break;
                 case TKT_TIROP_GFORLOOP:
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_AFOR && tkt_packed_is_map(in->struct_id)) {
+                        uint8_t kreg = (uint8_t)(in->a + 3u);
+                        uint8_t vreg = (uint8_t)(in->a + 4u);
+                        int is_sm = tkt_packed_is_strmap(in->struct_id);
+                        if (is_sm) {
+                            emitf(b, "    {\n        tka_StrMap *_mp = ");
+                            if (pe->reg_pa_struct[in->a] == TKT_PACKED_SID_STRMAP) emitf(b, "sm_r%u;\n", (unsigned)in->a);
+                            else emitf(b, "tka_strmap_check(base + %u);\n", (unsigned)in->a);
+                            emitf(b, "        while (_mp && _mp->entries && _ai_%u <= _mp->mask) {\n", (unsigned)in->a);
+                            emitf(b, "            tka_StrMapEnt *_me = &_mp->entries[_ai_%u++];\n", (unsigned)in->a);
+                            emitf(b, "            if (_me->key != NULL && _me->key != TKA_SMAP_TOMB) {\n");
+                            emitf(b, "                tki_setstr(base + %u, _me->key);\n", (unsigned)kreg);
+                        } else {
+                            emitf(b, "    {\n        tka_NumMap *_mp = ");
+                            if (pe->reg_pa_struct[in->a] == TKT_PACKED_SID_NUMMAP) emitf(b, "nm_r%u;\n", (unsigned)in->a);
+                            else emitf(b, "tka_nummap_check(base + %u);\n", (unsigned)in->a);
+                            emitf(b, "        while (_mp && _mp->entries && _ai_%u <= _mp->mask) {\n", (unsigned)in->a);
+                            emitf(b, "            tka_NumMapEnt *_me = &_mp->entries[_ai_%u++];\n", (unsigned)in->a);
+                            emitf(b, "            if (_me->kbits != TKA_NMAP_EMPTY && _me->kbits != TKA_NMAP_TOMB) {\n");
+                            emitf(b, "                double _mk; memcpy(&_mk, &_me->kbits, 8);\n");
+                            if (pe->reg_is_unboxed[kreg] && pe->reg_ty[kreg] == TKT_TIR_DOUBLE)
+                                emitf(b, "                d_r%u = _mk;\n", (unsigned)kreg);
+                            else
+                                emitf(b, "                tki_setnum(base + %u, _mk);\n", (unsigned)kreg);
+                        }
+                        if (pe->reg_is_unboxed[vreg] && pe->reg_ty[vreg] == TKT_TIR_DOUBLE)
+                            emitf(b, "                d_r%u = _me->val;\n", (unsigned)vreg);
+                        else
+                            emitf(b, "                tki_setnum(base + %u, _me->val);\n", (unsigned)vreg);
+                        if (in->yield_id) {
+                            emitf(b, "                if (tki_unlikely(g->interruptreq)) {\n");
+                            emitf(b, "                    tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
+                            emitf(b, "                        tki_setint(base + %u, (int64_t)_ai_%u);\n", (unsigned)(in->a + 2u), (unsigned)in->a);
+                            emit_spill_all_unboxed(b, pe, "                        ");
+                            emitf(b, "                        return -1;\n                    }\n");
+                            emitf(b, "                    if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                            if (has_try) emitf(b, "                        ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                            emitf(b, "                        base = L->stack + L->ci->base;\n");
+                            emitf(b, "                        _ai_%u = (uint32_t)base[%u].u.i64;\n", (unsigned)in->a, (unsigned)(in->a + 2u));
+                            emit_reload_all_unboxed(b, m, pe, "                        ");
+                            emitf(b, "                    }\n");
+                            emitf(b, "                    base = L->stack + L->ci->base;\n");
+                            emitf(b, "                }\n");
+                        }
+                        emitf(b, "                goto bb_%d;\n            }\n        }\n    }\n", (int)in->imm);
+                        break;
+                    }
+                    if (allow_unbox_op && in->packed_op == TKT_PACKED_AFOR) {
+                        uint8_t kreg = (uint8_t)(in->a + 3u);
+                        uint8_t vreg = (uint8_t)(in->a + 4u);
+                        emitf(b, "    if (tki_likely(_ai_%u < ", (unsigned)in->a);
+                        emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                        emitf(b, "->len)) {\n");
+                        if (pe->reg_is_unboxed[kreg] && pe->reg_ty[kreg] == TKT_TIR_DOUBLE)
+                            emitf(b, "        d_r%u = (double)(_ai_%u + 1u);\n", (unsigned)kreg, (unsigned)in->a);
+                        else
+                            emitf(b, "        tki_setnum(base + %u, (double)(_ai_%u + 1u));\n", (unsigned)kreg, (unsigned)in->a);
+                        if (pe->reg_is_unboxed[vreg] && pe->reg_ty[vreg] == in->ty) {
+                            emitf(b, "        %s%u = ((", reg_prefix(in->ty), (unsigned)vreg);
+                            emit_packed_elem_ctype(b, in->struct_id);
+                            emitf(b, " *)");
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u];\n", (unsigned)in->a);
+                        } else if (in->ty == TKT_TIR_INT) {
+                            emitf(b, "        tki_setint(base + %u, ((int64_t *)", (unsigned)vreg);
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u]);\n", (unsigned)in->a);
+                        } else {
+                            emitf(b, "        tki_setnum(base + %u, ((double *)", (unsigned)vreg);
+                            emit_pa_expr(b, m, pe, in->a, in->struct_id);
+                            emitf(b, "->data)[_ai_%u]);\n", (unsigned)in->a);
+                        }
+                        emitf(b, "        _ai_%u++;\n", (unsigned)in->a);
+                        if (in->yield_id) {
+                            emitf(b, "        if (tki_unlikely(g->interruptreq)) {\n");
+                            emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
+                            emitf(b, "                tki_setint(base + %u, (int64_t)_ai_%u);\n", (unsigned)(in->a + 2u), (unsigned)in->a);
+                            emit_spill_all_unboxed(b, pe, "                ");
+                            emitf(b, "                return -1;\n            }\n");
+                            emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                            emitf(b, "                base = L->stack + L->ci->base;\n");
+                            emitf(b, "                _ai_%u = (uint32_t)base[%u].u.i64;\n", (unsigned)in->a, (unsigned)(in->a + 2u));
+                            emit_reload_all_unboxed(b, m, pe, "                ");
+                            emitf(b, "            }\n");
+                            emitf(b, "            base = L->stack + L->ci->base;\n");
+                            emitf(b, "        }\n");
+                        }
+                        emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
+                        break;
+                    }
                     emitf(b, "    if (tka_gforloop(L, %uU, %uU)) {\n", (unsigned)in->a, (unsigned)frame_top);
                     if (in->yield_id) {
                         emitf(b, "        if (tki_unlikely(g->interruptreq)) {\n");
                         emitf(b, "            tka_set_state(L, %u); if (tka_interrupt_slow(L) < 0) {\n", (unsigned)in->yield_id);
                         emit_spill_all_unboxed(b, pe, "                ");
                         emitf(b, "                return -1;\n            }\n");
-                        emitf(b, "y_%u:\n", (unsigned)in->yield_id);
-                        if (has_try) emitf(b, "            ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "            if (0) {\ny_%u:\n", (unsigned)in->yield_id);
+                        if (has_try) emitf(b, "                ctx->handler_bb = %d; ctx->try_reg = %uU;\n", (int)blk->handler_bb, (unsigned)blk->try_reg);
+                        emitf(b, "                base = L->stack + L->ci->base;\n");
+                        emit_reload_all_unboxed(b, m, pe, "                ");
+                        emitf(b, "            }\n");
                         emitf(b, "            base = L->stack + L->ci->base;\n");
-                        emit_reload_all_unboxed(b, m, pe, "            ");
                         emitf(b, "        }\n");
                     }
                     emitf(b, "        base = L->stack + L->ci->base;\n");
@@ -2612,10 +4414,12 @@ int aot_emit_inlines_h(const tkt_TirModule *const *mods, const char *const *syms
                 /* Only emit scalar leaf functions with no intra-module calls or module-local struct types. */
                 uint32_t ii, ri;
                 int self_contained = 1;
-                if (p->ret_ty == TKT_TIR_STRUCT || p->ret_ty == TKT_TIR_PACKED_ARRAY)
+                if (p->ret_ty == TKT_TIR_STRUCT || p->ret_ty == TKT_TIR_PACKED_ARRAY ||
+                    is_tkval_ty(p->ret_ty) || p->nfast_uvs > 0 || p->fast_uses_gc_roots)
                     self_contained = 0;
                 for (ri = 0; self_contained && ri < p->nparams; ri++) {
-                    if (p->param_ty[ri] == TKT_TIR_STRUCT || p->param_ty[ri] == TKT_TIR_PACKED_ARRAY)
+                    if (p->param_ty[ri] == TKT_TIR_STRUCT || p->param_ty[ri] == TKT_TIR_PACKED_ARRAY ||
+                        is_tkval_ty(p->param_ty[ri]))
                         self_contained = 0;
                 }
                 for (ri = 0; self_contained && ri < p->maxregs; ri++) {
@@ -2649,7 +4453,8 @@ static int is_export_scalar(uint8_t ty)
 static int proto_is_c_exportable(const tkt_TirModule *m, const tkt_TirProto *p)
 {
     uint32_t k;
-    if (!p->is_public || !p->has_fast_abi || p->owner_struct >= 0 || p->name_str == 0)
+    if (!p->is_public || !p->has_fast_abi || p->owner_struct >= 0 || p->name_str == 0 ||
+        p->nfast_uvs > 0 || p->fast_uses_gc_roots)
         return 0;
     if (p->nrets > 1)
         return 0;
@@ -2763,14 +4568,14 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
         }
     }
 
-    /* Emit value struct flat C99 layouts, _Static_assert checks, and box/unbox helpers. */
+    /* Emit flat C99 layouts (value structs, closed flat classes, synthesized records), _Static_assert checks, and box/unbox helpers. */
     for (i = 0; i < m->nstructs; i++) {
         const tkt_TirStruct *st = &m->structs[i];
         uint32_t th;
-        if (!st->is_value)
+        if (!tkt_struct_is_flat(st))
             continue;
         th = struct_type_hash(m, (int16_t)i);
-        if (st->is_public && st->name) {
+        if (st->is_public && st->is_value && st->name) {
             emitf(b, "typedef struct tork_");
             emit_export_ident(b, st->name, strlen(st->name));
             emitf(b, " {\n");
@@ -2789,7 +4594,7 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
                 emitf(b, ";\n");
             }
         }
-        if (st->is_public && st->name) {
+        if (st->is_public && st->is_value && st->name) {
             emitf(b, "} tork_");
             emit_export_ident(b, st->name, strlen(st->name));
             emitf(b, ";\ntypedef tork_");
@@ -2898,6 +4703,8 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
     for (i = 0; i < m->nprotos; i++) {
         const tkt_TirProto *p = &m->protos[i];
         emitf(b, "static int p%u_entry(tk_State *L);\n", (unsigned)i);
+        if (p->int_rec_fast)
+            emitf(b, "static int64_t p%u_fast_i64(int64_t i_r0);\n", (unsigned)i);
         if (p->has_fast_abi) {
             emit_fast_sig(b, p, NULL);
             emitf(b, ";\n");
@@ -3066,14 +4873,148 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
           m->nstrings > 0 ? "mod_strings" : "NULL", (unsigned)m->nstrings,
           (unsigned)m->nprotos, (unsigned)m->main_proto);
 
+    /* Forward-declare any specialized record-array sorters. */
+    {
+        uint32_t pi2, ii2;
+        int16_t seen_sid[32];
+        int32_t seen_cmp[32];
+        uint32_t nseen = 0, sk;
+        for (pi2 = 0; pi2 < m->nprotos; pi2++) {
+            const tkt_TirProto *pr = &m->protos[pi2];
+            for (ii2 = 0; ii2 < pr->ninsts; ii2++) {
+                const tkt_TirInst *in = &pr->insts[ii2];
+                if (in->op == TKT_TIROP_CALL && in->packed_op == TKT_PACKED_SORT_BY &&
+                    in->struct_id >= 0 && in->direct_proto >= 0) {
+                    int dup = 0;
+                    for (sk = 0; sk < nseen; sk++) {
+                        if (seen_sid[sk] == in->struct_id && seen_cmp[sk] == in->direct_proto) { dup = 1; break; }
+                    }
+                    if (!dup && nseen < 32) {
+                        seen_sid[nseen] = in->struct_id;
+                        seen_cmp[nseen] = in->direct_proto;
+                        nseen++;
+                        emitf(b, "static void tka_sort_s%d_p%d(tk_State *L, tka_PackedArr *pa);\n",
+                              (int)in->struct_id, (int)in->direct_proto);
+                    }
+                }
+            }
+        }
+        if (nseen > 0)
+            emitf(b, "\n");
+    }
+
     /* Emit function bodies. */
     for (i = 0; i < m->nprotos; i++)
         emit_proto_funcs(m, &m->protos[i], strip_lines, b);
 
+    /* Emit specialized introsort + insertion-sort helpers for TKT_PACKED_SORT_BY. */
+    {
+        uint32_t pi2, ii2;
+        int16_t seen_sid[32];
+        int32_t seen_cmp[32];
+        uint32_t nseen = 0, sk;
+        for (pi2 = 0; pi2 < m->nprotos; pi2++) {
+            const tkt_TirProto *pr = &m->protos[pi2];
+            for (ii2 = 0; ii2 < pr->ninsts; ii2++) {
+                const tkt_TirInst *in = &pr->insts[ii2];
+                if (in->op == TKT_TIROP_CALL && in->packed_op == TKT_PACKED_SORT_BY &&
+                    in->struct_id >= 0 && in->direct_proto >= 0) {
+                    int dup = 0;
+                    int s = (int)in->struct_id, c = (int)in->direct_proto;
+                    for (sk = 0; sk < nseen; sk++) {
+                        if (seen_sid[sk] == in->struct_id && seen_cmp[sk] == in->direct_proto) { dup = 1; break; }
+                    }
+                    if (dup || nseen >= 32) continue;
+                    seen_sid[nseen] = in->struct_id;
+                    seen_cmp[nseen] = in->direct_proto;
+                    nseen++;
+                    emitf(b,
+                        "static void tka_sort_s%d_p%d_ins(tork_s_%d *a, uint32_t lo, uint32_t hi)\n"
+                        "{\n"
+                        "    uint32_t i, j;\n"
+                        "    for (i = lo + 1u; i <= hi; i++) {\n"
+                        "        tork_s_%d v = a[i];\n"
+                        "        j = i;\n"
+                        "        while (j > lo && p%d_fast(&v, &a[j - 1u])) { a[j] = a[j - 1u]; j--; }\n"
+                        "        a[j] = v;\n"
+                        "    }\n"
+                        "}\n"
+                        "static void tka_sort_s%d_p%d_sift(tork_s_%d *a, uint32_t lo, uint32_t count, uint32_t root)\n"
+                        "{\n"
+                        "    for (;;) {\n"
+                        "        uint32_t child = 2u * root + 1u, big = root;\n"
+                        "        if (child >= count) return;\n"
+                        "        if (p%d_fast(&a[lo + big], &a[lo + child])) big = child;\n"
+                        "        if (child + 1u < count && p%d_fast(&a[lo + big], &a[lo + child + 1u])) big = child + 1u;\n"
+                        "        if (big == root) return;\n"
+                        "        { tork_s_%d tmp = a[lo + root]; a[lo + root] = a[lo + big]; a[lo + big] = tmp; }\n"
+                        "        root = big;\n"
+                        "    }\n"
+                        "}\n"
+                        "static void tka_sort_s%d_p%d_heap(tork_s_%d *a, uint32_t lo, uint32_t hi)\n"
+                        "{\n"
+                        "    uint32_t count = hi - lo + 1u, i;\n"
+                        "    for (i = count / 2u; i-- > 0;) tka_sort_s%d_p%d_sift(a, lo, count, i);\n"
+                        "    for (i = count - 1u; i > 0; i--) {\n"
+                        "        tork_s_%d tmp = a[lo]; a[lo] = a[lo + i]; a[lo + i] = tmp;\n"
+                        "        tka_sort_s%d_p%d_sift(a, lo, i, 0);\n"
+                        "    }\n"
+                        "}\n"
+                        "static void tka_sort_s%d_p%d_quick(tk_State *L, tork_s_%d *a, uint32_t lo, uint32_t hi, uint32_t budget)\n"
+                        "{\n"
+                        "    while (lo < hi) {\n"
+                        "        uint32_t mid, i, j, piv;\n"
+                        "        tork_s_%d pv, tmp;\n"
+                        "        if (hi - lo <= 20u) { tka_sort_s%d_p%d_ins(a, lo, hi); return; }\n"
+                        "        if (budget == 0) { tka_sort_s%d_p%d_heap(a, lo, hi); return; }\n"
+                        "        if (p%d_fast(&a[hi], &a[lo])) { tmp = a[lo]; a[lo] = a[hi]; a[hi] = tmp; }\n"
+                        "        mid = lo + ((hi - lo) >> 1);\n"
+                        "        if (p%d_fast(&a[mid], &a[lo])) { tmp = a[mid]; a[mid] = a[lo]; a[lo] = tmp; }\n"
+                        "        else if (p%d_fast(&a[hi], &a[mid])) { tmp = a[mid]; a[mid] = a[hi]; a[hi] = tmp; }\n"
+                        "        piv = hi - 1u;\n"
+                        "        tmp = a[mid]; a[mid] = a[piv]; a[piv] = tmp;\n"
+                        "        pv = a[piv];\n"
+                        "        i = lo; j = piv;\n"
+                        "        for (;;) {\n"
+                        "            while (p%d_fast(&a[++i], &pv)) { if (tki_unlikely(i >= hi)) tka_sort_order_err(L); }\n"
+                        "            while (p%d_fast(&pv, &a[--j])) { if (tki_unlikely(j <= lo)) tka_sort_order_err(L); }\n"
+                        "            if (j < i) break;\n"
+                        "            tmp = a[i]; a[i] = a[j]; a[j] = tmp;\n"
+                        "        }\n"
+                        "        tmp = a[piv]; a[piv] = a[i]; a[i] = tmp;\n"
+                        "        budget = (budget >> 1) + (budget >> 2);\n"
+                        "        if (i - lo < hi - i) {\n"
+                        "            if (i > lo) tka_sort_s%d_p%d_quick(L, a, lo, i - 1u, budget);\n"
+                        "            lo = i + 1u;\n"
+                        "        } else {\n"
+                        "            tka_sort_s%d_p%d_quick(L, a, i + 1u, hi, budget);\n"
+                        "            if (i == 0) return;\n"
+                        "            hi = i - 1u;\n"
+                        "        }\n"
+                        "    }\n"
+                        "}\n"
+                        "static void tka_sort_s%d_p%d(tk_State *L, tka_PackedArr *pa)\n"
+                        "{\n"
+                        "    tork_s_%d *arr;\n"
+                        "    if (!pa || pa->len <= 1u) return;\n"
+                        "    arr = (tork_s_%d *)pa->data;\n"
+                        "    if (tki_unlikely(p%d_fast(&arr[0], &arr[0]))) tka_sort_order_err(L);\n"
+                        "    tka_sort_s%d_p%d_quick(L, arr, 0u, pa->len - 1u, pa->len);\n"
+                        "}\n\n",
+                        s, c, s, s, c,
+                        s, c, s, c, c, s,
+                        s, c, s, s, c, s, s, c,
+                        s, c, s, s, s, c, s, c, c, c, c, c, c, s, c, s, c,
+                        s, c, s, s, c, s, c);
+                }
+            }
+        }
+    }
+
     /* Public module loader symbol. */
     emitf(b, "const tka_ModuleDesc *%s_desc(void) {\n", mod_sym);
     for (i = 0; i < m->nstructs; i++) {
-        if (m->structs[i].is_value)
+        if (tkt_struct_is_flat(&m->structs[i]))
             emitf(b, "    (void)s%u_packed_ops;\n", (unsigned)i);
     }
     emitf(b, "    return &mod_desc;\n}\n");
