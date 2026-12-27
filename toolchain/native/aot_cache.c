@@ -26,7 +26,7 @@
 #include "tork.h"
 #include "aot.h"
 
-#define AOT_CACHE_ABI_TAG "tork-aot-shard-v3"
+#define AOT_CACHE_ABI_TAG "tork-aot-shard-v6"
 
 static int find_lib_dir_cache(const char *root, char *libdir, size_t cap)
 {
@@ -498,6 +498,115 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
     return rc;
 }
 
+static int is_ftlc_cc(const char *cc)
+{
+    const char *base;
+    if (!cc || !*cc)
+        return 0;
+    base = strrchr(cc, '/');
+    base = base ? base + 1 : cc;
+    return strncmp(base, "ftlc", 4) == 0 &&
+           (base[4] == '\0' || base[4] == '.' || base[4] == '-' || base[4] == ' ');
+}
+
+static void av_push_dir_cfiles(ArgVec *av, const char *dir)
+{
+    int n = 0, i;
+    char **names = cli_listdir(dir, &n);
+    if (!names)
+        return;
+    for (i = 0; i < n; i++) {
+        if (cli_endswith(names[i], ".c")) {
+            char path[CLI_MAXPATH];
+            snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+            av_push(av, path);
+        }
+    }
+    cli_freelist(names, n);
+}
+
+static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cdir,
+                                const char *const *cfiles, uint32_t ncfiles,
+                                const char *out_path, const AotBuildOpt *opt)
+{
+    static const char *const bats[] = {
+        "foundation", "math", "concurrency", "testing", "logging", "inspect", "system", "io"
+    };
+    const char *extra_cflags = getenv("TORK_AOT_CFLAGS");
+    char libdir[CLI_MAXPATH], path[CLI_MAXPATH];
+    int no_comp = (opt->release && !opt->modding);
+    ArgVec fargv = {0};
+    uint32_t i;
+    int rc;
+
+    if (opt->kind_lib) {
+        fprintf(stderr, "tork build --aot: ftlc does not support static library archives (--kind lib); use --cc=cc\n");
+        return 2;
+    }
+    if (!find_lib_dir_cache(root, libdir, sizeof libdir)) {
+        fprintf(stderr, "tork build --aot: cannot locate built runtime chunks (run `make` or set TORK_LIB_DIR)\n");
+        return 2;
+    }
+
+    av_push_words(&fargv, cc);
+    av_push(&fargv, "-std=c99");
+    if (opt->optimize == 0) {
+        av_push(&fargv, "-O0");
+        av_push(&fargv, "-g");
+    } else {
+        av_push(&fargv, "-O3");
+    }
+    if (no_comp)
+        av_push(&fargv, "-DTORK_NO_COMPILER");
+    if (extra_cflags && *extra_cflags)
+        av_push_words(&fargv, extra_cflags);
+
+    snprintf(path, sizeof path, "-I%s", cdir); av_push(&fargv, path);
+    snprintf(path, sizeof path, "-I%s/libtork/include", root); av_push(&fargv, path);
+    snprintf(path, sizeof path, "-I%s/libtork/src/vm", root); av_push(&fargv, path);
+    snprintf(path, sizeof path, "-I%s/libtork/src/bytecode", root); av_push(&fargv, path);
+    snprintf(path, sizeof path, "-I%s/toolchain/native/runtime", root); av_push(&fargv, path);
+    for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
+        snprintf(path, sizeof path, "-I%s/batteries/%s/include", root, bats[i]);
+        av_push(&fargv, path);
+    }
+
+    for (i = 0; i < ncfiles; i++)
+        av_push(&fargv, cfiles[i]);
+    snprintf(path, sizeof path, "%s/toolchain/native/runtime/tork_aot_rt.c", root);
+    av_push(&fargv, path);
+    snprintf(path, sizeof path, "%s/libtork/src/vm", root);
+    av_push_dir_cfiles(&fargv, path);
+    snprintf(path, sizeof path, "%s/libtork/src/lib", root);
+    av_push_dir_cfiles(&fargv, path);
+    snprintf(path, sizeof path, "%s/libtork/stdlib_table.c", libdir);
+    if (cli_isfile(path))
+        av_push(&fargv, path);
+    if (!no_comp) {
+        snprintf(path, sizeof path, "%s/libtork/src/compiler", root);
+        av_push_dir_cfiles(&fargv, path);
+    }
+    for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
+        snprintf(path, sizeof path, "%s/batteries/%s/native", root, bats[i]);
+        av_push_dir_cfiles(&fargv, path);
+        snprintf(path, sizeof path, "%s/batteries/%s/embedded.c", libdir, bats[i]);
+        if (cli_isfile(path))
+            av_push(&fargv, path);
+    }
+    av_push(&fargv, "-lm");
+    av_push(&fargv, "-lpthread");
+    av_push(&fargv, "-o");
+    av_push(&fargv, out_path);
+
+    rc = run_argv_sync(fargv.v);
+    av_free(&fargv);
+    if (rc != 0) {
+        fprintf(stderr, "tork build --aot: ftlc compilation failed\n");
+        return 2;
+    }
+    return 0;
+}
+
 int aot_compile_and_link_cached(const char *root, const char *cdir,
                                 const char *const *cfiles, uint32_t ncfiles,
                                 const char *out_path, const AotBuildOpt *opt)
@@ -505,7 +614,7 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     static const char *const bats[] = {
         "foundation", "math", "concurrency", "testing", "logging", "inspect", "system", "io"
     };
-    const char *cc = getenv("CC");
+    const char *cc = (opt && opt->cc && opt->cc[0]) ? opt->cc : getenv("TORK_AOT_CC");
     char cc_ver[512], libdir[CLI_MAXPATH], cache_root[CLI_MAXPATH], shard_dir[CLI_MAXPATH];
     char aot_hdr_path[CLI_MAXPATH];
     ArgVec base_flags = {0};
@@ -515,7 +624,11 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     int max_jobs, rc = 0;
 
     if (!cc || !*cc)
+        cc = getenv("CC");
+    if (!cc || !*cc)
         cc = "cc";
+    if (is_ftlc_cc(cc))
+        return aot_compile_ftlc_exe(cc, root, cdir, cfiles, ncfiles, out_path, opt);
     if (!opt->kind_lib && !find_lib_dir_cache(root, libdir, sizeof libdir)) {
         fprintf(stderr, "tork build --aot: cannot locate built libraries (run `make` or set TORK_LIB_DIR)\n");
         return 2;

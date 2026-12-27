@@ -56,6 +56,7 @@ int aot_disasm_tir_file(const char *file, int level, int no_specialize, const ch
     if (!no_specialize) {
         aot_attach_checker_facts(m, src, len, chunk, extern_header);
         aot_specialize_module(m, 1);
+        aot_analyze_loops(m);
     }
     free(src);
     tkt_tir_dump(m, write_stdout, NULL);
@@ -111,6 +112,20 @@ static int copy_aot_header(const char *root, const char *dir)
     }
     free(hdr);
     return 1;
+}
+
+static int is_ftlc_opt(const AotBuildOpt *opt)
+{
+    const char *cc = (opt && opt->cc && opt->cc[0]) ? opt->cc : getenv("TORK_AOT_CC");
+    const char *base;
+    if (!cc || !*cc)
+        cc = getenv("CC");
+    if (!cc || !*cc)
+        return 0;
+    base = strrchr(cc, '/');
+    base = base ? base + 1 : cc;
+    return strncmp(base, "ftlc", 4) == 0 &&
+           (base[4] == '\0' || base[4] == '.' || base[4] == '-' || base[4] == ' ');
 }
 
 static int needs_packager(const AotBuildOpt *opt)
@@ -239,6 +254,7 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
     if (!opt->no_specialize) {
         aot_attach_checker_facts(m, src, len, chunk, opt->extern_header);
         aot_specialize_module(m, opt->interrupts);
+        aot_analyze_loops(m);
         if (opt->report_alloc)
             aot_emit_alloc_report(m, stderr);
         if (!aot_verify_noalloc(m, err, sizeof err)) {
@@ -336,7 +352,12 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
 
     cfiles[0] = modpath;
     cfiles[1] = mainpath;
-    if (needs_packager(opt)) {
+    if (is_ftlc_opt(opt) && (ekind != TORK_KIND_EXE || (opt->target && opt->target[0]))) {
+        fprintf(stderr, "tork build --aot: ftlc only supports standalone host executables (--kind exe); use --cc=cc for libraries or cross-targets\n");
+        rc = 2;
+        goto cleanup;
+    }
+    if (needs_packager(opt) && !is_ftlc_opt(opt)) {
         TorkPackagerInput pin;
         memset(&pin, 0, sizeof pin);
         pin.root = root;
@@ -496,6 +517,7 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
                     }
                 }
                 aot_specialize_module(m, opt->interrupts);
+                aot_analyze_loops(m);
                 if (opt->report_alloc)
                     aot_emit_alloc_report(m, stderr);
                 if (!aot_verify_noalloc(m, err, sizeof err)) {
@@ -669,7 +691,12 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
         goto cleanup;
     }
     default_output_path(out ? out : ".build", product, opt, outpath, sizeof outpath);
-    if (needs_packager(opt)) {
+    if (is_ftlc_opt(opt) && (ekind != TORK_KIND_EXE || (opt->target && opt->target[0]) || opt->nhybrid_targets > 0)) {
+        fprintf(stderr, "tork build --aot: ftlc only supports standalone host executables (--kind exe); use --cc=cc for libraries, hybrid targets, or cross-targets\n");
+        rc = 2;
+        goto cleanup;
+    }
+    if (needs_packager(opt) && !is_ftlc_opt(opt)) {
         TorkPackagerInput pin;
         memset(&pin, 0, sizeof pin);
         pin.root = root;

@@ -1352,6 +1352,640 @@ print(sumPts(4.0))
         lint_on.stdout
     print("  [PASS] --report=alloc (loop allocs, struct-eligible hint, escape line, >64B copies) + W1032 AllocInLoop", flush=True)
 
+    # 13b. Scalar packed arrays, loop hoisting/BCE, call-site param propagation,
+    #      integer modulo narrowing, and bounded integer recursive fast path.
+    opt_dir = os.path.join(out_dir, "scalar_loop_opt")
+    os.makedirs(opt_dir, exist_ok=True)
+    opt_src = os.path.join(opt_dir, "scalar_opt.tork")
+    with open(opt_src, "w") as fh:
+        fh.write("""\
+func sumPacked(_ x: Any, _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        s = s + x[i]
+    }
+    return s
+}
+
+func sumAny(_ x: Any, _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        s = s + x[i]
+    }
+    return s
+}
+
+func sumBreak(_ x: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        if i > #x { break }
+        s = s + x[i]
+    }
+    return s
+}
+
+func fib(_ n: Double) -> Double {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func testPacked(_ n: Double) -> Double {
+    let a = Array(repeating: 1.5, count: n)
+    var s1 = sumPacked(a, n)
+    var s0 = sumPacked(a, 0)
+    return s1 + s0
+}
+
+func testLocal1() -> Double {
+    var loc1 = [:]
+    for i in 1...5 { loc1[#loc1 + 1] = i * 2 }
+    var ls = 0.0
+    for v in loc1 { ls = ls + v }
+    for (k, v) in loc1 { ls = ls + k + v % 3 }
+    return ls
+}
+
+func testLocal0() -> Double {
+    var loc0 = [:]
+    for i in 0...4 { loc0[i] = i + 10 }
+    return loc0[0] + loc0[4]
+}
+
+var s1 = testPacked(6)
+// Dynamic fallback on non-packed table must still work via boxed fallback:
+var dyn = [10, 20, 30]
+var sdyn = sumAny(dyn, 3)
+// Break-before-OOB loop must NOT fail preheader BCE:
+let b: [Double] = []
+b.append(2.0)
+b.append(3.0)
+var sb = sumBreak(b, 10)
+var ls = testLocal1()
+var zsum = testLocal0()
+
+func testMod() -> Double {
+    var ms = 0.0
+    for i in 1...10 { ms = ms + i % 7 }
+    return ms
+}
+
+// Modulo narrowing + negative & fractional modulo parity:
+var ms = testMod()
+var mneg = (-1) % 7
+var mfrac = 1.5 % 7
+
+// Bounded int64 recursive fast path + fractional/negative fallback:
+var f10 = fib(10)
+var ffrac = fib(3.5)
+var fneg = fib(-2)
+
+print(s1, sdyn, sb, ls, zsum, ms, mneg, mfrac, f10, ffrac, fneg)
+""")
+    vm_opt = run([tork, "run", opt_src], cwd=repo, env=env)
+    opt_cdir = os.path.join(opt_dir, "c_out")
+    opt_bin = os.path.join(opt_dir, "scalar_opt_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", opt_cdir, opt_src], cwd=repo, env=env)
+    with open(os.path.join(opt_cdir, "mod_000.c")) as fh:
+        opt_c = fh.read()
+    assert "tka_packed_new_filled_d" in opt_c, "expected packed Array(repeating:count:) lowering"
+    assert "_fast_i64(" in opt_c, "expected int64 recursive fast path for fib"
+    assert "_il_" in opt_c and "% 7LL" in opt_c, "expected int64 loop counter & modulo narrowing"
+    run([tork, "build", "--aot", "-O", "2", opt_src, "-o", opt_bin], cwd=repo, env=san_env)
+    aot_opt = run([opt_bin], cwd=repo, env=san_env)
+    assert aot_opt.stdout == vm_opt.stdout, f"scalar/loop opt mismatch:\nVM:  {vm_opt.stdout!r}\nAOT: {aot_opt.stdout!r}"
+
+    # Verify OOB error still fires cleanly on preheader-BCE loop.
+    oob_src = os.path.join(opt_dir, "bce_oob.tork")
+    with open(oob_src, "w") as fh:
+        fh.write("""\
+let a = Array(repeating: 1.0, count: 3)
+var s = 0.0
+for i in 1...5 { s = s + a[i] }
+print(s)
+""")
+    oob_bin = os.path.join(opt_dir, "bce_oob_bin")
+    run([tork, "build", "--aot", "-O", "2", oob_src, "-o", oob_bin], cwd=repo, env=san_env)
+    oob_r = run([oob_bin], cwd=repo, env=san_env, check=False)
+    assert oob_r.returncode != 0 and "out of bounds" in (oob_r.stdout + oob_r.stderr), \
+        f"expected out-of-bounds error on BCE OOB loop, got rc={oob_r.returncode}: {oob_r.stdout + oob_r.stderr}"
+    print("  [PASS] scalar packed arrays, BCE (empty/break/OOB), param propagation, int modulo & int64 recursion", flush=True)
+
+    # 13b. Tier 3 optimizations: flat closed classes, synthesized record arrays + upvalues,
+    #      and GC-safe recursive tk_Value fast-ABI (plus sound fallbacks).
+    t3_dir = os.path.join(out_dir, "tier3_opt")
+    os.makedirs(t3_dir, exist_ok=True)
+
+    # (a) Closed flat class hierarchy + super.init + alias mutation + escape/identity/monkey-patch fallbacks.
+    t3_cls_src = os.path.join(t3_dir, "flat_classes.tork")
+    with open(t3_cls_src, "w") as fh:
+        fh.write("""\
+class Vec {
+    var x = 0.0
+    var y = 0.0
+    func add(_ o: Vec) -> Vec { Vec(x: x + o.x, y: y + o.y) }
+    func dot(_ o: Vec) -> Double { x * o.x + y * o.y }
+}
+
+class Shape {
+    var pos: Vec
+    var hits = 0.0
+    init(x: Double, y: Double) { pos = Vec(x: x, y: y) }
+    func hit(_ n: Double) { hits += n }
+    func area() -> Double { 0 }
+}
+
+class Circle: Shape {
+    var r: Double
+    init(x: Double, y: Double, r: Double) {
+        super.init(x: x, y: y)
+        self.r = r
+    }
+    override func area() -> Double { 3 * r * r }
+}
+
+let origin = Vec(x: 1, y: 2)
+var total = 0.0
+for i in 1...1000 {
+    let c = Circle(x: i % 7, y: i % 5, r: i % 3)
+    c.hit(2)
+    c.hit(i % 4)
+    let p = c.pos.add(origin)
+    total += c.area() + c.hits + p.dot(origin)
+}
+
+// Local reference alias mutation must mutate original instance in place.
+let a = Vec(x: 3, y: 4)
+let b = a
+b.x = 10
+let alias_ok = a.x + a.y
+
+// Escaping class (identity compare + loop-carried reference) must soundly fall back to boxed tables.
+class Box {
+    var v = 0.0
+    init(_ v: Double) { self.v = v }
+}
+var prev = Box(0)
+var box_sum = 0.0
+for i in 1...5 {
+    let cur = Box(i)
+    box_sum += prev.v
+    if cur == cur { box_sum += 1 }
+    prev = cur
+}
+box_sum += prev.v
+
+print(total, alias_ok, box_sum)
+""")
+    vm_cls = run([tork, "run", t3_cls_src], cwd=repo, env=env)
+    t3_cls_cdir = os.path.join(t3_dir, "cls_c")
+    t3_cls_bin = os.path.join(t3_dir, "flat_classes_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t3_cls_cdir, t3_cls_src], cwd=repo, env=env)
+    with open(os.path.join(t3_cls_cdir, "mod_000.c")) as fh:
+        cls_c = fh.read()
+    assert "static inline void p5_fast(" in cls_c or "static inline double p6_fast(" in cls_c, \
+        "expected flat closed class methods to specialize as static inline pN_fast"
+    run([tork, "build", "--aot", "-O", "2", t3_cls_src, "-o", t3_cls_bin], cwd=repo, env=san_env)
+    aot_cls = run([t3_cls_bin], cwd=repo, env=san_env)
+    assert aot_cls.stdout == vm_cls.stdout, f"flat class mismatch:\nVM:  {vm_cls.stdout!r}\nAOT: {aot_cls.stdout!r}"
+
+    # (b) Synthesized homogeneous record array + fast packed-array upvalues + heterogeneous fallback.
+    t3_rec_src = os.path.join(t3_dir, "synth_records.tork")
+    with open(t3_rec_src, "w") as fh:
+        fh.write("""\
+import Math
+let scale = 2 * Math.pi
+var pts = [
+    [x: 1.0, y: 2.0, m: scale],
+    [x: 3.0, y: 4.0, m: 0.5 * scale],
+    [x: 5.0, y: 6.0, m: 0.25 * scale],
+]
+func step(_ n: Double, _ dt: Double) {
+    for i in 1...n {
+        let p = pts[i]
+        p.x = p.x + dt * p.m
+        p.y = p.y - dt * p.m
+    }
+}
+func checksum(_ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        let p = pts[i]
+        s += p.x + p.y + p.m
+    }
+    return s
+}
+let n = #pts
+for _ in 1...100 { step(n, 0.01) }
+
+// Heterogeneous record array must soundly stay boxed tables.
+var mixed = [
+    [a: 1, b: "one"],
+    [a: 2, b: "two"],
+]
+print(String(format: "%.6f", checksum(n)), mixed[1].a, mixed[2].b)
+""")
+    vm_rec = run([tork, "run", t3_rec_src], cwd=repo, env=env)
+    t3_rec_cdir = os.path.join(t3_dir, "rec_c")
+    t3_rec_bin = os.path.join(t3_dir, "synth_records_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t3_rec_cdir, t3_rec_src], cwd=repo, env=env)
+    with open(os.path.join(t3_rec_cdir, "mod_000.c")) as fh:
+        rec_c = fh.read()
+    assert "tka_PackedArr *uv_pa_0" in rec_c and "_pd_" in rec_c, \
+        "expected synthesized record-array packed upvalue and hoisted loop pointer"
+    run([tork, "build", "--aot", "-O", "2", t3_rec_src, "-o", t3_rec_bin], cwd=repo, env=san_env)
+    aot_rec = run([t3_rec_bin], cwd=repo, env=san_env)
+    assert aot_rec.stdout == vm_rec.stdout, f"synth record mismatch:\nVM:  {vm_rec.stdout!r}\nAOT: {aot_rec.stdout!r}"
+
+    # (c) GC-safe recursive Table/Any fast-ABI + __index metamethod fallback.
+    t3_bt_src = os.path.join(t3_dir, "rec_tkval.tork")
+    with open(t3_bt_src, "w") as fh:
+        fh.write("""\
+func makeTree(_ depth: Double) {
+    if depth == 0 {
+        return [:]
+    }
+    let d = depth - 1
+    return [makeTree(d), makeTree(d)]
+}
+func countTree(_ tree: Any) -> Double {
+    if tree[1] {
+        return 1 + countTree(tree[1]) + countTree(tree[2])
+    }
+    return 1
+}
+var acc = 0.0
+for d in 1...10 {
+    acc += countTree(makeTree(d))
+}
+// Custom __index metamethod table must still work via tka_val_tgetn_slow!
+let leaf = [:]
+let mt = [__index: { (_t, k) in
+    if k == 1 || k == 2 { return leaf }
+    return nil
+}]
+let proxy = [:]
+setMetatable(proxy, mt)
+acc += countTree(proxy)
+print(acc)
+""")
+    vm_bt = run([tork, "run", t3_bt_src], cwd=repo, env=env)
+    t3_bt_cdir = os.path.join(t3_dir, "bt_c")
+    t3_bt_bin = os.path.join(t3_dir, "rec_tkval_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t3_bt_cdir, t3_bt_src], cwd=repo, env=env)
+    with open(os.path.join(t3_bt_cdir, "mod_000.c")) as fh:
+        bt_c = fh.read()
+    assert "static tk_Value p0_fast(" in bt_c and "static double p1_fast(" in bt_c and "tka_val_tgetn" in bt_c, \
+        "expected recursive tk_Value fast-ABI for makeTree and countTree"
+    run([tork, "build", "--aot", "-O", "2", t3_bt_src, "-o", t3_bt_bin], cwd=repo, env=san_env)
+    aot_bt = run([t3_bt_bin], cwd=repo, env=san_env)
+    assert aot_bt.stdout == vm_bt.stdout, f"rec tk_Value mismatch:\nVM:  {vm_bt.stdout!r}\nAOT: {aot_bt.stdout!r}"
+    print("  [PASS] Tier 3: flat classes + aliasing/escape, synth record arrays + upvalues, GC-safe tk_Value fast-ABI", flush=True)
+
+    # 13c. Tier 4: boxed loops/accumulators/modk, packed sort + synth record sort(by:),
+    #      packed string arrays + String(format:) + StrBuf, and NumMap/StrMap + GC safety.
+    t4_dir = os.path.join(out_dir, "tier4_tests")
+    os.makedirs(t4_dir, exist_ok=True)
+
+    # (a) Boxed loops, guarded int64 accumulators (exact + fallback), exact power-of-2 mod,
+    #     direct append, and scan_local_packed_arrays soundness (records without sort, fractional keys).
+    t4_loop_src = os.path.join(t4_dir, "loops_array.tork")
+    with open(t4_loop_src, "w") as fh:
+        fh.write("""\
+// Exact 53-bit guarded int64 accumulator loop (plus fractional & >2^52 fallback)
+func runAcc(_ start: Double, _ n: Double) -> Double {
+    var acc = start
+    for i in 1...n {
+        acc = acc + (i % 7) * 3 - 1
+    }
+    return acc
+}
+let acc = runAcc(0.0, 10000.0)
+let frac = runAcc(0.25, 100.0)
+let big = runAcc(4503599627370490.0, 20.0)
+
+// Exact power-of-2 modulo including negative operands (floored remainder semantics)
+var msum = 0
+for i in 1...100 {
+    msum = msum + (i % 64) + ((i - 50) % 16) + ((-i) % 8)
+}
+
+// Direct sequential append `arr[#arr + 1] = v`
+func testAppend() -> Double {
+    var arr = [:]
+    for i in 1...500 {
+        arr[#arr + 1] = i * 2
+    }
+    var asum = 0.0
+    for i in 1...#arr {
+        asum = asum + arr[i]
+    }
+    return asum + #arr
+}
+let ap = testAppend()
+
+// Soundness: table-of-records without .sort() must NOT be misclassified as [Double]
+var recs = [:]
+for i in 1...5 {
+    recs[i] = [key: i * 10, id: i]
+}
+// Soundness: fractional keys must NOT be misclassified as [Double]
+var frac_map = [:]
+for i in 1...5 {
+    frac_map[i * 7.5] = i
+}
+print(acc, frac, big, msum, ap, recs[3].key, recs[5].id, frac_map[22.5])
+""")
+    vm_t4a = run([tork, "run", t4_loop_src], cwd=repo, env=env)
+    t4_loop_cdir = os.path.join(t4_dir, "loop_c")
+    t4_loop_bin = os.path.join(t4_dir, "loops_array_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t4_loop_cdir, t4_loop_src], cwd=repo, env=env)
+    with open(os.path.join(t4_loop_cdir, "mod_000.c")) as fh:
+        t4a_c = fh.read()
+    assert "tka_packed_append_d" in t4a_c and "_ia_" in t4a_c, \
+        "expected direct packed append and guarded int64 accumulator in Tier 4 loops_array"
+    run([tork, "build", "--aot", "-O", "2", t4_loop_src, "-o", t4_loop_bin], cwd=repo, env=san_env)
+    aot_t4a = run([t4_loop_bin], cwd=repo, env=san_env)
+    assert aot_t4a.stdout == vm_t4a.stdout, f"Tier 4a mismatch:\nVM:  {vm_t4a.stdout!r}\nAOT: {aot_t4a.stdout!r}"
+
+    # (b) Packed numeric .sort(), synthesized record TSET + direct C .sort(by:),
+    #     NaN / invalid comparator error parity, and side-effecting comparator fallback.
+    t4_sort_src = os.path.join(t4_dir, "sort_synth.tork")
+    with open(t4_sort_src, "w") as fh:
+        fh.write("""\
+func testNumSort() {
+    var nums = [:]
+    var x = 42
+    for i in 1...200 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        nums[i] = x
+    }
+    nums.sort()
+    var ok_num = true
+    for i in 2...#nums {
+        if nums[i] < nums[i - 1] { ok_num = false }
+    }
+    return ok_num, nums[1], nums[200]
+}
+
+// NaN in packed numeric sort must throw the same error as VM
+let nan_ok = pcall {
+    var bad_nums = [:]
+    for i in 1...3 { bad_nums[i] = i }
+    bad_nums[2] = 0.0 / 0.0
+    bad_nums.sort()
+}
+
+// Synthesized record array via TSET + pure comparator sort(by:)
+func testRecSort() {
+    var recs = [:]
+    var s = 7
+    for i in 1...150 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        recs[i] = [key: s % 1000, id: i]
+    }
+    recs.sort(by: { (a, b) in a.key < b.key || (a.key == b.key && a.id < b.id) })
+    var ok_rec = true
+    for i in 2...#recs {
+        let p = recs[i - 1]
+        let c = recs[i]
+        if p.key > c.key || (p.key == c.key && p.id > c.id) { ok_rec = false }
+    }
+    return ok_rec, recs[1].key, recs[150].key
+}
+
+// Invalid non-strict comparator (`<=`) on packed record sort must error on both VM and AOT
+let inv_ok = pcall {
+    var bad_recs = [:]
+    for i in 1...40 {
+        bad_recs[i] = [key: 1, id: i]
+    }
+    bad_recs.sort(by: { (a, b) in a.key <= b.key })
+}
+
+// Side-effecting comparator must fall back soundly and execute every comparison
+func testSideSort() {
+    var calls = 0
+    var side_recs = [:]
+    for i in 1...20 {
+        side_recs[i] = [key: 21 - i, id: i]
+    }
+    side_recs.sort(by: { (a, b) in calls = calls + 1; return a.key < b.key })
+    return side_recs[1].key, side_recs[20].key, calls > 0
+}
+
+let (ok_num, n1, n200) = testNumSort()
+let (ok_rec, r1, r150) = testRecSort()
+let (s1, s20, sc) = testSideSort()
+print(ok_num, n1, n200, nan_ok, ok_rec, r1, r150, inv_ok, s1, s20, sc)
+""")
+    vm_t4b = run([tork, "run", t4_sort_src], cwd=repo, env=env)
+    t4_sort_cdir = os.path.join(t4_dir, "sort_c")
+    t4_sort_bin = os.path.join(t4_dir, "sort_synth_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t4_sort_cdir, t4_sort_src], cwd=repo, env=env)
+    with open(os.path.join(t4_sort_cdir, "mod_000.c")) as fh:
+        t4b_c = fh.read()
+    assert "tka_packed_sort_d" in t4b_c and "tka_sort_s" in t4b_c, \
+        "expected packed numeric sort and specialized record sort in Tier 4 sort_synth"
+    run([tork, "build", "--aot", "-O", "2", t4_sort_src, "-o", t4_sort_bin], cwd=repo, env=san_env)
+    aot_t4b = run([t4_sort_bin], cwd=repo, env=san_env)
+    assert aot_t4b.stdout == vm_t4b.stdout, f"Tier 4b mismatch:\nVM:  {vm_t4b.stdout!r}\nAOT: {aot_t4b.stdout!r}"
+
+    # (c) Packed string arrays (.sort(), .joined(), embedded NULs), compile-time literal
+    #     String(format:) edge cases (-0.0, .xx5 ties, Inf/NaN, %%, fallback), and StrBuf >4KB + __concat.
+    t4_str_src = os.path.join(t4_dir, "strings_fmt_sb.tork")
+    with open(t4_str_src, "w") as fh:
+        fh.write("""\
+func testStrArr() {
+    var parts = [:]
+    for i in 1...120 {
+        parts[i] = String(format: "item-%d:%.2f%%", 121 - i, (i - 60.5) * 0.5)
+    }
+    parts.sort()
+    let j = parts.joined(",")
+
+    var nuls = [:]
+    let raw = ["abc\\0z", "abc\\0a", "abc", "abcdefgh\\0b", "abcdefgh\\0a"]
+    for i in 1...5 {
+        nuls[i] = "" .. raw[i]
+    }
+    nuls.sort()
+    return #j, parts[1], parts[120], #nuls[1], #nuls[2], nuls[3] == "abc\\0z", nuls[4] == "abcdefgh\\0a"
+}
+
+func testFmtAndBuf() {
+    let f_neg0 = String(format: "%.2f", -0.0)
+    let f_tie1 = String(format: "%.2f", 1.005)
+    let f_tie2 = String(format: "%.2f", 2.675)
+    let f_tie3 = String(format: "%.0f", 2.5)
+    let f_tie4 = String(format: "%.0f", 3.5)
+    let f_inf = String(format: "%.2f", 1.0 / 0.0)
+    let f_ninf = String(format: "%.2f", -1.0 / 0.0)
+    let f_nan = String(format: "%.2f", 0.0 / 0.0)
+    let f_bad = pcall { return String(format: "%d", "nope") }
+
+    // Loop StrBuf exceeding 4KB inline buffer
+    var sb = ""
+    for i in 1...400 {
+        sb = sb .. String(bytes: 65 + (i % 26)) .. "0123456789ab"
+    }
+
+    // __concat metamethod fallback in loop must remain sound
+    let box = setMetatable([v: "x"], [__concat: { (a, b) in return a.v .. ":" .. b }])
+    var cval: Any = box
+    for i in 1...3 {
+        cval = cval .. i
+    }
+
+    // String.bytes out-of-range fallback must still error cleanly
+    let bad_byte = pcall {
+        var z = ""
+        for i in 1...3 {
+            z = z .. String(bytes: 300)
+        }
+        return z
+    }
+    return f_neg0, f_tie1, f_tie2, f_tie3, f_tie4, f_inf, f_ninf, f_nan, f_bad, #sb, cval, bad_byte
+}
+
+let (jlen, p1, p120, nl1, nl2, n3, n4) = testStrArr()
+let (f0, ft1, ft2, ft3, ft4, finf, fninf, fnan, fbad, sblen, cval, bbyte) = testFmtAndBuf()
+print(jlen, p1, p120, nl1, nl2, n3, n4, f0, ft1, ft2, ft3, ft4, finf, fninf, fnan, fbad, sblen, cval, bbyte)
+""")
+    vm_t4c = run([tork, "run", t4_str_src], cwd=repo, env=env)
+    t4_str_cdir = os.path.join(t4_dir, "str_c")
+    t4_str_bin = os.path.join(t4_dir, "strings_fmt_sb_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t4_str_cdir, t4_str_src], cwd=repo, env=env)
+    with open(os.path.join(t4_str_cdir, "mod_000.c")) as fh:
+        t4c_c = fh.read()
+    assert "tka_strarr_sort" in t4c_c and "tka_strarr_joined" in t4c_c and "tka_strbuf_init" in t4c_c, \
+        "expected packed string array sort/joined and loop StrBuf in Tier 4 strings_fmt_sb"
+    run([tork, "build", "--aot", "-O", "2", t4_str_src, "-o", t4_str_bin], cwd=repo, env=san_env)
+    aot_t4c = run([t4_str_bin], cwd=repo, env=san_env)
+    assert aot_t4c.stdout == vm_t4c.stdout, f"Tier 4c mismatch:\nVM:  {vm_t4c.stdout!r}\nAOT: {aot_t4c.stdout!r}"
+
+    # (d) Specialized non-escaping NumMap & StrMap: string/fractional keys, nil misses,
+    #     -0.0/+0.0 identity, NaN & nil key errors, deletion during GFOR, and GC stress.
+    t4_map_src = os.path.join(t4_dir, "maps_gc.tork")
+    with open(t4_map_src, "w") as fh:
+        fh.write("""\
+func testMaps() {
+    let n = 4000
+    let keys: [String?] = Array(repeating: nil, count: n)
+    for i in 1...n {
+        keys[i] = "k_" .. i
+    }
+    var sm = [:]
+    for i in 1...n {
+        sm[keys[i]] = i
+    }
+    // Force multiple GC cycles while keys exist only in sm (after clearing keys table)
+    for i in 1...n {
+        keys[i] = nil
+    }
+    for i in 1...8000 {
+        let _ = "gc_churn_string_payload_" .. i .. "_extra"
+    }
+
+    var ssum = 0
+    var del_cnt = 0
+    for (k, v) in sm {
+        ssum = ssum + v
+        if v % 4 == 0 {
+            sm[k] = nil
+            del_cnt = del_cnt + 1
+        }
+    }
+    for i in 1...4000 {
+        let _ = "gc_churn_after_del_" .. i
+    }
+    var rem_cnt = 0
+    var rem_sum = 0
+    for (k, v) in sm {
+        rem_cnt = rem_cnt + 1
+        rem_sum = rem_sum + v
+    }
+    let sm_miss = (sm["does_not_exist"] == nil)
+
+    // NumMap: fractional keys, -0.0 == +0.0, nil miss, deletion during GFOR
+    var nm = [:]
+    for i in 1...1000 {
+        nm[i * 7.5] = i
+    }
+    nm[-0.0] = 99
+    let zero_val = nm[0.0]
+    let nm_miss = (nm[123456.25] == nil)
+    var nsum = 0
+    for (k, v) in nm {
+        if v % 5 == 0 {
+            nm[k] = nil
+        } else {
+            nsum = nsum + v
+        }
+    }
+    return ssum, del_cnt, rem_cnt, rem_sum, sm_miss, zero_val, nm_miss, nsum
+}
+
+let sm_nil_err = pcall {
+    var m = [:]
+    let k: [String?] = Array(repeating: nil, count: 2)
+    k[1] = "ok"
+    m[k[1]] = 1
+    m[k[2]] = 2
+}
+let nm_nan_err = pcall {
+    var h = [:]
+    h[1.5] = 1
+    h[0.0 / 0.0] = 2
+}
+let (ssum, del_cnt, rem_cnt, rem_sum, sm_miss, zero_val, nm_miss, nsum) = testMaps()
+print(ssum, del_cnt, rem_cnt, rem_sum, sm_miss, sm_nil_err, zero_val, nm_miss, nm_nan_err, nsum)
+""")
+    vm_t4d = run([tork, "run", t4_map_src], cwd=repo, env=env)
+    t4_map_cdir = os.path.join(t4_dir, "map_c")
+    t4_map_bin = os.path.join(t4_dir, "maps_gc_bin")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", t4_map_cdir, t4_map_src], cwd=repo, env=env)
+    with open(os.path.join(t4_map_cdir, "mod_000.c")) as fh:
+        t4d_c = fh.read()
+    assert "tka_strmap_new" in t4d_c and "tka_nummap_new" in t4d_c, \
+        "expected specialized StrMap and NumMap in Tier 4 maps_gc"
+    run([tork, "build", "--aot", "-O", "2", t4_map_src, "-o", t4_map_bin], cwd=repo, env=san_env)
+    aot_t4d = run([t4_map_bin], cwd=repo, env=san_env)
+    assert aot_t4d.stdout == vm_t4d.stdout, f"Tier 4d mismatch:\nVM:  {vm_t4d.stdout!r}\nAOT: {aot_t4d.stdout!r}"
+    print("  [PASS] Tier 4: loops/acc/modk, packed/synth sort, StrArr/format/StrBuf, NumMap/StrMap + GC stress", flush=True)
+
+    # 13d. Optional FTLC whole-program C backend (--cc=ftlc) verification.
+    ftlc_bin = os.environ.get("FTLC") or shutil.which("ftlc")
+    if not ftlc_bin:
+        cand_ftlc = os.path.join(os.path.dirname(repo), "tork-benchmarks", "ftlc", "toolchain", "bin", "ftlc")
+        if os.path.isfile(cand_ftlc) and os.access(cand_ftlc, os.X_OK):
+            ftlc_bin = cand_ftlc
+    if ftlc_bin:
+        ftlc_dir = os.path.join(out_dir, "ftlc_tests")
+        os.makedirs(ftlc_dir, exist_ok=True)
+        ftlc_suites = ["control.tork", "expressions.tork", "structs.tork", "tables.tork", "string.tork", "errors.tork"]
+        for fname in ftlc_suites:
+            fsrc = os.path.join(conf_dir, fname)
+            if fname in LINE_PREFIX_SUITES:
+                raw = open(fsrc).read()
+                patched = re.sub(re.escape(fname) + r":\d+: ", "", raw)
+                fsrc = os.path.join(ftlc_dir, f"patched_{fname}")
+                with open(fsrc, "w") as fh:
+                    fh.write(patched)
+            fexe = os.path.join(ftlc_dir, fname[:-5])
+            run([tork, "build", "--aot", f"--cc={ftlc_bin}", "-O", "2", fsrc, "-o", fexe], cwd=repo, env=env)
+            run([fexe], cwd=repo, env=env)
+        # Also verify Tier 4 optimized containers under FTLC (exact VM stdout parity).
+        for tag, tsrc, vm_out in [
+            ("t4_sort", t4_sort_src, vm_t4b.stdout),
+            ("t4_str", t4_str_src, vm_t4c.stdout),
+            ("t4_map", t4_map_src, vm_t4d.stdout),
+        ]:
+            fexe = os.path.join(ftlc_dir, tag)
+            run([tork, "build", "--aot", f"--cc={ftlc_bin}", "-O", "2", tsrc, "-o", fexe], cwd=repo, env=env)
+            got = run([fexe], cwd=repo, env=env)
+            assert got.stdout == vm_out, f"FTLC {tag} mismatch:\nVM:   {vm_out!r}\nFTLC: {got.stdout!r}"
+        print(f"  [PASS] FTLC backend (--cc=ftlc): {len(ftlc_suites)} conformance + Tier 4 suites", flush=True)
+
     # 14. Incompatible flag rejection check.
     bad = run(
         [tork, "build", "--aot", "--c-array", os.path.join(conf_dir, "control.tork")],
@@ -1367,6 +2001,20 @@ print(sumPts(4.0))
         check=False,
     )
     assert bad_lib.returncode == 2, f"expected exit 2 for --kind lib without --aot, got {bad_lib.returncode}"
+    bad_cc = run(
+        [tork, "build", "--cc=ftlc", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_cc.returncode == 2, f"expected exit 2 for --cc without --aot, got {bad_cc.returncode}"
+    bad_ftlc_lib = run(
+        [tork, "build", "--aot", "--cc=ftlc", "--kind", "lib", os.path.join(conf_dir, "control.tork")],
+        cwd=repo,
+        env=env,
+        check=False,
+    )
+    assert bad_ftlc_lib.returncode == 2, f"expected exit 2 for --cc=ftlc --kind lib, got {bad_ftlc_lib.returncode}"
     bad_rep = run(
         [tork, "build", "--aot", "--report=bogus", os.path.join(conf_dir, "control.tork")],
         cwd=repo,

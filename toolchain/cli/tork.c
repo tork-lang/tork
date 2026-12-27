@@ -513,7 +513,7 @@ static int usage(FILE *out, int status)
             "       tork --version            print the installed tool version\n"
             "       tork run [--bytecode] [--check-contracts] [file] [args...]\n"
             "                                  run a file, or the package's executable\n"
-            "       tork build [--bytecode | --aot [--target id] [--kind exe|lib|shared|xcframework|web|c-project] [--debug|--release] [--modding] [--emit-c dir] [--emit-header file.h] [--extern-header file.h] [--report=alloc] [--keep-c] [--shards=auto|N] [--no-cache] [--interrupts=on|off] [--no-specialize]] [--c-array] [-O level] [--strip] [file.tork] [-o out]\n"
+            "       tork build [--bytecode | --aot [--cc cc|ftlc|path] [--target id] [--kind exe|lib|shared|xcframework|web|c-project] [--debug|--release] [--modding] [--emit-c dir] [--emit-header file.h] [--extern-header file.h] [--report=alloc] [--keep-c] [--shards=auto|N] [--no-cache] [--interrupts=on|off] [--no-specialize]] [--c-array] [-O level] [--strip] [file.tork] [-o out]\n"
             "                                  build bytecode, a C array, or an AOT native executable/library/package\n"
             "       tork targets [--json]      list supported AOT target profiles\n"
             "       tork doctor [--json] [--write]\n"

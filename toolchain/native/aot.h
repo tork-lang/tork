@@ -26,6 +26,7 @@ typedef struct AotBuildOpt {
     int no_cache;             /* 1 = bypass content-addressed SHA-256 shard object cache */
     int report_alloc;         /* 1 = print AOT loop allocation, struct escape & large-copy remarks */
     const char *target;       /* canonical target ID (NULL = host default) */
+    const char *cc;           /* C compiler override (--cc=cc|ftlc|/path; NULL = TORK_AOT_CC/CC/cc) */
     const char *emit_c;       /* non-NULL: emit C only into this directory */
     const char *emit_header;  /* non-NULL: emit self-contained C99/C11 host header to this path */
     const char *extern_header;/* non-NULL: #include and auto-bind C host functions from this header */
@@ -87,6 +88,9 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on);
 
 /* Effect-driven yield/interrupt site pruning (optimistic fixed point). */
 void aot_refine_effects(tkt_TirModule *m, int interrupts_on);
+
+/* Natural loop analysis, invariant packed-array pointer hoisting & preheader BCE. */
+void aot_analyze_loops(tkt_TirModule *m);
 
 /* Emits one portable C99 translation unit for m into out.
    mod_sym is the C identifier prefix (e.g. "tork_aot_mod_0").

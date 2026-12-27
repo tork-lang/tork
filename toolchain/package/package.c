@@ -1579,6 +1579,14 @@ int cmd_build(int argc, char **argv)
             }
             aopt.kind = (int)k;
             aopt.kind_lib = (k == TORK_KIND_LIB || k == TORK_KIND_SHARED || k == TORK_KIND_XCFRAMEWORK);
+        } else if (strncmp(argv[i], "--cc=", 5) == 0) {
+            if (!argv[i][5]) {
+                fprintf(stderr, "tork build: --cc requires a compiler name or path\n");
+                return 2;
+            }
+            aopt.cc = argv[i] + 5;
+        } else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) {
+            aopt.cc = argv[++i];
         } else if (strncmp(argv[i], "--target=", 9) == 0) {
             aot = 1;
             aopt.target = argv[i] + 9;
@@ -1662,6 +1670,10 @@ int cmd_build(int argc, char **argv)
     }
     if (!aot && (aopt.kind_lib || aopt.kind != 0)) {
         fprintf(stderr, "tork build: --kind requires --aot\n");
+        return 2;
+    }
+    if (!aot && aopt.cc != NULL) {
+        fprintf(stderr, "tork build: --cc requires --aot\n");
         return 2;
     }
     if (aot) {
