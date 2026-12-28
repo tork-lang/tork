@@ -35,6 +35,10 @@ upgraded coding-agent skills.
   - Error messages and `Debug.traceback` have the same `file:line` as in the VM.
   - A function that waits in a call (`Coroutine.yield`, `await`) keeps its
     unboxed locals, however deep the call.
+  - `.hybrid` programs get their arguments and sleep without using the CPU;
+    libraries with `.hybrid` targets define `tork_product_desc()`.
+  - Exported C functions are named `tork_<mod>_<func>`; they were `tork_<func>`.
+  - A C `int` in `--extern-header` is a number unless `types.tork` declares it.
   - A read past the end of a packed array gives nil where the code tests it.
   - `@forbid(Alloc)` rejects appends by index, also in functions it calls.
   - Packed arrays may grow while a loop or a path uses them, and a store far

@@ -247,13 +247,19 @@ How auto-discovery works:
 3. **Automatic `tk_State *` detection:** If the first C parameter is
    `tk_State *` (or `struct tk_State *`), AOT automatically passes `L` as the
    hidden first argument while Tork callers pass only the Tork arguments.
+   A function that takes only `tk_State *` and returns `int` has the shape of a
+   `tk_CFunction`, so it is not bound directly unless `TORK_HOST` names it.
 4. **Supported direct ABI types:** `double` (`Double`), `int64_t`/`tk_Integer`
-   (`Int`), `int`/`bool`/`_Bool` (`Bool`), `const char *` (`String`, with
-   runtime tag guard), `tka_Vec3` (`Vector`), and `void` return.
+   (`Int`), `bool`/`_Bool` (`Bool`), `int` (a number, unless `types.tork`
+   declares it `Bool` or `Int`), `const char *` (`String`, with runtime tag
+   guard), `tka_Vec3` (`Vector`), and `void` return.
 5. **Safe cross-checking:** When a `types.tork` host definition file is present,
    AOT verifies parameter counts and types and inherits `@pure`/`@nothrow`.
    Optional parameters, multi-return functions, or non-scalar C prototypes
    stay on the standard VM C-API bridge automatically.
+
+The header is looked up as given, then next to the source file. `--emit-c` and
+C project output get a copy of it and of the files it includes from its folder.
 
 Inspect resolved direct C calls with:
 
@@ -273,11 +279,16 @@ tork build --aot -O 2 --kind lib --emit-header sim.h sim.tork -o libsim.a
 ```
 
 The generated header contains:
-- `typedef struct tork_<Name>` definitions for every `public struct`, complete
-  with C11 `_Static_assert(sizeof(...))` and `offsetof(...)` layout checks;
+- `typedef struct tork_<Name>` definitions for every `public struct` and the
+  structs inside it, complete with C11 `_Static_assert(sizeof(...))` and
+  `offsetof(...)` layout checks;
 - Direct typed C99 entrypoints (`tork_<mod>_<func>(...)`) for every eligible
   `public func` (no VM stack marshaling required when calling from C/C++/Swift/Rust);
 - The module loader entrypoint (`tork_<mod>_load(tk_State *L, int env_idx)`).
+
+`<mod>` is the file name without `.tork`. When two files of a package have the
+same name it is their whole path, as in `tork_Sources_Game_ai_util_<func>`.
+A `public func load` gets no entrypoint, because its name is the loader's.
 
 ---
 
@@ -288,7 +299,8 @@ cores and cache compiled `.o` objects under `.build/aot-cache/` (override with
 `TORK_AOT_CACHE_DIR`):
 
 - Cache keys hash the target profile, compiler version, optimization/sanitizer
-  flags, `tork_aot.h`, `--extern-header` (if any), and the emitted shard C.
+  flags, `tork_aot.h`, `--extern-header` (if any) with the files it includes,
+  and the emitted shard C.
 - Editing a single `.tork` module recompiles only that module's shard; unchanged
   modules hit the cache directly.
 - Control parallelism with `--shards=auto|<N>`, bypass the cache with
@@ -383,6 +395,10 @@ let package = Package(
   (`hosts/torkhost/include/tork_host.h`). Reloading `Gameplay` preserves all
   `Core` AOT state and rolls back cleanly if a reload introduces a syntax or
   runtime error.
+- A `.hybrid` executable gets the program's arguments, like any other.
+- A library of a package with `.hybrid` targets defines `tork_product_desc()`,
+  which describes all its modules; the `--emit-header` header declares it. The
+  host passes it to `tkh_open_product` and then uses `require`.
 - In **`--release`** builds, every `.hybrid` target is automatically compiled
   to AOT C99 with zero embedded bytecode and linked against the compiler-free
   `TORK_NO_COMPILER` kit.

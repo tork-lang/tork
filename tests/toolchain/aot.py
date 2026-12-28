@@ -585,6 +585,51 @@ FORBIDDEN_ALLOC = {
 }
 
 
+TWO_MODULES = {
+    "Package.tork": 'let package = Package(name: "Two", products: [.library(name: "Game", targets: ["Game"])], '
+                    'targets: [.library(name: "Game")])\n',
+    "Sources/Game/a/util.tork": "public func speed(_ x: Double) -> Double { return x * 2 }\n",
+    "Sources/Game/b/util.tork": "public func pace(_ x: Double) -> Double { return x * 3 }\n",
+    "Sources/Game/rules.tork": """\
+struct Inner { var a: Double = 1.0 }
+public struct Outer {
+    var i: Inner = Inner()
+    var b: Double = 2.0
+}
+public func fact(_ n: Double) -> Double { if n <= 1 { return 1.0 }; return n * fact(n - 1) }
+public func make(_ a: Double) -> Outer { return Outer(i: Inner(a: a), b: a * 2) }
+public func total(_ o: Outer) -> Double { return o.i.a + o.b }
+""",
+    "host.c": """\
+#include <stdio.h>
+#include "two.h"
+int main(void)
+{
+    tk_State *L = tk_newstate(NULL, NULL, NULL);
+    tork_Outer o = tork_rules_make(3.0);
+    printf("%g %g %g %g\\n", tork_rules_fact(L, 5.0), tork_rules_total(&o),
+           tork_Sources_Game_a_util_speed(1.0), tork_Sources_Game_b_util_pace(1.0));
+    tk_close(L);
+    return 0;
+}
+""",
+}
+
+C_INT_HOST = {
+    "app/main.tork": "print(countAll(), twice(4.0), twice(-3.7), isBig(11.0))\n",
+    "app/sub/count.h": "",
+    "app/host.h": """\
+#include <stdbool.h>
+#include "tork.h"
+#include "sub/count.h"
+static inline int count_all(void) { return COUNT; }
+static inline int twice(int x) { return x * 2; }
+static inline bool is_big(double x) { return x > 10.0; }
+int plain_fn(tk_State *L);
+""",
+}
+
+
 def run(cmd, cwd=None, env=None, check=True, timeout=120):
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
@@ -973,6 +1018,38 @@ int main(void) {
     st_out = run([st_bin], cwd=repo, env=env)
     assert st_out.stdout.strip() == "11\t10\t45", f"unexpected standalone extern output: {st_out.stdout!r}"
     print("  [PASS] Auto C-header host bindings (snake_case + TORK_HOST + TORK_HOST_GLOBAL + static inline + disasm --tir + E1158)", flush=True)
+
+    # 7c. A header next to the source file, C `int`, and the cache with a changed nested header.
+    int_dir = os.path.join(out_dir, "host_extern_int")
+    for path, src in C_INT_HOST.items():
+        os.makedirs(os.path.dirname(os.path.join(int_dir, path)), exist_ok=True)
+        with open(os.path.join(int_dir, path), "w") as fh:
+            fh.write(src)
+    int_env = {**env, "TORK_AOT_CACHE_DIR": os.path.join(int_dir, "cache")}
+    for count in ("5", "7"):
+        with open(os.path.join(int_dir, "app/sub/count.h"), "w") as fh:
+            fh.write(f"#define COUNT {count}\n")
+        run([tork, "build", "--aot", "--extern-header", "host.h", "app/main.tork", "-o", "main"], cwd=int_dir, env=int_env)
+        got = run([os.path.join(int_dir, "main")], cwd=int_dir, env=env).stdout.strip()
+        assert got == f"{count}\t8\t-6\ttrue", f"unexpected C int output: {got!r}"
+    int_tir = run([tork, "disasm", "--tir", "--extern-header", "host.h", "app/main.tork"], cwd=int_dir, env=env).stdout
+    assert "extern=count_all" in int_tir and "extern=plain_fn" not in int_tir, "a tk_CFunction must not be bound directly"
+    run([tork, "build", "--aot", "--extern-header", "host.h", "--emit-c", "c", "app/main.tork"], cwd=int_dir, env=env)
+    assert os.path.isfile(os.path.join(int_dir, "c/host.h")) and os.path.isfile(os.path.join(int_dir, "c/sub/count.h"))
+    missing = run([tork, "build", "--aot", "--extern-header", "none.h", "app/main.tork"], cwd=int_dir, env=env, check=False)
+    assert missing.returncode == 1 and "cannot read header none.h" in missing.stderr, missing.stderr
+    with open(os.path.join(int_dir, "app/Package.tork"), "w") as fh:
+        fh.write('let package = Package(name: "Declared", types: [Host: ["types.tork"]])\n')
+    with open(os.path.join(int_dir, "app/types.tork"), "w") as fh:
+        fh.write("let isOn: (Bool) -> Bool\nlet level: (Double) -> Double\n")
+    with open(os.path.join(int_dir, "app/declared.h"), "w") as fh:
+        fh.write("int host_is_on(int x);\nint host_level(int x);\n")
+    with open(os.path.join(int_dir, "app/declared.tork"), "w") as fh:
+        fh.write("import Host\nprint(Host.isOn(true), Host.level(2.0))\n")
+    run([tork, "build", "--aot", "--extern-header", "declared.h", "--emit-c", "c2", "app/declared.tork"], cwd=int_dir, env=env)
+    int_c = open(os.path.join(int_dir, "c2/mod_000.c")).read()
+    assert "tki_setbool(base" in int_c and "host_is_on(" in int_c and "host_level(tka_cint(" in int_c, \
+        "types.tork must decide what a C int is"
 
     # 8. Verify Gear Swarm automatic C-header lowering (zero @extern in Arena/types.tork) + package tork_inlines.h.
     gs_hdr_dir = os.path.join(out_dir, "ex_gear_swarm_hdr")
@@ -1433,7 +1510,7 @@ public func bulletScore(_ b: Bullet, _ dt: Double) -> Double {
         "expected public @value structs in generated header"
     assert "_Static_assert(sizeof(tork_Bullet)" in hdr_txt and "_Static_assert(offsetof(tork_Bullet," in hdr_txt, \
         "expected C11 _Static_assert checks in generated header"
-    assert "tork_makeBullet(" in hdr_txt and "tork_bulletScore(" in hdr_txt, \
+    assert "tork_game_api_makeBullet(" in hdr_txt and "tork_game_api_bulletScore(" in hdr_txt, \
         "expected typed C entrypoints in generated header"
 
     c11_host = os.path.join(hdr_dir, "c11_consumer.c")
@@ -1445,8 +1522,8 @@ public func bulletScore(_ b: Bullet, _ dt: Double) -> Double {
 
 int main(void)
 {
-    tork_Bullet b = tork_makeBullet(1.0, 2.0, 4.0, -2.0, 25);
-    double score = tork_bulletScore(&b, 0.5);
+    tork_Bullet b = tork_game_api_makeBullet(1.0, 2.0, 4.0, -2.0, 25);
+    double score = tork_game_api_bulletScore(&b, 0.5);
     printf("%.2f %lld %d %.1f\\n", score, (long long)b.dmg, b.active, (double)b.dir.x);
     return 0;
 }
@@ -1464,6 +1541,21 @@ int main(void)
     ], cwd=repo, env=env)
     c11_out = run([c11_bin], cwd=repo, env=env)
     assert c11_out.stdout.strip() == "14.00 25 1 1.0", f"unexpected C11 host output: {c11_out.stdout!r}"
+
+    # 12b. A package library: a recursive function, a private struct inside a
+    #      public one, and two files of the same name.
+    two_dir = os.path.join(p3_dir, "two_modules")
+    for path, src in TWO_MODULES.items():
+        os.makedirs(os.path.dirname(os.path.join(two_dir, path)), exist_ok=True)
+        with open(os.path.join(two_dir, path), "w") as fh:
+            fh.write(src)
+    run([tork, "build", "--aot", "--kind", "lib", "--emit-header", "two.h", "-o", "out"], cwd=two_dir, env=san_env)
+    run(["cc", "-std=c11", "-Wall", "-Wextra", "-pedantic", "-Werror", *san_flags, "-I.", f"-I{repo}/libtork/include",
+         "host.c", "out/libGame.a", os.path.join(repo, "build/make/aot/libtork_aot.a"),
+         os.path.join(repo, "build/make/libtork/libtork.a"), "-lm", "-lpthread", "-o", "host"], cwd=two_dir, env=env)
+    two_out = run([os.path.join(two_dir, "host")], cwd=two_dir, env=env).stdout.strip()
+    assert two_out == "120 9 2 3", f"unexpected package library output: {two_out!r}"
+
     print(f"  [PASS] --kind lib + --emit-header C11 _Static_assert host ({c11_out.stdout.strip()})", flush=True)
 
     # 13. AOT --report=alloc remarks (loop heap allocs, struct-eligible hint, struct escape line, large struct loop copies) + CLI W1032.

@@ -175,6 +175,11 @@ static int package_c_project(const TorkPackagerInput *in)
     if (!no_compiler) {
         snprintf(sp, sizeof sp, "%s/libtork/src/compiler", in->root);
         copy_dir_ext(sp, incdir, ".h", NULL, NULL, "include");
+        snprintf(sp, sizeof sp, "%s/libtork/src/compiler/tools", in->root);
+        snprintf(dp, sizeof dp, "%s/tools", incdir);
+        if (!cli_mkdirs(dp))
+            return 2;
+        copy_dir_ext(sp, dp, ".def", NULL, NULL, "include/tools");
     }
     snprintf(sp, sizeof sp, "%s/toolchain/aot/runtime/tork_aot.h", in->root);
     snprintf(dp, sizeof dp, "%s/tork_aot.h", incdir);

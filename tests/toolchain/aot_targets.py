@@ -5,11 +5,78 @@ zero-POSIX export, hybrid AOT+VM hot-reload under UBSan, and showcase demos."""
 
 import json
 import os
+import resource
 import re
 import shutil
 import subprocess
 import sys
 import time
+
+
+HYBRID_LIBRARY = """\
+let package = Package(name: "H", products: [.library(name: "Rules", targets: ["Rules"])],
+    targets: [.library(name: "Rules", mode: .hybrid)])
+"""
+
+HYBRID_PROGRAM = {
+    "Package.tork": """\
+let package = Package(name: "H", products: [.executable(name: "prog", targets: ["App"])],
+    targets: [.library(name: "Rules", mode: .hybrid), .executable(name: "App", dependencies: ["Rules"], mode: .hybrid)])
+""",
+    "Sources/Rules/rules.tork": "public func step(_ x: Double) -> Double { return x + 1 }\n",
+    "Sources/App/main.tork": """\
+import Rules
+let (a, b) = ...
+print(a, b, Rules.step(1.0))
+Task.spawn({
+    Task.sleep(0.6)
+    print("woke")
+})
+""",
+    "host.c": """\
+#include <stdio.h>
+#include "tork_lib.h"
+#include "rules.h"
+static int hits;
+static void count(tk_State *L, void *block, size_t osize, size_t nsize, uint8_t memcat, int type, int tag)
+{
+    (void)L; (void)block; (void)osize; (void)nsize; (void)memcat; (void)type; (void)tag;
+    hits++;
+}
+static int seen(tk_State *L)
+{
+    hits = 0;
+    tk_newtable(L);
+    return hits > 0;
+}
+int main(void)
+{
+    tk_State *L = tk_newstate(NULL, NULL, NULL);
+    tkh_FrameProfiler first, second;
+    int twice, other;
+    tk_openlibs(L);
+    tkh_open_product(L, tork_product_desc());
+    tk_getglobal(L, "require");
+    tk_pushstring(L, "Rules");
+    if (tk_pcall(L, 1, 1, TK_NOHANDLER) != TK_OK) { printf("%s\\n", tk_tostring(L, -1)); return 1; }
+    tk_getfield(L, -1, "step");
+    tk_pushnumber(L, 41);
+    tk_pcall(L, 1, 1, TK_NOHANDLER);
+    printf("%g\\n", tk_tonumber(L, -1));
+    /* The host's callback runs whatever profilers come and go. */
+    tk_callbacks(L)->onallocate = count;
+    tkh_frame_profiler_attach(L, &first, 0, NULL, NULL);
+    tkh_frame_profiler_attach(L, &first, 0, NULL, NULL);
+    twice = seen(L);
+    tkh_frame_profiler_attach(L, &second, 0, NULL, NULL);
+    other = seen(L);
+    tkh_frame_profiler_detach(L, &second);
+    printf("%d %d %d\\n", twice, other, seen(L) && tk_callbacks(L)->onallocate == count);
+    tk_close(L);
+    return 0;
+}
+""",
+}
 
 
 def run(cmd, cwd=None, env=None, check=True):
@@ -381,6 +448,35 @@ def main():
         f.write("import Core\npublic func step() -> Double { return Core.addHit(999) }\n")
     assert run([h_rel_bin], cwd=hpkg, env=env).stdout.strip() == "42"
     assert "tkc_compile" not in run(["nm", h_rel_bin], env=env).stdout
+
+    # 8c2. A .hybrid program gets its arguments and sleeps without using the CPU;
+    #      its C project compiles; a .hybrid library describes itself to a host.
+    hprog = os.path.join(work, "hybrid_prog")
+    for path, src in HYBRID_PROGRAM.items():
+        os.makedirs(os.path.dirname(os.path.join(hprog, path)), exist_ok=True)
+        with open(os.path.join(hprog, path), "w") as f:
+            f.write(src)
+    run([tork, "build", "--aot", "-o", "out"], cwd=hprog, env=env)
+    cpu = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+    assert run([os.path.join(hprog, "out/prog"), "x", "y"], cwd=hprog, env=env).stdout == "x\ty\t2\nwoke\n"
+    cpu = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - cpu
+    assert cpu < 0.3, f"a sleeping hybrid program used {cpu:.2f} s of CPU"
+    run([tork, "build", "--aot", "--target", "portable-c99", "-o", "c"], cwd=hprog, env=env)
+    c_proj = os.path.join(hprog, "c/prog-c99")
+    c_files = [os.path.join(d, n) for d, _, names in os.walk(os.path.join(c_proj, "src")) for n in names if n.endswith(".c")]
+    run(["cc", "-std=c99", "-Iinclude", *sorted(c_files), "-lm", "-o", "prog"], cwd=c_proj, env=env)
+    assert run([os.path.join(c_proj, "prog"), "x", "y"], cwd=hprog, env=env).stdout == "x\ty\t2\nwoke\n"
+    with open(os.path.join(hprog, "Package.tork"), "w") as f:
+        f.write(HYBRID_LIBRARY)
+    run([tork, "build", "--aot", "--kind", "lib", "--emit-header", "rules.h", "-o", "lib"], cwd=hprog, env=env)
+    run(["cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-g",
+         "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I.",
+         f"-I{os.path.join(repo, 'libtork/include')}", f"-I{os.path.join(repo, 'hosts/torkhost/include')}",
+         "host.c", "lib/libRules.a", os.path.join(repo, "hosts/torkhost/src/tork_host.c"),
+         os.path.join(repo, "build/make/aot/libtork_aot.a"), os.path.join(repo, "build/make/libtork/libtork.a"),
+         "-lm", "-o", "host"], cwd=hprog, env=env)
+    assert run([os.path.join(hprog, "host")], cwd=hprog, env=env).stdout == "42\n1 1 1\n"
+
     print("[ok] hybrid mode: 5x live Gameplay reloads preserved AOT Core state + rollback (UBSan) + locked --release")
 
     # 8d. Dev-mode frame allocation profiler (tkh_frame_profiler_* in hosts/torkhost/) under UBSan

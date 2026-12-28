@@ -63,6 +63,8 @@ void aot_emit_alloc_report(const tkt_TirModule *m, FILE *out);
    proto->may_yield, proto->nyield_sites, and inst->yield_id. */
 void aot_analyze_coro(tkt_TirModule *m);
 
+#define AOT_C_INT 90          /* C `int`: a number, unless types.tork says Bool */
+
 /* Parsed C function prototype from `--extern-header` (extern_header.c). */
 typedef struct AotExternDecl {
     char *c_symbol;
@@ -71,13 +73,15 @@ typedef struct AotExternDecl {
     uint8_t has_explicit_map; /* 1 if tagged with TORK_HOST / TORK_HOST_GLOBAL */
     uint8_t pass_state;       /* 1 if first C param is `tk_State *` */
     uint8_t nparams;          /* Tork-visible parameter count (excluding tk_State *) */
-    uint8_t param_types[16];  /* tkt_TirTypeKind */
-    uint8_t ret_type;         /* tkt_TirTypeKind */
+    uint8_t param_types[16];  /* tkt_TirTypeKind, or AOT_C_INT */
+    uint8_t ret_type;         /* tkt_TirTypeKind, or AOT_C_INT */
     uint8_t nrets;            /* 0 = void, 1 = single */
 } AotExternDecl;
 
-int aot_scan_extern_header(const char *header_path, const char *chunkname,
-                           AotExternDecl **out, uint32_t *nout);
+/* The full path of a header, given as it is or relative to the folder of a
+   source file. Returns 0 when there is no such file. */
+int aot_find_extern_header(const char *path, const char *source, char *out, size_t cap);
+int aot_scan_extern_header(const char *header_path, AotExternDecl **out, uint32_t *nout);
 void aot_free_extern_decls(AotExternDecl *decls, uint32_t n);
 
 /* Attaches read-only tkt_Checker type, effect, struct, and C-header host facts to m. */

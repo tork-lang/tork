@@ -56,13 +56,34 @@ static int verify_unspecialized(const char *chunk, const char *bc, size_t bclen,
     return ok;
 }
 
+/* Makes the path of --extern-header a full one, in *local. */
+static const AotBuildOpt *find_header(const AotBuildOpt *opt, const char *source, AotBuildOpt *local, char *path)
+{
+    if (!opt->extern_header || !opt->extern_header[0])
+        return opt;
+    if (!aot_find_extern_header(opt->extern_header, source, path, CLI_MAXPATH)) {
+        fprintf(stderr, "tork build --aot: cannot read header %s\n", opt->extern_header);
+        return NULL;
+    }
+    *local = *opt;
+    local->extern_header = path;
+    return local;
+}
+
 int aot_disasm_tir_file(const char *file, int level, int no_specialize, const char *extern_header)
 {
     size_t len = 0, bclen = 0;
-    char *src, *bc, chunk[CLI_MAXPATH + 1], err[256];
+    char *src, *bc, chunk[CLI_MAXPATH + 1], err[256], header[CLI_MAXPATH];
     tkc_Options opt;
     tkt_TirModule *m = NULL;
 
+    if (extern_header && extern_header[0]) {
+        if (!aot_find_extern_header(extern_header, file, header, sizeof header)) {
+            fprintf(stderr, "tork disasm --tir: cannot read header %s\n", extern_header);
+            return 1;
+        }
+        extern_header = header;
+    }
     src = cli_readfile(file, &len);
     if (!src) {
         fprintf(stderr, "tork: cannot read %s\n", file);
@@ -180,11 +201,16 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
     const tkt_TirModule *marr[1];
     AotPkgMod mods[1];
     AotBuildUnit unit;
+    AotBuildOpt local;
+    char header[CLI_MAXPATH];
     int rc = 1;
 
     be = resolve_and_validate_backend(opt);
     if (!be)
         return 2;
+    opt = find_header(opt, file, &local, header);
+    if (!opt)
+        return 1;
 
     src = cli_readfile(file, &len);
     if (!src) {
@@ -276,13 +302,41 @@ static uint32_t b_u32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/* The first source file of a bundle that has the header next to it, or "". */
+static void bundle_header_source(const uint8_t *p, const uint8_t *end, const char *header, char *out, size_t cap)
+{
+    char full[CLI_MAXPATH];
+    out[0] = '\0';
+    while (header && end - p > 6 && (*p == 'e' || *p == 'f' || *p == 'F')) {
+        uint32_t skip = 0, len;
+        int entry = *p++ == 'e';
+        p += entry;
+        len = b_u32(p);
+        p += 4;
+        if ((size_t)(end - p) < len + (entry ? 0u : 4u))
+            return;
+        snprintf(out, cap, "%.*s", (int)len, (const char *)p);
+        if (aot_find_extern_header(header, out, full, sizeof full))
+            return;
+        p += len;
+        if (!entry) {
+            skip = b_u32(p);
+            p += 4;
+        }
+        if ((size_t)(end - p) < skip)
+            return;
+        p += skip;
+    }
+    out[0] = '\0';
+}
+
 int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
                      const char *out, const AotBuildOpt *opt)
 {
     const AotBackend *be;
     const uint8_t *p = (const uint8_t *)bundle, *end = p + bundle_len;
     uint32_t count, i, j;
-    char root[CLI_MAXPATH], err[256];
+    char root[CLI_MAXPATH], err[256], source[CLI_MAXPATH];
     AotPkgMod *mods = NULL;
     uint32_t nmods = 0;
     AotPkgHybridMod *hmods = NULL;
@@ -297,6 +351,8 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
     int entry_kind = 'f';
     const char *entry_name = NULL;
     AotBuildUnit unit;
+    AotBuildOpt local;
+    char header[CLI_MAXPATH];
     int rc = 1;
 
     be = resolve_and_validate_backend(opt);
@@ -310,6 +366,10 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
     p += 5; /* magic + version */
     count = b_u32(p);
     p += 4;
+    bundle_header_source(p, end, opt->extern_header, source, sizeof source);
+    opt = find_header(opt, source, &local, header);
+    if (!opt)
+        return 1;
 
     mods = (AotPkgMod *)calloc(count + 1, sizeof(AotPkgMod));
     hmods = (AotPkgHybridMod *)calloc(count + 1, sizeof(AotPkgHybridMod));

@@ -434,6 +434,7 @@ typedef struct tkt_TirExtern {
     uint8_t nparams;
     uint8_t nreq;
     uint8_t param_types[16];
+    uint16_t cint_params;     /* bit i: the C parameter i is an `int` */
     uint8_t ret_type;
     uint8_t nrets;
     uint8_t is_nothrow;

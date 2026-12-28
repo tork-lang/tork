@@ -19,6 +19,7 @@
 #if !defined(_WIN32)
 #include <dirent.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -175,49 +176,110 @@ static int run_argv_sync(char *const *argv)
 #endif
 }
 
-static void query_cc_version(const char *cc, char *out, size_t cap)
+/* Runs argv and collects what it writes. Returns its exit status, -1 when it
+   could not run. */
+static int run_capture(char *const *argv, int with_stderr, Buf *out)
 {
 #if !defined(_WIN32)
-    int fds[2];
+    int fds[2], st = 0;
     pid_t pid;
-    size_t got = 0;
-    if (cap == 0)
-        return;
-    out[0] = '\0';
-    if (pipe(fds) != 0) {
-        snprintf(out, cap, "%s", cc);
-        return;
-    }
+    char tmp[4096];
+    ssize_t n;
+    if (pipe(fds) != 0)
+        return -1;
     pid = fork();
     if (pid == 0) {
-        char *vargv[3];
+        int err = with_stderr ? fds[1] : open("/dev/null", O_WRONLY);
         close(fds[0]);
         (void)dup2(fds[1], 1);
-        (void)dup2(fds[1], 2);
+        (void)dup2(err, 2);
         close(fds[1]);
-        vargv[0] = (char *)cc;
-        vargv[1] = (char *)"--version";
-        vargv[2] = NULL;
-        execvp(cc, vargv);
+        execvp(argv[0], argv);
         _exit(127);
     }
     close(fds[1]);
-    if (pid > 0) {
-        while (got + 1 < cap) {
-            ssize_t n = read(fds[0], out + got, cap - 1 - got);
-            if (n <= 0)
-                break;
-            got += (size_t)n;
-        }
-        out[got] = '\0';
-        (void)waitpid(pid, NULL, 0);
-    }
+    while (pid > 0 && ((n = read(fds[0], tmp, sizeof tmp)) > 0 || (n < 0 && errno == EINTR)))
+        if (n > 0)
+            buf_add(out, tmp, (size_t)n);
     close(fds[0]);
-    if (got == 0)
-        snprintf(out, cap, "%s", cc);
+    if (pid < 0)
+        return -1;
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    return WIFEXITED(st) && WEXITSTATUS(st) != 127 ? WEXITSTATUS(st) : -1;
 #else
-    snprintf(out, cap, "%s", cc);
+    (void)argv;
+    (void)with_stderr;
+    (void)out;
+    return -1;
 #endif
+}
+
+static void query_cc_version(const char *cc, char *out, size_t cap)
+{
+    ArgVec av = {0};
+    Buf b = {0};
+    av_push_words(&av, cc);
+    av_push(&av, "--version");
+    if (av.n > 1 && run_capture(av.v, 1, &b) >= 0 && b.n > 0)
+        snprintf(out, cap, "%.*s", (int)b.n, b.p);
+    else
+        snprintf(out, cap, "%s", cc);
+    buf_free(&b);
+    av_free(&av);
+}
+
+/* The files a header consists of: itself and what it includes, except system
+   headers. flags: those of the compiler. Returns 0 when cc cannot tell. */
+static int header_files(const char *cc, const ArgVec *flags, const char *header, ArgVec *files)
+{
+    ArgVec av = {0};
+    Buf b = {0}, name = {0};
+    size_t i = 0;
+    uint32_t k;
+    int ok;
+    av_push_words(&av, cc);
+    for (k = 0; k < flags->n; k++)
+        av_push(&av, flags->v[k]);
+    av_push(&av, "-MM");
+    av_push(&av, "-x");
+    av_push(&av, "c");
+    av_push(&av, header);
+    ok = run_capture(av.v, 0, &b) == 0;
+    av_free(&av);
+    /* host.o: /a/host.h /a/with\ space.h \ */
+    while (ok && i < b.n && !(b.p[i] == ':' && i + 1 < b.n && isspace((unsigned char)b.p[i + 1])))
+        i++;
+    ok = ok && i < b.n;
+    for (i++; ok && i <= b.n; i++) {
+        char c = i < b.n ? b.p[i] : '\n', next = i + 1 < b.n ? b.p[i + 1] : '\0';
+        if (c == '\\' && (next == '\n' || next == '\r'))
+            continue;
+        if ((c == '\\' && (next == ' ' || next == '#')) || (c == '$' && next == '$')) {
+            buf_add(&name, &b.p[++i], 1);
+        } else if (!isspace((unsigned char)c)) {
+            buf_add(&name, &c, 1);
+        } else if (name.n > 0) {
+            buf_add(&name, "", 1);
+            av_push(files, name.p);
+            name.n = 0;
+        }
+    }
+    buf_free(&name);
+    buf_free(&b);
+    return ok && files->n > 0;
+}
+
+/* The folder of --extern-header, last, for what it includes with <>. */
+static void push_extern_dir(ArgVec *flags, const AotBuildOpt *opt)
+{
+    const char *slash = opt->extern_header ? strrchr(opt->extern_header, '/') : NULL;
+    char inc[CLI_MAXPATH + 2];
+    if (slash) {
+        snprintf(inc, sizeof inc, "-I%.*s", (int)(slash - opt->extern_header), opt->extern_header);
+        av_push(flags, inc);
+    }
 }
 
 static void build_base_cflags(const char *cc, const char *root, const char *cdir,
@@ -261,6 +323,7 @@ static void build_base_cflags(const char *cc, const char *root, const char *cdir
         snprintf(inc, sizeof inc, "-I%s/batteries/%s/include", root, bats[i]);
         av_push(flags, inc);
     }
+    push_extern_dir(flags, opt);
 }
 
 static void hash_file_into(AotSha256 *ctx, const char *path)
@@ -295,6 +358,22 @@ static void hash_aot_headers(AotSha256 *ctx, const char *root)
     }
 }
 
+/* Hashes everything --extern-header brings in. Returns 0 when that is not
+   known, and objects must not be cached. */
+static int hash_extern_header(AotSha256 *ctx, const char *cc, const ArgVec *flags, const AotBuildOpt *opt)
+{
+    ArgVec files = {0};
+    uint32_t i;
+    int ok;
+    if (!opt->extern_header || !opt->extern_header[0])
+        return 1;
+    ok = header_files(cc, flags, opt->extern_header, &files);
+    for (i = 0; i < files.n; i++)
+        hash_file_into(ctx, files.v[i]);
+    av_free(&files);
+    return ok;
+}
+
 typedef struct CompileJob {
     const char *cfile;
     char objpath[CLI_MAXPATH];
@@ -315,6 +394,7 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
     const char *extra_cflags = getenv("TORK_AOT_CFLAGS");
     ArgVec base_flags = {0};
     AotSha256 env_ctx;
+    AotBuildOpt uncached;
     CompileJob *jobs = NULL;
     uint32_t i, misses = 0;
     int max_jobs, rc = 0;
@@ -356,6 +436,8 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
     snprintf(inc, sizeof inc, "-I%s/libtork/src/bytecode", root); av_push(&base_flags, inc);
     snprintf(inc, sizeof inc, "-I%s/toolchain/aot/runtime", root); av_push(&base_flags, inc);
 
+    push_extern_dir(&base_flags, opt);
+
     query_cc_version(cc, cc_ver, sizeof cc_ver);
 
     aot_sha256_init(&env_ctx);
@@ -368,8 +450,11 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
             aot_sha256_update(&env_ctx, base_flags.v[i], strlen(base_flags.v[i]) + 1);
     }
     hash_aot_headers(&env_ctx, root);
-    if (opt->extern_header && opt->extern_header[0])
-        hash_file_into(&env_ctx, opt->extern_header);
+    if (!hash_extern_header(&env_ctx, cc, &base_flags, opt)) {
+        uncached = *opt;
+        uncached.no_cache = 1;
+        opt = &uncached;
+    }
 
     get_cache_root(cache_root, sizeof cache_root);
     snprintf(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
@@ -635,6 +720,7 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     char cc_ver[512], libdir[CLI_MAXPATH], cache_root[CLI_MAXPATH], shard_dir[CLI_MAXPATH];
     ArgVec base_flags = {0};
     AotSha256 env_ctx;
+    AotBuildOpt uncached;
     CompileJob *jobs = NULL;
     uint32_t i, misses = 0;
     int max_jobs, rc = 0;
@@ -663,8 +749,11 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
             aot_sha256_update(&env_ctx, base_flags.v[i], strlen(base_flags.v[i]) + 1);
     }
     hash_aot_headers(&env_ctx, root);
-    if (opt->extern_header && opt->extern_header[0])
-        hash_file_into(&env_ctx, opt->extern_header);
+    if (!hash_extern_header(&env_ctx, cc, &base_flags, opt)) {
+        uncached = *opt;
+        uncached.no_cache = 1;
+        opt = &uncached;
+    }
 
     get_cache_root(cache_root, sizeof cache_root);
     snprintf(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
@@ -883,6 +972,49 @@ done:
 }
 
 /* ---- `tork cache clean` ---- */
+
+int aot_copy_extern_header(const char *root, const char *header, const AotBuildOpt *opt, const char *dir)
+{
+    const char *cc = opt->cc && opt->cc[0] ? opt->cc : getenv("TORK_AOT_CC"), *slash = strrchr(header, '/');
+    size_t dlen = slash ? (size_t)(slash - header) + 1 : 0, rlen = root ? strlen(root) : 0;
+    ArgVec flags = {0}, files = {0};
+    uint32_t i;
+    int ok = 1;
+    if (!cc || !*cc)
+        cc = getenv("CC");
+    if (!cc || !*cc || is_ftlc_cc(cc))
+        cc = "cc";
+    if (root)
+        build_base_cflags(cc, root, dir, opt, &flags);
+    if (!header_files(cc, &flags, header, &files)) {
+        fprintf(stderr, "tork build --aot: cannot list what %s includes; only the file itself is copied\n", header);
+        av_free(&files);
+        av_push(&files, header);
+    }
+    for (i = 0; i < files.n && ok; i++) {
+        const char *f = files.v[i], *rel = f + dlen;
+        char to[CLI_MAXPATH];
+        char *data, *cut;
+        size_t len = 0;
+        if (strncmp(f, header, dlen) != 0 || strstr(rel, "..") ||
+            (rlen > 0 && strncmp(f, root, rlen) == 0 && (strncmp(f + rlen, "/libtork/", 9) == 0 ||
+                                                         strncmp(f + rlen, "/toolchain/", 11) == 0)))
+            continue; /* found through the include path of the host's own build */
+        snprintf(to, sizeof to, "%s/%s", dir, rel);
+        cut = strrchr(to, '/');
+        *cut = '\0';
+        ok = cli_mkdirs(to);
+        *cut = '/';
+        data = cli_readfile(f, &len);
+        ok = ok && data && cli_writefile(to, data, len);
+        free(data);
+        if (!ok)
+            fprintf(stderr, "tork build --aot: cannot write %s\n", to);
+    }
+    av_free(&flags);
+    av_free(&files);
+    return ok;
+}
 
 static void remove_tree_contents(const char *dir)
 {

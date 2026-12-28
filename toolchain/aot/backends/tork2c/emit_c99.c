@@ -1492,8 +1492,11 @@ static void emit_extern_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
         first = 0;
     }
     for (i = 0; i < ef->nparams; i++) {
-        emitf(b, "%s", first ? "" : ", ");
+        int cint = (ef->cint_params >> i) & 1;
+        emitf(b, "%s%s", first ? "" : ", ", cint ? "tka_cint((double)" : "");
         emit_read_scalar(b, p, (uint8_t)(a + 1u + i), ef->param_types[i]);
+        if (cint)
+            emitf(b, ")");
         first = 0;
     }
     emitf(b, ")");
@@ -4712,45 +4715,6 @@ int aot_emit_inlines_h(const tkt_TirModule *const *mods, const char *const *syms
 
 /* ---- Emit full C99 module translation unit ---- */
 
-static int is_export_scalar(uint8_t ty)
-{
-    return ty == TKT_TIR_DOUBLE || ty == TKT_TIR_INT || ty == TKT_TIR_BOOL || ty == TKT_TIR_VECTOR;
-}
-
-static int proto_is_c_exportable(const tkt_TirModule *m, const tkt_TirProto *p)
-{
-    uint32_t k;
-    if (!p->is_public || !p->has_fast_abi || p->owner_struct >= 0 || p->name_str == 0 ||
-        p->nfast_uvs > 0 || p->fast_uses_gc_roots)
-        return 0;
-    if (p->nrets > 1)
-        return 0;
-    if (p->nrets == 1) {
-        if (is_export_scalar(p->ret_ty)) {
-            /* ok */
-        } else if (p->ret_ty == TKT_TIR_STRUCT && p->ret_struct >= 0 &&
-                   (uint32_t)p->ret_struct < m->nstructs &&
-                   m->structs[p->ret_struct].is_value && m->structs[p->ret_struct].is_public) {
-            /* ok */
-        } else {
-            return 0;
-        }
-    }
-    for (k = 0; k < p->nparams; k++) {
-        uint8_t pt = p->param_ty[k];
-        if (is_export_scalar(pt) || pt == TKT_TIR_PACKED_ARRAY) {
-            /* ok */
-        } else if (pt == TKT_TIR_STRUCT && p->param_struct[k] >= 0 &&
-                   (uint32_t)p->param_struct[k] < m->nstructs &&
-                   m->structs[p->param_struct[k]].is_value && m->structs[p->param_struct[k]].is_public) {
-            /* ok */
-        } else {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 static void emit_export_ident(Buf *b, const char *s, size_t len)
 {
     size_t i;
@@ -4798,42 +4762,6 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
     if (extern_header && *extern_header)
         emitf(b, "#include \"%s\"\n", extern_header);
     emitf(b, "\n");
-
-    /* Emit extern prototypes for any referenced direct host symbols when no header was given. */
-    if ((!extern_header || !*extern_header) && m->nexterns > 0) {
-        uint8_t *used = (uint8_t *)calloc(m->nexterns, 1);
-        if (used) {
-            for (i = 0; i < m->nprotos; i++) {
-                const tkt_TirProto *p = &m->protos[i];
-                for (j = 0; j < p->ninsts; j++) {
-                    if (p->insts[j].op == TKT_TIROP_CALL && p->insts[j].extern_id >= 0 &&
-                        (uint32_t)p->insts[j].extern_id < m->nexterns)
-                        used[p->insts[j].extern_id] = 1;
-                }
-            }
-            for (i = 0; i < m->nexterns; i++) {
-                const tkt_TirExtern *ef = &m->externs[i];
-                int first = 1;
-                if (!used[i])
-                    continue;
-                emitf(b, "extern %s %s(",
-                      ef->nrets == 1 ? c_type_for_tir(ef->ret_type) : "void", ef->c_symbol);
-                if (ef->pass_state) {
-                    emitf(b, "tk_State *");
-                    first = 0;
-                }
-                for (j = 0; j < ef->nparams; j++) {
-                    emitf(b, "%s%s", first ? "" : ", ", c_type_for_tir(ef->param_types[j]));
-                    first = 0;
-                }
-                if (first)
-                    emitf(b, "void");
-                emitf(b, ");\n");
-            }
-            emitf(b, "\n");
-            free(used);
-        }
-    }
 
     /* Emit flat C99 layouts (value structs, closed flat classes, synthesized records), _Static_assert checks, and box/unbox helpers. */
     for (i = 0; i < m->nstructs; i++) {
@@ -5286,16 +5214,14 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
     emitf(b, "int %s_load(tk_State *L, int env_idx) { return tka_init_module_env(L, &mod_desc, env_idx); }\n",
           mod_sym);
     if (export_mod_alias != NULL) {
-        if (export_mod_alias[0] != '\0') {
-            emitf(b, "int tork_");
-            emit_export_ident(b, export_mod_alias, strlen(export_mod_alias));
-            emitf(b, "_load(tk_State *L, int env_idx) { return tka_init_module_env(L, &mod_desc, env_idx); }\n");
-        }
+        emitf(b, "int tork_");
+        emit_export_ident(b, export_mod_alias, strlen(export_mod_alias));
+        emitf(b, "_load(tk_State *L, int env_idx) { return tka_init_module_env(L, &mod_desc, env_idx); }\n");
         for (i = 0; i < m->nprotos; i++) {
             const tkt_TirProto *p = &m->protos[i];
             const tkt_TirString *nm;
             int first = 1;
-            if (!proto_is_c_exportable(m, p))
+            if (!aot_proto_is_c_exportable(m, p))
                 continue;
             nm = &m->strings[p->name_str - 1];
             if (p->nrets == 1)
@@ -5303,6 +5229,8 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
             else
                 emitf(b, "void");
             emitf(b, " tork_");
+            emit_export_ident(b, export_mod_alias, strlen(export_mod_alias));
+            emitf(b, "_");
             emit_export_ident(b, nm->data, nm->len);
             emitf(b, "(");
             if (p->fast_needs_L) {
@@ -5324,6 +5252,10 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
                 emitf(b, "L");
                 first = 0;
             }
+            if (p->is_recursive) { /* _depth */
+                emitf(b, "%s0", first ? "" : ", ");
+                first = 0;
+            }
             for (k = 0; k < p->nparams; k++) {
                 if (!first) emitf(b, ", ");
                 emitf(b, "arg%u", (unsigned)k);
@@ -5338,10 +5270,9 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
 
 /* ---- Emit standalone / package entry harness (tork_aot_main.c) ---- */
 
-int aot_emit_main_c99(const AotPkgSpec *spec, Buf *b)
+/* The feature macro for clock_gettime, and the headers of the clock. */
+static void emit_clock_includes(const AotPkgSpec *spec, Buf *b)
 {
-    uint32_t i, j;
-
     emitf(b, "/* Generated by tork build --aot. Do not edit. */\n");
     if (!spec->is_portable_c99) {
         emitf(b, "#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)\n");
@@ -5349,28 +5280,12 @@ int aot_emit_main_c99(const AotPkgSpec *spec, Buf *b)
         emitf(b, "#endif\n");
     }
     emitf(b, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n");
-    if (!spec->is_portable_c99) {
+    if (!spec->is_portable_c99)
         emitf(b, "#if defined(_WIN32)\n#include <windows.h>\n#endif\n");
-    }
-    emitf(b, "\n#include \"tork.h\"\n#include \"tork_lib.h\"\n#include \"tork_aot.h\"\n");
-    if (spec->nhybrid_mods > 0 || spec->is_portable_c99)
-        emitf(b, "#include \"tork_host.h\"\n");
-    if (!spec->is_portable_c99) {
-        emitf(b, "#include \"tork_math.h\"\n#include \"tork_concurrency.h\"\n");
-        emitf(b, "#include \"tork_foundation.h\"\n#include \"tork_logging.h\"\n");
-        emitf(b, "#include \"tork_inspect.h\"\n#include \"tork_testing.h\"\n");
-        emitf(b, "#ifndef TORK_AOT_NO_OS_BATTERIES\n");
-        emitf(b, "#include \"tork_io.h\"\n#include \"tork_system.h\"\n");
-        emitf(b, "#endif\n");
-    }
-    emitf(b, "\n");
+}
 
-    for (i = 0; i < spec->nmods; i++) {
-        emitf(b, "extern const tka_ModuleDesc *%s_desc(void);\n", spec->mods[i].sym);
-        emitf(b, "extern int %s_load(tk_State *L, int env_idx);\n", spec->mods[i].sym);
-    }
-    emitf(b, "\n");
-
+static void emit_clock(const AotPkgSpec *spec, Buf *b)
+{
     /* Monotonic clock and sleep for tk_taskstep. */
     emitf(b, "static double aot_now(tk_State *L)\n{\n    (void)L;\n");
     if (!spec->is_portable_c99) {
@@ -5396,6 +5311,135 @@ int aot_emit_main_c99(const AotPkgSpec *spec, Buf *b)
     } else {
         emitf(b, "    (void)sec;\n}\n\n");
     }
+}
+
+static void emit_module_externs(const AotPkgSpec *spec, Buf *b)
+{
+    uint32_t i;
+    for (i = 0; i < spec->nmods; i++) {
+        emitf(b, "extern const tka_ModuleDesc *%s_desc(void);\n", spec->mods[i].sym);
+        emitf(b, "extern int %s_load(tk_State *L, int env_idx);\n", spec->mods[i].sym);
+    }
+    emitf(b, "\n");
+}
+
+/* The product of a package with .hybrid modules (tork_product_desc), which a
+   library needs as much as a program. */
+int aot_emit_product_c99(const AotPkgSpec *spec, Buf *b)
+{
+    uint32_t i, j;
+    emit_clock_includes(spec, b);
+    emitf(b, "\n#include \"tork.h\"\n#include \"tork_lib.h\"\n#include \"tork_aot.h\"\n#include \"tork_host.h\"\n\n");
+    emitf(b, "const tkh_Product *tork_product_desc(void);\n");
+    emit_module_externs(spec, b);
+    emit_clock(spec, b);
+    for (i = 0; i < spec->nmods; i++) {
+        emitf(b, "static int tkh_wrap_%u(tk_State *L) { if (%s_load(L, TK_GLOBALSINDEX) != TK_OK) tk_error(L); return 1; }\n",
+              (unsigned)i, spec->mods[i].sym);
+    }
+    for (i = 0; i < spec->nhybrid_mods; i++) {
+        size_t bi;
+        emitf(b, "static const unsigned char tkh_hyb_bc_%u[] = {", (unsigned)i);
+        for (bi = 0; bi < spec->hybrid_mods[i].bc_len; bi++) {
+            if ((bi % 16) == 0) emitf(b, "\n    ");
+            emitf(b, "%u,", (unsigned)spec->hybrid_mods[i].bc[bi]);
+        }
+        emitf(b, "\n    0\n};\n");
+    }
+    if (spec->nmods > 0) {
+        emitf(b, "static const tkh_AotModule tkh_aot_mods[] = {\n");
+        for (i = 0; i < spec->nmods; i++) {
+            emitf(b, "    { ");
+            emit_c_string_lit(b, spec->mods[i].name, strlen(spec->mods[i].name));
+            emitf(b, ", tkh_wrap_%u, %d },\n", (unsigned)i, spec->mods[i].uses_exports);
+        }
+        emitf(b, "};\n");
+    }
+    emitf(b, "static const tkh_HybridModule tkh_hyb_mods[] = {\n");
+    for (i = 0; i < spec->nhybrid_mods; i++) {
+        emitf(b, "    { ");
+        emit_c_string_lit(b, spec->hybrid_mods[i].name, strlen(spec->hybrid_mods[i].name));
+        emitf(b, ", ");
+        emit_c_string_lit(b, spec->hybrid_mods[i].disk_path, strlen(spec->hybrid_mods[i].disk_path));
+        emitf(b, ", tkh_hyb_bc_%u, %luUL },\n", (unsigned)i, (unsigned long)spec->hybrid_mods[i].bc_len);
+    }
+    emitf(b, "};\n");
+    for (i = 0; i < spec->nlibs; i++) {
+        emitf(b, "static const char *const tkh_lib_files_%u[] = {", (unsigned)i);
+        for (j = 0; j < spec->libs[i].nfiles; j++) {
+            emitf(b, "%s", j ? ", " : " ");
+            emit_c_string_lit(b, spec->libs[i].files[j], strlen(spec->libs[i].files[j]));
+        }
+        emitf(b, " };\n");
+    }
+    if (spec->nlibs > 0) {
+        emitf(b, "static const tkh_Library tkh_libs[] = {\n");
+        for (i = 0; i < spec->nlibs; i++) {
+            emitf(b, "    { ");
+            emit_c_string_lit(b, spec->libs[i].name, strlen(spec->libs[i].name));
+            emitf(b, ", tkh_lib_files_%u, %u },\n", (unsigned)i, (unsigned)spec->libs[i].nfiles);
+        }
+        emitf(b, "};\n");
+    }
+    if (spec->naliases > 0) {
+        emitf(b, "static const tkh_Alias tkh_aliases[] = {\n");
+        for (i = 0; i < spec->naliases; i++) {
+            emitf(b, "    { ");
+            emit_c_string_lit(b, spec->aliases[i].name, strlen(spec->aliases[i].name));
+            emitf(b, ", ");
+            emit_c_string_lit(b, spec->aliases[i].path, strlen(spec->aliases[i].path));
+            emitf(b, " },\n");
+        }
+        emitf(b, "};\n");
+    }
+
+    emitf(b, "\nconst tkh_Product *tork_product_desc(void)\n{\n");
+    emitf(b, "    static const tkh_Product prod = {\n");
+    emitf(b, "        \"tork_product\",\n");
+    if (spec->nmods > 0)
+        emitf(b, "        tkh_aot_mods, %u,\n", (unsigned)spec->nmods);
+    else
+        emitf(b, "        NULL, 0,\n");
+    emitf(b, "        tkh_hyb_mods, %u,\n", (unsigned)spec->nhybrid_mods);
+    if (spec->nlibs > 0)
+        emitf(b, "        tkh_libs, %u,\n", (unsigned)spec->nlibs);
+    else
+        emitf(b, "        NULL, 0,\n");
+    if (spec->naliases > 0)
+        emitf(b, "        tkh_aliases, %u,\n", (unsigned)spec->naliases);
+    else
+        emitf(b, "        NULL, 0,\n");
+    emitf(b, "        '%c', ", (char)spec->entry_kind);
+    emit_c_string_lit(b, spec->entry_name, strlen(spec->entry_name));
+    emitf(b, ",\n        %d, %d, aot_now, aot_sleep\n    };\n    return &prod;\n}\n\n",
+          spec->is_release ? 0 : 1, spec->allow_modding ? 1 : 0);
+    return !b->failed;
+}
+
+int aot_emit_main_c99(const AotPkgSpec *spec, Buf *b)
+{
+    uint32_t i, j;
+
+    emit_clock_includes(spec, b);
+    emitf(b, "\n#include \"tork.h\"\n#include \"tork_lib.h\"\n#include \"tork_aot.h\"\n");
+    if (spec->nhybrid_mods > 0 || spec->is_portable_c99)
+        emitf(b, "#include \"tork_host.h\"\n");
+    if (!spec->is_portable_c99) {
+        emitf(b, "#include \"tork_math.h\"\n#include \"tork_concurrency.h\"\n");
+        emitf(b, "#include \"tork_foundation.h\"\n#include \"tork_logging.h\"\n");
+        emitf(b, "#include \"tork_inspect.h\"\n#include \"tork_testing.h\"\n");
+        emitf(b, "#ifndef TORK_AOT_NO_OS_BATTERIES\n");
+        emitf(b, "#include \"tork_io.h\"\n#include \"tork_system.h\"\n");
+        emitf(b, "#endif\n");
+    }
+    emitf(b, "\n");
+
+    if (spec->nhybrid_mods > 0) {
+        emitf(b, "const tkh_Product *tork_product_desc(void);\n\n");
+    } else {
+        emit_module_externs(spec, b);
+        emit_clock(spec, b);
+    }
 
     if (spec->nhybrid_mods == 0 && (!spec->is_release || spec->allow_modding)) {
         emitf(b, "static int aot_loadstring(tk_State *L)\n{\n");
@@ -5407,89 +5451,8 @@ int aot_emit_main_c99(const AotPkgSpec *spec, Buf *b)
         emitf(b, "#else\n    tk_pushnil(L); tk_pushstring(L, \"compiler disabled in AOT build\"); return 2;\n#endif\n}\n\n");
     }
 
-    /* Emit hybrid product path via hosts/torkhost when hybrid modules exist. */
+    /* Hybrid modules run through hosts/torkhost. */
     if (spec->nhybrid_mods > 0) {
-        for (i = 0; i < spec->nmods; i++) {
-            emitf(b, "static int tkh_wrap_%u(tk_State *L) { if (%s_load(L, TK_GLOBALSINDEX) != TK_OK) tk_error(L); return 1; }\n",
-                  (unsigned)i, spec->mods[i].sym);
-        }
-        for (i = 0; i < spec->nhybrid_mods; i++) {
-            size_t bi;
-            emitf(b, "static const unsigned char tkh_hyb_bc_%u[] = {", (unsigned)i);
-            for (bi = 0; bi < spec->hybrid_mods[i].bc_len; bi++) {
-                if ((bi % 16) == 0) emitf(b, "\n    ");
-                emitf(b, "%u,", (unsigned)spec->hybrid_mods[i].bc[bi]);
-            }
-            emitf(b, "\n    0\n};\n");
-        }
-        if (spec->nmods > 0) {
-            emitf(b, "static const tkh_AotModule tkh_aot_mods[] = {\n");
-            for (i = 0; i < spec->nmods; i++) {
-                emitf(b, "    { ");
-                emit_c_string_lit(b, spec->mods[i].name, strlen(spec->mods[i].name));
-                emitf(b, ", tkh_wrap_%u, %d },\n", (unsigned)i, spec->mods[i].uses_exports);
-            }
-            emitf(b, "};\n");
-        }
-        emitf(b, "static const tkh_HybridModule tkh_hyb_mods[] = {\n");
-        for (i = 0; i < spec->nhybrid_mods; i++) {
-            emitf(b, "    { ");
-            emit_c_string_lit(b, spec->hybrid_mods[i].name, strlen(spec->hybrid_mods[i].name));
-            emitf(b, ", ");
-            emit_c_string_lit(b, spec->hybrid_mods[i].disk_path, strlen(spec->hybrid_mods[i].disk_path));
-            emitf(b, ", tkh_hyb_bc_%u, %luUL },\n", (unsigned)i, (unsigned long)spec->hybrid_mods[i].bc_len);
-        }
-        emitf(b, "};\n");
-        for (i = 0; i < spec->nlibs; i++) {
-            emitf(b, "static const char *const tkh_lib_files_%u[] = {", (unsigned)i);
-            for (j = 0; j < spec->libs[i].nfiles; j++) {
-                emitf(b, "%s", j ? ", " : " ");
-                emit_c_string_lit(b, spec->libs[i].files[j], strlen(spec->libs[i].files[j]));
-            }
-            emitf(b, " };\n");
-        }
-        if (spec->nlibs > 0) {
-            emitf(b, "static const tkh_Library tkh_libs[] = {\n");
-            for (i = 0; i < spec->nlibs; i++) {
-                emitf(b, "    { ");
-                emit_c_string_lit(b, spec->libs[i].name, strlen(spec->libs[i].name));
-                emitf(b, ", tkh_lib_files_%u, %u },\n", (unsigned)i, (unsigned)spec->libs[i].nfiles);
-            }
-            emitf(b, "};\n");
-        }
-        if (spec->naliases > 0) {
-            emitf(b, "static const tkh_Alias tkh_aliases[] = {\n");
-            for (i = 0; i < spec->naliases; i++) {
-                emitf(b, "    { ");
-                emit_c_string_lit(b, spec->aliases[i].name, strlen(spec->aliases[i].name));
-                emitf(b, ", ");
-                emit_c_string_lit(b, spec->aliases[i].path, strlen(spec->aliases[i].path));
-                emitf(b, " },\n");
-            }
-            emitf(b, "};\n");
-        }
-
-        emitf(b, "\nconst tkh_Product *tork_product_desc(void)\n{\n");
-        emitf(b, "    static const tkh_Product prod = {\n");
-        emitf(b, "        \"tork_product\",\n");
-        if (spec->nmods > 0)
-            emitf(b, "        tkh_aot_mods, %u,\n", (unsigned)spec->nmods);
-        else
-            emitf(b, "        NULL, 0,\n");
-        emitf(b, "        tkh_hyb_mods, %u,\n", (unsigned)spec->nhybrid_mods);
-        if (spec->nlibs > 0)
-            emitf(b, "        tkh_libs, %u,\n", (unsigned)spec->nlibs);
-        else
-            emitf(b, "        NULL, 0,\n");
-        if (spec->naliases > 0)
-            emitf(b, "        tkh_aliases, %u,\n", (unsigned)spec->naliases);
-        else
-            emitf(b, "        NULL, 0,\n");
-        emitf(b, "        '%c', ", (char)spec->entry_kind);
-        emit_c_string_lit(b, spec->entry_name, strlen(spec->entry_name));
-        emitf(b, ",\n        %d, %d, aot_now, aot_sleep\n    };\n    return &prod;\n}\n\n",
-              spec->is_release ? 0 : 1, spec->allow_modding ? 1 : 0);
-
         emitf(b, "int main(int argc, char **argv)\n{\n");
         emitf(b, "    tk_State *L = tk_newstate(NULL, NULL, NULL);\n");
         emitf(b, "    int status;\n");

@@ -130,51 +130,48 @@ static int tkh_aot_loader(tk_State *L)
     return 1;
 }
 
-/* Upvalue 1: lightuserdata pointing to const tkh_HybridModule;
-** Upvalue 2: allow_hot_reload bool. */
-static int tkh_hybrid_loader(tk_State *L)
+/* Pushes the main function of a hybrid module, from its source when reloading is
+** allowed and the file is there, else from its bytecode. Returns a status, with
+** the message on top when it is not TK_OK. */
+static int tkh_load_hybrid(tk_State *L, const tkh_HybridModule *hm, int allow_reload)
 {
-    const tkh_HybridModule *hm = (const tkh_HybridModule *)tk_tolightuserdata(L, tk_upvalueindex(1), NULL);
-    int allow_reload = tk_toboolean(L, tk_upvalueindex(2));
-    const char *name = tk_tostring(L, 1);
-    int exports = 0;
-
-    if (!hm)
-        tkL_error(L, "invalid hybrid module descriptor for %s", name ? name : "?");
-
+    char chunk[512];
 #ifndef TORK_NO_COMPILER
     if (allow_reload && hm->disk_path && hm->disk_path[0]) {
         size_t len = 0;
         char *src = tkh_read_disk(hm->disk_path, &len);
         if (src) {
-            char chunk[512];
             int st;
             snprintf(chunk, sizeof chunk, "@%s", hm->disk_path);
             st = tk_loadstring(L, chunk, src, len, TK_GLOBALSINDEX);
             free(src);
-            if (st != TK_OK)
-                tk_error(L);
-            exports = tk_usesexport(L, -1);
-            tkh_exec_module_chunk(L, name, exports);
-            return 1;
+            return st;
         }
     }
 #else
     (void)allow_reload;
 #endif
-
     if (hm->bytecode && hm->bytecode_len > 0) {
-        char chunk[512];
         snprintf(chunk, sizeof chunk, "@%s.tork", hm->name ? hm->name : "hybrid");
-        if (tk_load(L, chunk, (const char *)hm->bytecode, hm->bytecode_len, TK_GLOBALSINDEX) != TK_OK)
-            tk_error(L);
-        exports = tk_usesexport(L, -1);
-        tkh_exec_module_chunk(L, name, exports);
-        return 1;
+        return tk_load(L, chunk, (const char *)hm->bytecode, hm->bytecode_len, TK_GLOBALSINDEX);
     }
+    tk_pushfstring(L, "hybrid module '%s' has neither readable source nor embedded bytecode",
+                   hm->name ? hm->name : "?");
+    return TK_ERRRUN;
+}
 
-    tkL_error(L, "hybrid module '%s' has neither readable source nor embedded bytecode", name ? name : "?");
-    return 0;
+/* Upvalue 1: lightuserdata pointing to const tkh_HybridModule;
+** Upvalue 2: allow_hot_reload bool. */
+static int tkh_hybrid_loader(tk_State *L)
+{
+    const tkh_HybridModule *hm = (const tkh_HybridModule *)tk_tolightuserdata(L, tk_upvalueindex(1), NULL);
+    const char *name = tk_tostring(L, 1);
+    if (!hm)
+        tkL_error(L, "invalid hybrid module descriptor for %s", name ? name : "?");
+    if (tkh_load_hybrid(L, hm, tk_toboolean(L, tk_upvalueindex(2))) != TK_OK)
+        tk_error(L);
+    tkh_exec_module_chunk(L, name, tk_usesexport(L, -1));
+    return 1;
 }
 
 /* Upvalue 1: table of module names in this library target. */
@@ -411,53 +408,52 @@ int tkh_reload_module(tk_State *L, const tkh_Product *prod, const char *mod_name
 static void tkh_drive_tasks(tk_State *L, const tkh_Product *prod, double t0)
 {
     double (*clk)(tk_State *) = prod->clock_fn ? prod->clock_fn : tkh_default_clock;
-    for (;;) {
-        double now = clk(L) - t0;
-        double nxt;
-        if (tk_taskstep(L, now, 0) > 0)
-            continue;
-        nxt = tk_tasknext(L);
-        if (nxt < 0.0)
+    /* As long as there are tasks; the wait is counted from now, and negative
+       when none of them waits for time. */
+    while (tk_taskstep(L, clk(L) - t0, 0) > 0) {
+        double wait = tk_tasknext(L);
+        if (wait < 0.0)
             break;
-        if (nxt > now && prod->sleep_fn)
-            prod->sleep_fn(nxt - now);
+        if (wait > 0.0 && prod->sleep_fn)
+            prod->sleep_fn(wait);
     }
 }
 
 int tkh_run_entry(tk_State *L, const tkh_Product *prod, int argc, char **argv)
 {
-    double (*clk)(tk_State *) = prod->clock_fn ? prod->clock_fn : tkh_default_clock;
-    double t0 = clk(L);
-    int status;
+    double t0;
+    int status = TK_OK, loaded = 0, ai;
     size_t i;
 
     if (!L || !prod || !prod->entry_name)
         return TK_ERRRUN;
+    t0 = prod->clock_fn ? prod->clock_fn(L) : tkh_default_clock(L);
 
-    if (prod->entry_kind == 'l') {
+    if (prod->entry_kind != 'l') {
+        for (i = 0; i < prod->naot_mods && !loaded; i++) {
+            if (strcmp(prod->aot_mods[i].name, prod->entry_name) == 0) {
+                tk_pushcfunction(L, prod->aot_mods[i].loader, prod->entry_name);
+                status = tk_pcall(L, 0, 1, TK_NOHANDLER);
+                loaded = 1;
+            }
+        }
+        for (i = 0; i < prod->nhybrid_mods && !loaded; i++) {
+            if (strcmp(prod->hybrid_mods[i].name, prod->entry_name) == 0) {
+                status = tkh_load_hybrid(L, &prod->hybrid_mods[i], prod->allow_hot_reload);
+                loaded = 1;
+            }
+        }
+    }
+    if (status != TK_OK)
+        return status;
+    if (loaded) {
+        for (ai = 1; ai < argc; ai++)
+            tk_pushstring(L, argv[ai]);
+        status = tk_pcall(L, argc > 1 ? argc - 1 : 0, 0, TK_NOHANDLER);
+    } else {
         tk_getglobal(L, "require");
         tk_pushstring(L, prod->entry_name);
         status = tk_pcall(L, 1, 0, TK_NOHANDLER);
-    } else {
-        /* Locate entry module among AOT modules first, then hybrid modules. */
-        int found = 0;
-        for (i = 0; i < prod->naot_mods; i++) {
-            if (strcmp(prod->aot_mods[i].name, prod->entry_name) == 0) {
-                int ai;
-                tk_pushcfunction(L, prod->aot_mods[i].loader, prod->entry_name);
-                tk_call(L, 0, 1);
-                for (ai = 1; ai < argc; ai++)
-                    tk_pushstring(L, argv[ai]);
-                status = tk_pcall(L, argc > 1 ? argc - 1 : 0, 0, TK_NOHANDLER);
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
-            tk_getglobal(L, "require");
-            tk_pushstring(L, prod->entry_name);
-            status = tk_pcall(L, 1, 0, TK_NOHANDLER);
-        }
     }
     if (status == TK_OK)
         tkh_drive_tasks(L, prod, t0);
@@ -536,6 +532,7 @@ int tkh_frame_profiler_attach(tk_State *L, tkh_FrameProfiler *prof, size_t budge
 {
     int i, free_idx = -1;
     tk_Callbacks *cb;
+    void (*prev)(tk_State *L, void *block, size_t osize, size_t nsize, uint8_t memcat, int type, int tag);
 
     if (!L || !prof)
         return 0;
@@ -550,6 +547,14 @@ int tkh_frame_profiler_attach(tk_State *L, tkh_FrameProfiler *prof, size_t budge
     if (free_idx < 0)
         return 0;
 
+    /* The host's own callback, which an attached profiler keeps for it. */
+    cb = tk_callbacks(L);
+    prev = cb->onallocate;
+    if (prev == tkh_profiler_onallocate)
+        prev = tkh_prof_slots[free_idx].prof ? tkh_prof_slots[free_idx].prof->prev_onallocate : NULL;
+    if (tkh_prof_slots[free_idx].prof && tkh_prof_slots[free_idx].prof != prof)
+        tkh_prof_slots[free_idx].prof->attached = 0;
+
     memset(prof, 0, sizeof *prof);
     prof->state = L;
     prof->budget_bytes = budget_bytes;
@@ -557,9 +562,7 @@ int tkh_frame_profiler_attach(tk_State *L, tkh_FrameProfiler *prof, size_t budge
     prof->ud = ud;
     prof->stats.hot_type = "none";
 
-    cb = tk_callbacks(L);
-    if (cb->onallocate != tkh_profiler_onallocate)
-        prof->prev_onallocate = cb->onallocate;
+    prof->prev_onallocate = prev;
     tkh_prof_slots[free_idx].state = L;
     tkh_prof_slots[free_idx].prof = prof;
     prof->attached = 1;

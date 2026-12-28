@@ -20,10 +20,14 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
 int aot_emit_inlines_h(const tkt_TirModule *const *mods, const char *const *syms,
                        uint32_t nmods, Buf *out);
 
+/* Whether p gets a C function of its own (tork_<mod>_<func>), in the library
+   and in its header. */
+int aot_proto_is_c_exportable(const tkt_TirModule *m, const tkt_TirProto *p);
+
 /* Emits self-contained C99/C11 host header with _Static_assert struct layouts (emit_header.c). */
 int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_syms,
                       const char *const *mod_aliases, uint32_t nmods,
-                      const char *header_path, Buf *out);
+                      int has_product, const char *header_path, Buf *out);
 
 /* Emits a standalone CLI/package entry harness C99 file into out. */
 typedef struct AotPkgSpec {
@@ -45,6 +49,9 @@ typedef struct AotPkgSpec {
 
 int aot_emit_main_c99(const AotPkgSpec *spec, Buf *out);
 
+/* Emits tork_product_desc(), the description of a package with .hybrid modules. */
+int aot_emit_product_c99(const AotPkgSpec *spec, Buf *out);
+
 /* Content-addressed SHA-256 shard object cache, parallel cc -c, and --cc=ftlc driver (aot_cache.c). */
 int aot_compile_shards_for_target(const char *root, const char *cdir,
                                   const char *const *cfiles, uint32_t ncfiles,
@@ -52,6 +59,8 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
                                   const char *sysroot, const char *kit_incdir,
                                   const char *target_cflags, const AotBuildOpt *opt,
                                   char **out_objs);
+/* Copies a header, and the files it includes from its own folder, to dir. */
+int aot_copy_extern_header(const char *root, const char *header, const AotBuildOpt *opt, const char *dir);
 int aot_compile_and_link_cached(const char *root, const char *cdir,
                                 const char *const *cfiles, uint32_t ncfiles,
                                 const char *out_path, const AotBuildOpt *opt);

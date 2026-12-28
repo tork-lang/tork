@@ -96,10 +96,15 @@ static void emit_hdr_c_type(Buf *b, const tkt_TirModule *m, uint8_t ty, int16_t 
     }
 }
 
-static int proto_is_header_exportable(const tkt_TirModule *m, const tkt_TirProto *p)
+/* Whether p gets a C function of its own, in the library and in its header. */
+int aot_proto_is_c_exportable(const tkt_TirModule *m, const tkt_TirProto *p)
 {
     uint32_t k;
-    if (!p->is_public || !p->has_fast_abi || p->owner_struct >= 0 || p->name_str == 0)
+    if (!p->is_public || !p->has_fast_abi || p->owner_struct >= 0 || p->name_str == 0 ||
+        p->nfast_uvs > 0 || p->fast_uses_gc_roots)
+        return 0;
+    /* tork_<mod>_load is the module's loader */
+    if (m->strings[p->name_str - 1].len == 4 && memcmp(m->strings[p->name_str - 1].data, "load", 4) == 0)
         return 0;
     if (p->nrets > 1)
         return 0;
@@ -129,48 +134,116 @@ static int proto_is_header_exportable(const tkt_TirModule *m, const tkt_TirProto
     return 1;
 }
 
-static int name_seen(char **seen, uint32_t nseen, const char *name)
+typedef struct HdrStruct {
+    const tkt_TirModule *m;
+    const tkt_TirStruct *st;
+} HdrStruct;
+
+typedef struct HdrStructs {
+    HdrStruct *v;
+    uint32_t n, cap;
+} HdrStructs;
+
+static int same_layout(const tkt_TirModule *ma, const tkt_TirStruct *a, const tkt_TirModule *mb, const tkt_TirStruct *b)
 {
     uint32_t i;
-    for (i = 0; i < nseen; i++) {
-        if (strcmp(seen[i], name) == 0)
-            return 1;
+    if (a->nfields != b->nfields || a->c_size != b->c_size)
+        return 0;
+    for (i = 0; i < a->nfields; i++) {
+        const tkt_TirStructField *x = &a->fields[i], *y = &b->fields[i];
+        if (strcmp(x->name, y->name) != 0 || x->ty != y->ty || x->c_offset != y->c_offset)
+            return 0;
+        if (x->ty == TKT_TIR_STRUCT && !same_layout(ma, &ma->structs[x->nested_sid], mb, &mb->structs[y->nested_sid]))
+            return 0;
     }
-    return 0;
+    return 1;
 }
 
-static void mark_seen(char ***seen, uint32_t *nseen, uint32_t *cap, const char *name)
+/* Emits the layout of st, after those of the structs inside it. */
+static int emit_struct(Buf *b, HdrStructs *seen, const tkt_TirModule *m, const tkt_TirStruct *st)
 {
-    char *copy;
-    if (*nseen == *cap) {
-        uint32_t nc = *cap ? *cap * 2 : 16;
-        char **nv = (char **)realloc(*seen, (size_t)nc * sizeof(char *));
-        if (!nv)
-            return;
-        *seen = nv;
-        *cap = nc;
+    uint32_t fi;
+    for (fi = 0; fi < seen->n; fi++) {
+        if (strcmp(seen->v[fi].st->name, st->name) != 0)
+            continue;
+        if (same_layout(seen->v[fi].m, seen->v[fi].st, m, st))
+            return 1;
+        fprintf(stderr, "tork build --aot: two structs named '%s' with different fields cannot share a C header\n",
+                st->name);
+        return 0;
     }
-    copy = (char *)malloc(strlen(name) + 1);
-    if (!copy)
-        return;
-    strcpy(copy, name);
-    (*seen)[(*nseen)++] = copy;
+    if (seen->n == seen->cap) {
+        uint32_t nc = seen->cap ? seen->cap * 2 : 16;
+        HdrStruct *nv = (HdrStruct *)realloc(seen->v, (size_t)nc * sizeof *nv);
+        if (!nv)
+            return 0;
+        seen->v = nv;
+        seen->cap = nc;
+    }
+    seen->v[seen->n].m = m;
+    seen->v[seen->n++].st = st;
+    for (fi = 0; fi < st->nfields; fi++) {
+        const tkt_TirStructField *fld = &st->fields[fi];
+        if (fld->ty == TKT_TIR_STRUCT && fld->nested_sid >= 0 && (uint32_t)fld->nested_sid < m->nstructs &&
+            m->structs[fld->nested_sid].name && !emit_struct(b, seen, m, &m->structs[fld->nested_sid]))
+            return 0;
+    }
+    hf(b, "typedef struct tork_");
+    emit_ident(b, st->name, strlen(st->name));
+    hf(b, " {\n");
+    if (st->nfields == 0) {
+        hf(b, "    int _empty;\n");
+    } else {
+        for (fi = 0; fi < st->nfields; fi++) {
+            const tkt_TirStructField *fld = &st->fields[fi];
+            hf(b, "    ");
+            emit_hdr_c_type(b, m, fld->ty, fld->nested_sid, 0);
+            hf(b, " ");
+            emit_ident(b, fld->name, strlen(fld->name));
+            hf(b, ";\n");
+        }
+    }
+    hf(b, "} tork_");
+    emit_ident(b, st->name, strlen(st->name));
+    hf(b, ";\n");
+    hf(b, "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
+    hf(b, "_Static_assert(sizeof(tork_");
+    emit_ident(b, st->name, strlen(st->name));
+    hf(b, ") == %uU, \"tork_", (unsigned)st->c_size);
+    emit_ident(b, st->name, strlen(st->name));
+    hf(b, " size mismatch\");\n");
+    for (fi = 0; fi < st->nfields; fi++) {
+        const tkt_TirStructField *fld = &st->fields[fi];
+        hf(b, "_Static_assert(offsetof(tork_");
+        emit_ident(b, st->name, strlen(st->name));
+        hf(b, ", ");
+        emit_ident(b, fld->name, strlen(fld->name));
+        hf(b, ") == %uU, \"tork_", (unsigned)fld->c_offset);
+        emit_ident(b, st->name, strlen(st->name));
+        hf(b, ".");
+        emit_ident(b, fld->name, strlen(fld->name));
+        hf(b, " offset mismatch\");\n");
+    }
+    hf(b, "#endif\n\n");
+    return 1;
 }
 
 int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_syms,
                       const char *const *mod_aliases, uint32_t nmods,
-                      const char *header_path, Buf *b)
+                      int has_product, const char *header_path, Buf *b)
 {
-    char **seen_structs = NULL, **seen_fns = NULL;
-    uint32_t nseen_s = 0, cap_s = 0, nseen_f = 0, cap_f = 0;
-    uint32_t mi, si, fi, pi, k;
+    HdrStructs seen = {0};
+    uint32_t mi, si, pi, k;
 
     hf(b, "/* Generated by tork build --aot --emit-header. Do not edit. */\n");
     hf(b, "#ifndef "); emit_guard_name(b, header_path); hf(b, "\n");
     hf(b, "#define "); emit_guard_name(b, header_path); hf(b, "\n\n");
     hf(b, "#include <stddef.h>\n");
     hf(b, "#include <stdint.h>\n");
-    hf(b, "#include \"tork.h\"\n\n");
+    hf(b, "#include \"tork.h\"\n");
+    if (has_product)
+        hf(b, "#include \"tork_host.h\"\n");
+    hf(b, "\n");
     hf(b, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
     hf(b, "#ifndef TKA_VEC3_DEFINED\n#define TKA_VEC3_DEFINED\n");
     hf(b, "typedef struct tka_Vec3 {\n    float x, y, z;\n} tka_Vec3;\n");
@@ -184,64 +257,29 @@ int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_s
             continue;
         for (si = 0; si < m->nstructs; si++) {
             const tkt_TirStruct *st = &m->structs[si];
-            if (!st->is_value || !st->is_public || !st->name)
-                continue;
-            if (name_seen(seen_structs, nseen_s, st->name))
-                continue;
-            mark_seen(&seen_structs, &nseen_s, &cap_s, st->name);
-
-            hf(b, "typedef struct tork_");
-            emit_ident(b, st->name, strlen(st->name));
-            hf(b, " {\n");
-            if (st->nfields == 0) {
-                hf(b, "    int _empty;\n");
-            } else {
-                for (fi = 0; fi < st->nfields; fi++) {
-                    const tkt_TirStructField *fld = &st->fields[fi];
-                    hf(b, "    ");
-                    emit_hdr_c_type(b, m, fld->ty, fld->nested_sid, 0);
-                    hf(b, " ");
-                    emit_ident(b, fld->name, strlen(fld->name));
-                    hf(b, ";\n");
-                }
+            if (st->is_value && st->is_public && st->name && !emit_struct(b, &seen, m, st)) {
+                free(seen.v);
+                return 0;
             }
-            hf(b, "} tork_");
-            emit_ident(b, st->name, strlen(st->name));
-            hf(b, ";\n");
-            hf(b, "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
-            hf(b, "_Static_assert(sizeof(tork_");
-            emit_ident(b, st->name, strlen(st->name));
-            hf(b, ") == %uU, \"tork_", (unsigned)st->c_size);
-            emit_ident(b, st->name, strlen(st->name));
-            hf(b, " size mismatch\");\n");
-            for (fi = 0; fi < st->nfields; fi++) {
-                const tkt_TirStructField *fld = &st->fields[fi];
-                hf(b, "_Static_assert(offsetof(tork_");
-                emit_ident(b, st->name, strlen(st->name));
-                hf(b, ", ");
-                emit_ident(b, fld->name, strlen(fld->name));
-                hf(b, ") == %uU, \"tork_", (unsigned)fld->c_offset);
-                emit_ident(b, st->name, strlen(st->name));
-                hf(b, ".");
-                emit_ident(b, fld->name, strlen(fld->name));
-                hf(b, " offset mismatch\");\n");
-            }
-            hf(b, "#endif\n\n");
         }
     }
+    free(seen.v);
 
     /* 2. Module loaders. */
     hf(b, "/* Module loaders (push main chunk closure onto L with given env_idx). */\n");
     for (mi = 0; mi < nmods; mi++) {
         if (mod_syms && mod_syms[mi])
             hf(b, "int %s_load(tk_State *L, int env_idx);\n", mod_syms[mi]);
-        if (mod_aliases && mod_aliases[mi] && mod_aliases[mi][0]) {
+        if (mod_aliases[mi][0]) {
             hf(b, "int tork_");
             emit_ident(b, mod_aliases[mi], strlen(mod_aliases[mi]));
             hf(b, "_load(tk_State *L, int env_idx);\n");
         }
     }
     hf(b, "\n");
+
+    if (has_product)
+        hf(b, "/* The whole package, for tkh_open_product (tork_host.h). */\nconst tkh_Product *tork_product_desc(void);\n\n");
 
     /* 3. Direct typed C entrypoints for public fast-ABI functions. */
     hf(b, "/* Direct typed C entrypoints for public fast-ABI functions. */\n");
@@ -252,24 +290,17 @@ int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_s
         for (pi = 0; pi < m->nprotos; pi++) {
             const tkt_TirProto *p = &m->protos[pi];
             const tkt_TirString *nm;
-            char cname[256];
-            size_t nlen;
             int first = 1;
-            if (!proto_is_header_exportable(m, p))
+            if (!aot_proto_is_c_exportable(m, p))
                 continue;
             nm = &m->strings[p->name_str - 1];
-            nlen = nm->len < sizeof(cname) - 1 ? nm->len : sizeof(cname) - 1;
-            memcpy(cname, nm->data, nlen);
-            cname[nlen] = '\0';
-            if (name_seen(seen_fns, nseen_f, cname))
-                continue;
-            mark_seen(&seen_fns, &nseen_f, &cap_f, cname);
-
             if (p->nrets == 1)
                 emit_hdr_c_type(b, m, p->ret_ty, p->ret_struct, 0);
             else
                 hf(b, "void");
             hf(b, " tork_");
+            emit_ident(b, mod_aliases[mi], strlen(mod_aliases[mi]));
+            hf(b, "_");
             emit_ident(b, nm->data, nm->len);
             hf(b, "(");
             if (p->fast_needs_L) {
@@ -291,9 +322,5 @@ int aot_emit_header_h(const tkt_TirModule *const *mods, const char *const *mod_s
     hf(b, "\n#ifdef __cplusplus\n}\n#endif\n\n");
     hf(b, "#endif /* "); emit_guard_name(b, header_path); hf(b, " */\n");
 
-    for (mi = 0; mi < nseen_s; mi++) free(seen_structs[mi]);
-    free(seen_structs);
-    for (mi = 0; mi < nseen_f; mi++) free(seen_fns[mi]);
-    free(seen_fns);
     return !b->failed;
 }

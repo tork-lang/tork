@@ -11,6 +11,9 @@
 ** Unrecognized or complex C declarations (structs, pointers, variadics, macros) are
 ** skipped silently so those functions remain on the standard VM C-API bridge.
 */
+#if !defined(_WIN32)
+#define _XOPEN_SOURCE 700 /* realpath */
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,7 +250,9 @@ static int classify_c_type(const CHeaderTok *toks, size_t n, int allow_string, i
         return TKT_TIR_DOUBLE;
     if (tok_eq(base, "int64_t") || tok_eq(base, "tk_Integer"))
         return TKT_TIR_INT;
-    if (tok_eq(base, "int") || tok_eq(base, "bool") || tok_eq(base, "_Bool"))
+    if (tok_eq(base, "int"))
+        return AOT_C_INT;
+    if (tok_eq(base, "bool") || tok_eq(base, "_Bool"))
         return TKT_TIR_BOOL;
     if (tok_eq(base, "tka_Vec3"))
         return TKT_TIR_VECTOR;
@@ -270,40 +275,33 @@ static int parse_param_type(const CHeaderTok *toks, size_t n, int allow_state)
     return 0;
 }
 
-static char *read_header_resolved(const char *header_path, const char *chunkname, size_t *out_len)
+int aot_find_extern_header(const char *path, const char *source, char *out, size_t cap)
 {
-    char *buf;
-    if (!header_path || !header_path[0])
-        return NULL;
-    buf = cli_readfile(header_path, out_len);
-    if (buf)
-        return buf;
-    if (chunkname && chunkname[0]) {
-        const char *cpath = (chunkname[0] == '@') ? (chunkname + 1) : chunkname;
-        const char *slash = strrchr(cpath, '/');
-        const char *bslash = strrchr(cpath, '\\');
-        if (bslash && (!slash || bslash > slash))
-            slash = bslash;
-        if (slash) {
-            size_t dlen = (size_t)(slash - cpath);
-            size_t hlen = strlen(header_path);
-            char *joined = (char *)malloc(dlen + 1 + hlen + 1);
-            if (joined) {
-                memcpy(joined, cpath, dlen);
-                joined[dlen] = '/';
-                memcpy(joined + dlen + 1, header_path, hlen + 1);
-                buf = cli_readfile(joined, out_len);
-                free(joined);
-                if (buf)
-                    return buf;
-            }
+    char near[CLI_MAXPATH];
+    const char *found = path, *slash = source ? strrchr(source, '/') : NULL;
+    if (!cli_isfile(path)) {
+        if (!slash)
+            return 0;
+        snprintf(near, sizeof near, "%.*s/%s", (int)(slash - source), source, path);
+        if (!cli_isfile(near))
+            return 0;
+        found = near;
+    }
+#if !defined(_WIN32)
+    {
+        char *full = realpath(found, NULL);
+        if (full) {
+            snprintf(out, cap, "%s", full);
+            free(full);
+            return 1;
         }
     }
-    return NULL;
+#endif
+    snprintf(out, cap, "%s", found);
+    return 1;
 }
 
-int aot_scan_extern_header(const char *header_path, const char *chunkname,
-                           AotExternDecl **out, uint32_t *nout)
+int aot_scan_extern_header(const char *header_path, AotExternDecl **out, uint32_t *nout)
 {
     char *src;
     size_t srclen = 0;
@@ -313,7 +311,7 @@ int aot_scan_extern_header(const char *header_path, const char *chunkname,
 
     *out = NULL;
     *nout = 0;
-    src = read_header_resolved(header_path, chunkname, &srclen);
+    src = cli_readfile(header_path, &srclen);
     if (!src)
         return 0;
 
@@ -505,6 +503,11 @@ int aot_scan_extern_header(const char *header_path, const char *chunkname,
                         skip_to_semi_or_brace(&lx);
                 }
             }
+
+            /* `int f(tk_State *L)` is what every C function made for Tork looks
+               like: it returns the number of its results. */
+            if (ret_cls == AOT_C_INT && pass_state && nparams == 0 && !has_tag)
+                params_ok = 0;
 
             if (params_ok) {
                 AotExternDecl *d;

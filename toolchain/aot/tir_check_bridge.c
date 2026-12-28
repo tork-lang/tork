@@ -233,15 +233,24 @@ static int host_sig_compatible(const tkt_AotHostFnFact *hf, const AotExternDecl 
     return 1;
 }
 
+/* The Tork type of a C type: `int` is what types.tork declares it to be, else
+   a number. */
+static uint8_t c_to_tork_type(uint8_t c, int declared)
+{
+    if (c != AOT_C_INT)
+        return c;
+    return declared == TKT_TIR_BOOL || declared == TKT_TIR_INT ? (uint8_t)declared : TKT_TIR_DOUBLE;
+}
+
 static void attach_extern_header_decls(tkt_TirModule *m, const tkt_AotFacts *facts,
-                                       const char *chunkname, const char *extern_header)
+                                       const char *extern_header)
 {
     AotExternDecl *decls = NULL;
     uint32_t ndecls = 0, di, ei;
 
     if (!extern_header || !extern_header[0])
         return;
-    if (!aot_scan_extern_header(extern_header, chunkname, &decls, &ndecls) || ndecls == 0) {
+    if (!aot_scan_extern_header(extern_header, &decls, &ndecls) || ndecls == 0) {
         aot_free_extern_decls(decls, ndecls);
         return;
     }
@@ -253,7 +262,9 @@ static void attach_extern_header_decls(tkt_TirModule *m, const tkt_AotFacts *fac
     }
 
     for (di = 0; di < ndecls; di++) {
-        const AotExternDecl *d = &decls[di];
+        AotExternDecl *d = &decls[di];
+        uint16_t cint = 0;
+        uint8_t k;
         const tkt_AotHostFnFact *hf = NULL;
         char modbuf[128];
         char membuf[128];
@@ -288,6 +299,13 @@ static void attach_extern_header_decls(tkt_TirModule *m, const tkt_AotFacts *fac
             }
         }
 
+        for (k = 0; k < d->nparams; k++) {
+            int declared = hf && k < hf->nparams ? hf->param_types[k] : TKT_TIR_ANY;
+            if (d->param_types[k] == AOT_C_INT)
+                cint |= (uint16_t)(1u << k);
+            d->param_types[k] = c_to_tork_type(d->param_types[k], declared);
+        }
+        d->ret_type = c_to_tork_type(d->ret_type, hf && hf->nrets == 1 ? hf->ret_type : TKT_TIR_ANY);
         if (hf && !host_sig_compatible(hf, d))
             continue;
 
@@ -316,6 +334,7 @@ static void attach_extern_header_decls(tkt_TirModule *m, const tkt_AotFacts *fac
             dst_ef->nparams = d->nparams;
             dst_ef->nreq = d->nparams;
             memcpy(dst_ef->param_types, d->param_types, sizeof dst_ef->param_types);
+            dst_ef->cint_params = cint;
             dst_ef->ret_type = d->ret_type;
             dst_ef->nrets = d->nrets;
             dst_ef->is_pure = hf ? hf->is_pure : 0;
@@ -340,19 +359,19 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
 
     K = check_session(silent_report, NULL);
     if (!K) {
-        attach_extern_header_decls(m, NULL, chunkname, extern_header);
+        attach_extern_header_decls(m, NULL, extern_header);
         return;
     }
 
     (void)tkt_check(K, src, len, chunkname);
     if (!tkt_export_aot_facts(K, chunkname, &facts)) {
         tkt_checkerfree(K);
-        attach_extern_header_decls(m, NULL, chunkname, extern_header);
+        attach_extern_header_decls(m, NULL, extern_header);
         return;
     }
 
     /* 1. Auto-bind direct C99 host functions discovered in `--extern-header`. */
-    attach_extern_header_decls(m, &facts, chunkname, extern_header);
+    attach_extern_header_decls(m, &facts, extern_header);
 
     /* 2. Topologically order and attach class / value struct layouts. */
     if (facts.nclasses > 0) {

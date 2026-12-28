@@ -100,6 +100,33 @@ static void default_output_path(const char *base_dir, const char *product,
         snprintf(out, cap, "%s%s%s", prefix, product, p ? p->exe_ext : "");
 }
 
+/* The <mod> in the C names of each module: its file name, or its whole path
+   when another module has the same file name. */
+static char **export_names(const AotBuildUnit *unit)
+{
+    char **names = (char **)calloc(unit->nmods + 1, sizeof(char *));
+    uint32_t i, j;
+    for (i = 0; names && i < unit->nmods; i++) {
+        const char *full = unit->is_single_file ? unit->product : unit->mod_meta[i].name;
+        const char *base = strrchr(full, '/');
+        base = base ? base + 1 : full;
+        for (j = 0; j < unit->nmods; j++) {
+            const char *o = unit->mod_meta[j].name, *ob = strrchr(o, '/');
+            if (j != i && strcmp(ob ? ob + 1 : o, base) == 0)
+                base = full;
+        }
+        names[i] = (char *)malloc(strlen(base) + 1);
+        if (!names[i]) {
+            while (i > 0)
+                free(names[--i]);
+            free(names);
+            return NULL;
+        }
+        strcpy(names[i], base);
+    }
+    return names;
+}
+
 static int tork2c_validate_opt(const AotBuildOpt *opt, char *err, size_t errcap)
 {
     TorkBuildKind ekind = effective_kind(opt);
@@ -112,6 +139,24 @@ static int tork2c_validate_opt(const AotBuildOpt *opt, char *err, size_t errcap)
     return 1;
 }
 
+/* Writes one generated file and sets *path to its path. */
+static int add_cfile(int (*emit)(const AotPkgSpec *, Buf *), const AotPkgSpec *spec, const char *dir, const char *name,
+                     char **path)
+{
+    Buf c = {0};
+    size_t n = strlen(dir) + strlen(name) + 2;
+    int ok;
+    *path = (char *)malloc(n);
+    if (!*path)
+        return 0;
+    snprintf(*path, n, "%s/%s", dir, name);
+    ok = emit(spec, &c) && cli_writefile(*path, c.p, c.n);
+    buf_free(&c);
+    if (!ok)
+        fprintf(stderr, "tork build --aot: cannot write %s\n", *path);
+    return ok;
+}
+
 static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
 {
     TorkBuildKind ekind = effective_kind(opt);
@@ -120,6 +165,8 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
     char **cfiles = NULL;
     const char **mod_syms = NULL;
     uint32_t ncfiles = 0, i;
+    char **aliases = NULL;
+    const char *include = opt->extern_header;
     int rc = 1;
 
     if (unit->is_single_file) {
@@ -142,10 +189,20 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         return 1;
     }
 
-    cfiles = (char **)calloc(unit->nmods + 2, sizeof(char *));
+    cfiles = (char **)calloc(unit->nmods + 3, sizeof(char *));
     mod_syms = (const char **)calloc(unit->nmods + 1, sizeof(const char *));
-    if (!cfiles || !mod_syms)
+    aliases = export_names(unit);
+    if (!cfiles || !mod_syms || !aliases)
         goto cleanup;
+
+    /* C that leaves this folder takes the header along. */
+    if (include && (opt->emit_c || ekind == TORK_KIND_CPROJECT)) {
+        const char *slash = strrchr(include, '/');
+        if (slash)
+            include = slash + 1;
+        if (opt->emit_c && !aot_copy_extern_header(unit->root, opt->extern_header, opt, cdir))
+            goto cleanup;
+    }
 
     for (i = 0; i < unit->nmods; i++)
         mod_syms[i] = unit->mod_meta[i].sym;
@@ -168,9 +225,9 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         char cpath[CLI_MAXPATH];
         const char *export_alias = NULL;
         if (omit_main || opt->emit_header)
-            export_alias = unit->is_single_file ? unit->product : "";
+            export_alias = aliases[i];
         snprintf(cpath, sizeof cpath, "%s/mod_%03u.c", cdir, (unsigned)i);
-        if (!aot_emit_module_c99(unit->mods[i], mod_syms[i], opt->strip, opt->extern_header, 0, export_alias, &modc) ||
+        if (!aot_emit_module_c99(unit->mods[i], mod_syms[i], opt->strip, include, 0, export_alias, &modc) ||
             !cli_writefile(cpath, modc.p, modc.n)) {
             buf_free(&modc);
             fprintf(stderr, "tork build --aot: cannot write %s\n", cpath);
@@ -184,15 +241,10 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         ncfiles++;
     }
 
-    if (opt->emit_header && unit->nmods > 0) {
+    if (opt->emit_header) {
         Buf hdr = {0};
-        const char *single_alias[1];
-        const char *const *aliases = NULL;
-        if (unit->is_single_file) {
-            single_alias[0] = unit->product;
-            aliases = single_alias;
-        }
-        if (!aot_emit_header_h(unit->mods, mod_syms, aliases, unit->nmods, opt->emit_header, &hdr) ||
+        if (!aot_emit_header_h(unit->mods, mod_syms, (const char *const *)aliases, unit->nmods,
+                               unit->nhybrid_mods > 0, opt->emit_header, &hdr) ||
             !cli_writefile(opt->emit_header, hdr.p, hdr.n)) {
             buf_free(&hdr);
             fprintf(stderr, "tork build --aot: cannot write header %s\n", opt->emit_header);
@@ -201,10 +253,8 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         buf_free(&hdr);
     }
 
-    if (!omit_main) {
+    {
         AotPkgSpec spec;
-        Buf mainc = {0};
-        char mainpath[CLI_MAXPATH];
         memset(&spec, 0, sizeof spec);
         spec.mods = unit->mod_meta;
         spec.nmods = unit->nmods;
@@ -221,23 +271,11 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         spec.is_release = opt->release;
         spec.allow_modding = opt->modding;
 
-        if (!aot_emit_main_c99(&spec, &mainc)) {
-            buf_free(&mainc);
-            fprintf(stderr, "tork build --aot: failed to emit entry harness\n");
+        if (unit->nhybrid_mods > 0 &&
+            !add_cfile(aot_emit_product_c99, &spec, cdir, "tork_aot_product.c", &cfiles[ncfiles++]))
             goto cleanup;
-        }
-        snprintf(mainpath, sizeof mainpath, "%s/tork_aot_main.c", cdir);
-        if (!cli_writefile(mainpath, mainc.p, mainc.n)) {
-            buf_free(&mainc);
-            fprintf(stderr, "tork build --aot: cannot write %s\n", mainpath);
+        if (!omit_main && !add_cfile(aot_emit_main_c99, &spec, cdir, "tork_aot_main.c", &cfiles[ncfiles++]))
             goto cleanup;
-        }
-        buf_free(&mainc);
-        cfiles[ncfiles] = (char *)malloc(strlen(mainpath) + 1);
-        if (!cfiles[ncfiles])
-            goto cleanup;
-        strcpy(cfiles[ncfiles], mainpath);
-        ncfiles++;
     }
 
     if (unit->root && unit->root[0])
@@ -277,6 +315,12 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         pin.out_path = outpath;
         pin.opt = opt;
         rc = tork_packager_build(&pin);
+        if (rc == 0 && include && ekind == TORK_KIND_CPROJECT) {
+            char incdir[CLI_MAXPATH];
+            snprintf(incdir, sizeof incdir, "%s/include", outpath);
+            if (!aot_copy_extern_header(unit->root, opt->extern_header, opt, incdir))
+                rc = 2;
+        }
     } else {
         rc = aot_compile_and_link_cached(unit->root, cdir, (const char *const *)cfiles, ncfiles, outpath, opt);
     }
@@ -305,6 +349,9 @@ cleanup:
             free(cfiles[i]);
         free(cfiles);
     }
+    for (i = 0; aliases && i < unit->nmods; i++)
+        free(aliases[i]);
+    free(aliases);
     free((void *)mod_syms);
     return rc;
 }

@@ -71,7 +71,7 @@ TORK_HOST(Arena, shake) void engine_camera_shake(tk_State *L, double amount);
 TORK_HOST_GLOBAL(logTick) void custom_log_tick(int64_t frame);
 ```
 
-- **Supported direct ABI types:** `double` (`Double`), `int64_t`/`tk_Integer` (`Int`), `int`/`bool`/`_Bool` (`Bool`), `const char *` (`String`, runtime tag-guarded), `tka_Vec3` (`Vector`), and `void` return.
+- **Supported direct ABI types:** `double` (`Double`), `int64_t`/`tk_Integer` (`Int`), `bool`/`_Bool` (`Bool`), `int` (a number unless `types.tork` says `Bool` or `Int`), `const char *` (`String`, runtime tag-guarded), `tka_Vec3` (`Vector`), and `void` return.
 - When `types.tork` is present, AOT cross-checks parameter counts/types and inherits `@pure`/`@nothrow`; incompatible or variadic signatures safely stay on the VM C-API bridge.
 
 ---

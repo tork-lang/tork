@@ -1082,6 +1082,12 @@ static inline int64_t tka_exact_mul(int64_t a, int64_t b)
     return a * b;
 }
 
+/* A number as a C int, like tkL_checkinteger does it, but defined for any d. */
+static inline int tka_cint(double d)
+{
+    return d > -2147483649.0 && d < 2147483648.0 ? (int)d : d == d && fabs(d) < 9.2e18 ? (int)(uint32_t)(int64_t)d : 0;
+}
+
 /* Where a loop whose bounds checks moved in front of it has to stop. */
 typedef struct tka_LoopEnd {
     double idx;     /* the first index that is out of bounds */
