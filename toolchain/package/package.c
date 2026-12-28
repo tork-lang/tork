@@ -1731,11 +1731,9 @@ int cmd_build(int argc, char **argv)
         out = ".build";
     if (aot) {
         aopt.nhybrid_targets = 0;
-        if (!aopt.release) {
-            for (i = 0; i < pkg->nt && aopt.nhybrid_targets < 64; i++) {
-                if (pkg->t[i].mode == 'h')
-                    aopt.hybrid_targets[aopt.nhybrid_targets++] = pkg->t[i].name;
-            }
+        for (i = 0; i < pkg->nt && aopt.nhybrid_targets < 64; i++) {
+            if (pkg->t[i].mode == 'h')
+                aopt.hybrid_targets[aopt.nhybrid_targets++] = pkg->t[i].name;
         }
         for (i = 0; i < pkg->np; i++) {
             Buf b = {0};

@@ -31,7 +31,7 @@ typedef struct AotBuildOpt {
     const char *emit_c;       /* non-NULL: emit C only into this directory */
     const char *emit_header;  /* non-NULL: emit self-contained C99/C11 host header to this path */
     const char *extern_header;/* non-NULL: #include and auto-bind C host functions from this header */
-    const char *hybrid_targets[64]; /* target names marked `mode: .hybrid` in Package.tork */
+    const char *hybrid_targets[64]; /* target names marked `mode: .hybrid` in Package.tork, compiled to C in a release */
     int nhybrid_targets;
 } AotBuildOpt;
 

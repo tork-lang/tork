@@ -136,7 +136,7 @@ static int tork2c_validate_opt(const AotBuildOpt *opt, char *err, size_t errcap)
         return 0;
     }
     if (!opt->emit_c && is_ftlc_opt(opt) &&
-        (ekind != TORK_KIND_EXE || (opt->target && opt->target[0]) || opt->nhybrid_targets > 0)) {
+        (ekind != TORK_KIND_EXE || (opt->target && opt->target[0]) || (opt->nhybrid_targets > 0 && !opt->release))) {
         snprintf(err, errcap,
                  "ftlc only supports standalone host executables (--kind exe); use --cc=cc for libraries, hybrid targets, or cross-targets");
         return 0;
@@ -166,6 +166,11 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
 {
     TorkBuildKind ekind = effective_kind(opt);
     int omit_main = kind_omits_main(ekind);
+    /* A host opens a package with .hybrid targets through its product, also in
+       a release, where no module is hybrid any more. */
+    int has_product = unit->nhybrid_mods > 0 ||
+                      (opt->nhybrid_targets > 0 && !unit->is_single_file &&
+                       (omit_main || ekind == TORK_KIND_CPROJECT));
     char cdir[CLI_MAXPATH], outpath[CLI_MAXPATH];
     char **cfiles = NULL;
     const char **mod_syms = NULL;
@@ -249,7 +254,7 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
     if (opt->emit_header) {
         Buf hdr = {0};
         if (!aot_emit_header_h(unit->mods, mod_syms, (const char *const *)aliases, unit->nmods,
-                               unit->nhybrid_mods > 0, opt->emit_header, &hdr) ||
+                               has_product, opt->emit_header, &hdr) ||
             !cli_writefile(opt->emit_header, hdr.p, hdr.n)) {
             buf_free(&hdr);
             fprintf(stderr, "tork build --aot: cannot write header %s\n", opt->emit_header);
@@ -276,7 +281,7 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         spec.is_release = opt->release;
         spec.allow_modding = opt->modding;
 
-        if (unit->nhybrid_mods > 0 &&
+        if (has_product &&
             !add_cfile(aot_emit_product_c99, &spec, cdir, "tork_aot_product.c", &cfiles[ncfiles++]))
             goto cleanup;
         if (!omit_main && !add_cfile(aot_emit_main_c99, &spec, cdir, "tork_aot_main.c", &cfiles[ncfiles++]))

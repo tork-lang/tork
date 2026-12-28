@@ -987,6 +987,13 @@ typedef struct tka_PackedOps {
 extern const tka_PackedOps tka_packed_double_ops;
 extern const tka_PackedOps tka_packed_int_ops;
 
+/* The state and memory category that own a collection's memory. It comes from
+   the VM's allocator, so heap_limit and the collector count it. */
+typedef struct tka_Owner {
+    tki_Global *g;
+    uint8_t memcat;
+} tka_Owner;
+
 typedef struct tka_PackedArr {
     uint32_t magic;
     uint32_t type_hash;
@@ -995,6 +1002,7 @@ typedef struct tka_PackedArr {
     uint32_t cap;
     void *data;
     const tka_PackedOps *ops;
+    tka_Owner owner;
 } tka_PackedArr;
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -1260,6 +1268,7 @@ typedef struct tka_PackedStrArr {
     size_t bcap;
     size_t live;   /* bytes of buf that spans use */
     uint8_t ordered;
+    tka_Owner owner;
 } tka_PackedStrArr;
 
 typedef struct tka_StrBuf {
@@ -1387,6 +1396,7 @@ typedef struct tka_NumMap {
     uint32_t count;
     uint32_t used;
     tka_NumMapEnt *entries;
+    tka_Owner owner;
 } tka_NumMap;
 
 typedef struct tka_StrMapEnt {
@@ -1402,6 +1412,7 @@ typedef struct tka_StrMap {
     tka_StrMapEnt *entries;
     tki_Table *anchor; /* also stored in userdata->meta so generational GC marks live keys */
     uint32_t anchor_len;
+    tka_Owner owner;
 } tka_StrMap;
 
 tka_NumMap *tka_nummap_new(tk_State *L, uint8_t dst_reg);

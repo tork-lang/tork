@@ -5353,8 +5353,8 @@ static void emit_module_externs(const AotPkgSpec *spec, Buf *b)
     emitf(b, "\n");
 }
 
-/* The product of a package with .hybrid modules (tork_product_desc), which a
-   library needs as much as a program. */
+/* The product of a package with .hybrid targets (tork_product_desc), which a
+   library needs as much as a program. A release has no hybrid modules in it. */
 int aot_emit_product_c99(const AotPkgSpec *spec, Buf *b)
 {
     uint32_t i, j;
@@ -5385,7 +5385,8 @@ int aot_emit_product_c99(const AotPkgSpec *spec, Buf *b)
         }
         emitf(b, "};\n");
     }
-    emitf(b, "static const tkh_HybridModule tkh_hyb_mods[] = {\n");
+    if (spec->nhybrid_mods > 0)
+        emitf(b, "static const tkh_HybridModule tkh_hyb_mods[] = {\n");
     for (i = 0; i < spec->nhybrid_mods; i++) {
         emitf(b, "    { ");
         emit_c_string_lit(b, spec->hybrid_mods[i].name, strlen(spec->hybrid_mods[i].name));
@@ -5393,7 +5394,8 @@ int aot_emit_product_c99(const AotPkgSpec *spec, Buf *b)
         emit_c_string_lit(b, spec->hybrid_mods[i].disk_path, strlen(spec->hybrid_mods[i].disk_path));
         emitf(b, ", tkh_hyb_bc_%u, %luUL },\n", (unsigned)i, (unsigned long)spec->hybrid_mods[i].bc_len);
     }
-    emitf(b, "};\n");
+    if (spec->nhybrid_mods > 0)
+        emitf(b, "};\n");
     for (i = 0; i < spec->nlibs; i++) {
         emitf(b, "static const char *const tkh_lib_files_%u[] = {", (unsigned)i);
         for (j = 0; j < spec->libs[i].nfiles; j++) {
@@ -5430,7 +5432,10 @@ int aot_emit_product_c99(const AotPkgSpec *spec, Buf *b)
         emitf(b, "        tkh_aot_mods, %u,\n", (unsigned)spec->nmods);
     else
         emitf(b, "        NULL, 0,\n");
-    emitf(b, "        tkh_hyb_mods, %u,\n", (unsigned)spec->nhybrid_mods);
+    if (spec->nhybrid_mods > 0)
+        emitf(b, "        tkh_hyb_mods, %u,\n", (unsigned)spec->nhybrid_mods);
+    else
+        emitf(b, "        NULL, 0,\n");
     if (spec->nlibs > 0)
         emitf(b, "        tkh_libs, %u,\n", (unsigned)spec->nlibs);
     else

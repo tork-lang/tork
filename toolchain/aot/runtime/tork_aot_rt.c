@@ -1685,11 +1685,30 @@ void tka_openrequire(tk_State *L)
 
 /* ---- Contiguous Packed Value-Struct Arrays (zero VM edits) ---- */
 
+static tka_Owner owner_of(tk_State *L)
+{
+    tka_Owner o;
+    o.g = L->g;
+    o.memcat = L->memcat;
+    return o;
+}
+
+/* Resizes a collection's memory; raises TK_ERRMEM past heap_limit. */
+static void *own_realloc(tk_State *L, tka_Owner o, void *p, size_t osize, size_t nsize)
+{
+    return tki_realloc(L, p, osize, nsize, o.memcat);
+}
+
+static void own_free(tka_Owner o, void *p, size_t size)
+{
+    tki_free(o.g, p, size, o.memcat);
+}
+
 static void packed_dtor(void *payload)
 {
     tka_PackedArr *pa = (tka_PackedArr *)payload;
     if (pa && pa->magic == TKA_PACKED_MAGIC) {
-        free(pa->data);
+        own_free(pa->owner, pa->data, (size_t)pa->cap * pa->elem_size);
         pa->data = NULL;
         pa->len = 0;
         pa->cap = 0;
@@ -1704,17 +1723,15 @@ static void packed_dtor(void *payload)
 void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint64_t need)
 {
     uint64_t ncap = pa->cap ? (uint64_t)pa->cap * 2u : 16u;
-    void *nd;
     if (need > MAXPACKED)
         tki_runerror(L, "array too large");
     if (ncap < need)
         ncap = need < 16u ? 16u : need + need / 2u;
     if (ncap > MAXPACKED)
         ncap = MAXPACKED;
-    nd = realloc(pa->data, (size_t)ncap * (size_t)pa->elem_size);
-    if (!nd)
-        tki_runerror(L, "not enough memory");
-    pa->data = nd;
+    if (pa->elem_size != 0 && ncap > (size_t)-1 / pa->elem_size)
+        tki_throw(L, TK_ERRMEM);
+    pa->data = own_realloc(L, pa->owner, pa->data, (size_t)pa->cap * pa->elem_size, (size_t)ncap * pa->elem_size);
     pa->cap = (uint32_t)ncap;
 }
 
@@ -1789,18 +1806,16 @@ static void packed_append_value(tk_State *L, tka_PackedArr *pa, int idx)
 {
     uint8_t tmp[512];
     void *buf = tmp;
+    int top = tk_gettop(L);
     if (pa->elem_size > sizeof tmp) {
-        buf = malloc(pa->elem_size);
-        if (!buf)
-            tki_runerror(L, "not enough memory");
+        tkL_checkstack(L, 1, NULL);
+        buf = tk_newuserdata(L, pa->elem_size); /* collected if an error leaves early */
     }
     memset(buf, 0, pa->elem_size);
-    if (!pa->ops || !pa->ops->unbox_elem || !pa->ops->unbox_elem(L, idx, buf)) {
-        if (buf != tmp) free(buf);
+    if (!pa->ops || !pa->ops->unbox_elem || !pa->ops->unbox_elem(L, idx, buf))
         tkL_argerror(L, idx, "incompatible value for packed array");
-    }
     tka_packed_append(L, pa, buf);
-    if (buf != tmp) free(buf);
+    tk_settop(L, top);
 }
 
 static int packed_mt_append(tk_State *L)
@@ -2073,6 +2088,7 @@ tka_PackedArr *tka_packed_new_at(tk_State *L, size_t abs_slot, const tka_PackedO
     pa->len = 0;
     pa->cap = 0;
     pa->data = NULL;
+    pa->owner = owner_of(L);
     pa->ops = ops;
     push_packed_mt(L);
     tk_setmetatable(L, -2);
@@ -2363,8 +2379,8 @@ static void strarr_dtor(void *payload)
 {
     tka_PackedStrArr *sa = (tka_PackedStrArr *)payload;
     if (sa && sa->magic == TKA_STRARR_MAGIC) {
-        free(sa->spans);
-        free(sa->buf);
+        own_free(sa->owner, sa->spans, (size_t)sa->cap * sizeof(tka_StrSpan));
+        own_free(sa->owner, sa->buf, sa->bcap);
         sa->spans = NULL;
         sa->buf = NULL;
         sa->magic = 0;
@@ -2387,6 +2403,7 @@ tka_PackedStrArr *tka_strarr_new(tk_State *L, uint8_t dst_reg)
     sa->bcap = 0;
     sa->live = 0;
     sa->ordered = 1;
+    sa->owner = owner_of(L);
     L->stack[L->ci->base + dst_reg] = *(L->top - 1);
     L->top = top_save;
     return sa;
@@ -2396,32 +2413,27 @@ void tka_strarr_buf_grow(tk_State *L, tka_PackedStrArr *sa, size_t extra)
 {
     size_t need = sa->blen + extra;
     size_t nc = sa->bcap ? sa->bcap : 4096u;
-    char *nb;
     while (nc < need) {
         if (nc > ((size_t)-1) / 2u)
             tki_throw(L, TK_ERRMEM);
         nc *= 2u;
     }
-    nb = (char *)realloc(sa->buf, nc);
-    if (!nb)
-        tki_throw(L, TK_ERRMEM);
-    sa->buf = nb;
+    sa->buf = (char *)own_realloc(L, sa->owner, sa->buf, sa->bcap, nc);
     sa->bcap = nc;
 }
 
 static void strarr_grow_spans(tk_State *L, tka_PackedStrArr *sa, uint32_t need)
 {
     uint32_t nc = sa->cap ? sa->cap : 64u;
-    tka_StrSpan *ns;
     while (nc < need) {
         if (nc > 0x3FFFFFFFu)
             tki_throw(L, TK_ERRMEM);
         nc *= 2u;
     }
-    ns = (tka_StrSpan *)realloc(sa->spans, (size_t)nc * sizeof(tka_StrSpan));
-    if (!ns)
+    if ((uint64_t)nc * sizeof(tka_StrSpan) > (size_t)-1)
         tki_throw(L, TK_ERRMEM);
-    sa->spans = ns;
+    sa->spans = (tka_StrSpan *)own_realloc(L, sa->owner, sa->spans, (size_t)sa->cap * sizeof(tka_StrSpan),
+                                           (size_t)nc * sizeof(tka_StrSpan));
     sa->cap = nc;
 }
 
@@ -2438,10 +2450,8 @@ static inline uint64_t strspan_prefix(const char *s, uint32_t len)
 static void strarr_compact(tk_State *L, tka_PackedStrArr *sa)
 {
     size_t nc = sa->live * 2u + 4096u, n = 0;
-    char *nb = (char *)malloc(nc);
+    char *nb = (char *)own_realloc(L, sa->owner, NULL, 0, nc);
     uint32_t i;
-    if (!nb)
-        tki_throw(L, TK_ERRMEM);
     sa->ordered = 1;
     for (i = 0; i < sa->len; i++) {
         tka_StrSpan *sp = &sa->spans[i];
@@ -2454,7 +2464,7 @@ static void strarr_compact(tk_State *L, tka_PackedStrArr *sa)
         sp->off = (uint32_t)n;
         n += sp->len;
     }
-    free(sa->buf);
+    own_free(sa->owner, sa->buf, sa->bcap);
     sa->buf = nb;
     sa->bcap = nc;
     sa->blen = sa->live = n;
@@ -2762,13 +2772,15 @@ void tka_strarr_sort(tka_PackedStrArr *sa)
 
 typedef struct tka_SbOverflow {
     char *ptr;
+    size_t cap;
+    tka_Owner owner;
 } tka_SbOverflow;
 
 static void sboverflow_dtor(void *payload)
 {
     tka_SbOverflow *o = (tka_SbOverflow *)payload;
     if (o && o->ptr) {
-        free(o->ptr);
+        own_free(o->owner, o->ptr, o->cap);
         o->ptr = NULL;
     }
 }
@@ -2783,19 +2795,20 @@ void tka_strbuf_grow(tk_State *L, tka_StrBuf *sb, size_t extra)
             tki_throw(L, TK_ERRMEM);
         nc *= 2u;
     }
-    nb = (char *)malloc(nc);
-    if (!nb)
-        tki_throw(L, TK_ERRMEM);
-    if (sb->len > 0)
-        memcpy(nb, sb->data, sb->len);
-    /* Root heap block in base[root_reg] via GC userdata so neither GC nor longjmp can leak or UAF it. */
+    /* Root heap block in base[root_reg] via GC userdata so neither GC nor longjmp can leak or UAF it.
+       The old block stays rooted there until its text is copied. */
     {
         tk_Value *top_save;
         tka_SbOverflow *ov;
         tk_rawcheckstack(L, 2);
         top_save = L->top;
         ov = (tka_SbOverflow *)tk_newuserdatadtor(L, sizeof(tka_SbOverflow), sboverflow_dtor);
-        ov->ptr = nb;
+        ov->ptr = NULL;
+        ov->owner = owner_of(L);
+        ov->ptr = nb = (char *)own_realloc(L, ov->owner, NULL, 0, nc);
+        ov->cap = nc;
+        if (sb->len > 0)
+            memcpy(nb, sb->data, sb->len);
         L->stack[L->ci->base + sb->root_reg] = *(L->top - 1);
         L->top = top_save;
     }
@@ -2851,7 +2864,8 @@ static void nummap_dtor(void *payload)
 {
     tka_NumMap *m = (tka_NumMap *)payload;
     if (m && m->magic == TKA_NUMMAP_MAGIC) {
-        free(m->entries);
+        if (m->entries)
+            own_free(m->owner, m->entries, ((size_t)m->mask + 1u) * sizeof(tka_NumMapEnt));
         m->entries = NULL;
         m->magic = 0;
     }
@@ -2869,6 +2883,7 @@ tka_NumMap *tka_nummap_new(tk_State *L, uint8_t dst_reg)
     m->count = 0;
     m->used = 0;
     m->entries = NULL;
+    m->owner = owner_of(L);
     L->stack[L->ci->base + dst_reg] = *(L->top - 1);
     L->top = top_save;
     tka_gccheck(L);
@@ -2887,9 +2902,9 @@ void tka_nummap_grow(tk_State *L, tka_NumMap *m)
             tki_throw(L, TK_ERRMEM);
         ncap <<= 1;
     }
-    ne = (tka_NumMapEnt *)malloc((size_t)ncap * sizeof(tka_NumMapEnt));
-    if (!ne)
+    if ((uint64_t)ncap * sizeof(tka_NumMapEnt) > (size_t)-1)
         tki_throw(L, TK_ERRMEM);
+    ne = (tka_NumMapEnt *)own_realloc(L, m->owner, NULL, 0, (size_t)ncap * sizeof(tka_NumMapEnt));
     for (i = 0; i < ncap; i++)
         ne[i].kbits = TKA_NMAP_EMPTY;
     nmask = ncap - 1u;
@@ -2908,7 +2923,7 @@ void tka_nummap_grow(tk_State *L, tka_NumMap *m)
             ne[idx].val = m->entries[i].val;
         }
     }
-    free(m->entries);
+    own_free(m->owner, m->entries, (size_t)ocap * sizeof(tka_NumMapEnt));
     m->entries = ne;
     m->mask = nmask;
     m->used = m->count;
@@ -2918,7 +2933,8 @@ static void strmap_dtor(void *payload)
 {
     tka_StrMap *m = (tka_StrMap *)payload;
     if (m && m->magic == TKA_STRMAP_MAGIC) {
-        free(m->entries);
+        if (m->entries)
+            own_free(m->owner, m->entries, ((size_t)m->mask + 1u) * sizeof(tka_StrMapEnt));
         m->entries = NULL;
         m->magic = 0;
     }
@@ -2938,6 +2954,7 @@ tka_StrMap *tka_strmap_new(tk_State *L, uint8_t dst_reg)
     m->count = 0;
     m->used = 0;
     m->entries = NULL;
+    m->owner = owner_of(L);
     m->anchor = NULL;
     m->anchor_len = 0;
     u = tki_udv(L->top - 1);
@@ -2997,9 +3014,10 @@ void tka_strmap_grow(tk_State *L, tka_StrMap *m)
             tki_throw(L, TK_ERRMEM);
         ncap <<= 1;
     }
-    ne = (tka_StrMapEnt *)calloc((size_t)ncap, sizeof(tka_StrMapEnt));
-    if (!ne)
+    if ((uint64_t)ncap * sizeof(tka_StrMapEnt) > (size_t)-1)
         tki_throw(L, TK_ERRMEM);
+    ne = (tka_StrMapEnt *)own_realloc(L, m->owner, NULL, 0, (size_t)ncap * sizeof(tka_StrMapEnt));
+    memset(ne, 0, (size_t)ncap * sizeof(tka_StrMapEnt));
     nmask = ncap - 1u;
     for (i = 0; i < ocap; i++) {
         tki_String *ek = m->entries[i].key;
@@ -3011,7 +3029,7 @@ void tka_strmap_grow(tk_State *L, tka_StrMap *m)
             ne[idx].val = m->entries[i].val;
         }
     }
-    free(m->entries);
+    own_free(m->owner, m->entries, (size_t)ocap * sizeof(tka_StrMapEnt));
     m->entries = ne;
     m->mask = nmask;
     m->used = m->count;

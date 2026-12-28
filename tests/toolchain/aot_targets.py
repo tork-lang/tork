@@ -79,6 +79,101 @@ int main(void)
 """,
 }
 
+# One function per kind of collection that AOT keeps outside a VM table.
+HEAP_LIMIT = """\
+struct P {
+    var x: Double = 0
+    var y: Double = 0
+}
+
+public func doubles(_ n: Double) -> Double {
+    var a: [Double] = []
+    for i in 1...n { a.append(i) }
+    return a.count
+}
+
+public func structs(_ n: Double) -> Double {
+    var a: [P] = []
+    for i in 1...n { a.append(P(x: i, y: i)) }
+    return a.count
+}
+
+public func strings(_ n: Double) -> Double {
+    var a = [:]
+    for i in 1...n { a[i] = String(format: "item-%d", i) }
+    a.sort()
+    return #a.joined(",")
+}
+
+public func numbers(_ n: Double) -> Double {
+    var m = [:]
+    for i in 1...n { m[i * 7.5] = i }
+    var s = 0
+    for (k, v) in m { s = s + v }
+    return s
+}
+
+public func names(_ n: Double) -> Double {
+    var m = [:]
+    for i in 1...n { m["k" .. i] = i }
+    var s = 0
+    for (k, v) in m { s = s + v }
+    return s
+}
+
+public func text(_ n: Double) -> Double {
+    var s = ""
+    for _ in 1...n / 1000 {
+        for i in 1...1000 { s = s .. String(bytes: 65 + (i % 26)) .. "0123456789ab" }
+    }
+    return #s
+}
+"""
+
+HEAP_LIMIT_HOST = r"""
+#include <stdio.h>
+#include <string.h>
+#include "tork_lib.h"
+#include "tork_aot.h"
+int tork_aot_mod_0_load(tk_State *L, int env_idx);
+static int call(tk_State *L, const char *name, double n)
+{
+    tk_getfield(L, 1, name);
+    tk_pushnumber(L, n);
+    return tk_pcall(L, 1, 1, TK_NOHANDLER);
+}
+/* A small collection fits; a large one stops at heap_limit, and gives its memory back. */
+int main(void)
+{
+    static const char *const names[] = {"doubles", "structs", "strings", "numbers", "names", "text"};
+    size_t i;
+    for (i = 0; i < sizeof names / sizeof *names; i++) {
+        tk_Config cfg;
+        tk_State *L;
+        size_t before;
+        int large;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.heap_limit = 4u << 20;
+        L = tk_newstate(NULL, NULL, &cfg);
+        tk_openlibs(L);
+        if (tork_aot_mod_0_load(L, TK_GLOBALSINDEX) != TK_OK || tk_pcall(L, 0, 1, TK_NOHANDLER) != TK_OK)
+            return 1;
+        printf("%s %d", names[i], call(L, names[i], 1000) == TK_OK);
+        tk_settop(L, 1);
+        tk_gc(L, TK_GC_COLLECT, 0);
+        before = tk_totalbytes(L, -1);
+        large = call(L, names[i], 3000000);
+        printf(" %d %s", large == TK_ERRMEM, tk_tostring(L, -1));
+        tk_settop(L, 1);
+        tk_gc(L, TK_GC_COLLECT, 0);
+        printf(" %d", tk_totalbytes(L, -1) <= before + 65536);
+        printf(" %d\n", call(L, names[i], 1000) == TK_OK);
+        tk_close(L);
+    }
+    return 0;
+}
+"""
+
 
 def run(cmd, cwd=None, env=None, check=True):
     r = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
@@ -515,6 +610,38 @@ def main():
          os.path.join(repo, "build/make/aot/libtork_aot.a"), os.path.join(repo, "build/make/libtork/libtork.a"),
          "-lm", "-o", "host"], cwd=hprog, env=env)
     assert run([os.path.join(hprog, "host")], cwd=hprog, env=env).stdout == "42\n1 1 1\n"
+    # A release has no hybrid modules, and the same host still opens it.
+    run([tork, "build", "--aot", "--release", "--kind", "lib", "--emit-header", "rules.h", "-o", "rel"], cwd=hprog, env=env)
+    run(["cc", "-std=c99", "-DTORK_NO_COMPILER", "-I.",
+         f"-I{os.path.join(repo, 'libtork/include')}", f"-I{os.path.join(repo, 'hosts/torkhost/include')}",
+         "host.c", "rel/libRules.a", os.path.join(repo, "hosts/torkhost/src/tork_host.c"),
+         os.path.join(repo, "build/make/aot/libtork_aot.a"), os.path.join(repo, "build/make/libtork/libtork.a"),
+         "-lm", "-o", "host_release"], cwd=hprog, env=env)
+    assert run([os.path.join(hprog, "host_release")], cwd=hprog, env=env).stdout == "42\n1 1 1\n"
+    run([tork, "build", "--aot", "--release", "--target", "portable-c99", "-o", "relc"], cwd=hprog, env=env)
+    products = [n for _, _, names in os.walk(os.path.join(hprog, "relc")) for n in names if n == "tork_aot_product.c"]
+    assert products, "a release C project does not describe its modules"
+
+    # 8c3. Every collection that AOT keeps outside a VM table counts towards heap_limit.
+    limit = os.path.join(work, "heap-limit")
+    os.makedirs(limit)
+    with open(os.path.join(limit, "heap.tork"), "w") as f:
+        f.write(HEAP_LIMIT)
+    with open(os.path.join(limit, "host.c"), "w") as f:
+        f.write(HEAP_LIMIT_HOST)
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", "c", "heap.tork"], cwd=limit, env=env)
+    with open(os.path.join(limit, "c/mod_000.c")) as f:
+        heap_c = f.read()
+    for kind in ("tka_packed_new", "tka_strarr_new", "tka_nummap_new", "tka_strmap_new", "tka_strbuf_init"):
+        assert kind in heap_c, f"the heap limit test no longer uses {kind}"
+    run(["cc", "-std=c99", "-g", "-fsanitize=undefined", "-fno-sanitize-recover=all", "-Ic",
+         f"-I{os.path.join(repo, 'libtork/include')}", f"-I{os.path.join(repo, 'libtork/src/vm')}",
+         f"-I{os.path.join(repo, 'libtork/src/bytecode')}",
+         "host.c", "c/mod_000.c", os.path.join(repo, "build/make/aot/libtork_aot.a"),
+         os.path.join(repo, "build/make/libtork/libtork.a"), "-lm", "-o", "host"], cwd=limit, env=env)
+    out = run([os.path.join(limit, "host")], cwd=limit, env=env).stdout
+    assert out == "".join(f"{n} 1 1 not enough memory 1 1\n" for n in
+                          ("doubles", "structs", "strings", "numbers", "names", "text")), out
 
     print("[ok] hybrid mode: 5x live Gameplay reloads preserved AOT Core state + rollback (UBSan) + locked --release")
 

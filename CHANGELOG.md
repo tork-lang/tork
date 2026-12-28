@@ -36,7 +36,10 @@ upgraded coding-agent skills.
   - A function that waits in a call (`Coroutine.yield`, `await`) keeps its
     unboxed locals, however deep the call.
   - `.hybrid` programs get their arguments and sleep without using the CPU;
-    libraries with `.hybrid` targets define `tork_product_desc()`.
+    libraries and C projects with `.hybrid` targets define
+    `tork_product_desc()`, in release builds too.
+  - Typed arrays, specialized hash tables and string builders count towards
+    `heap_limit`, like every other allocation.
   - Exported C functions are named `tork_<mod>_<func>`; they were `tork_<func>`.
   - A C `int` in `--extern-header` is a number unless `types.tork` declares it.
   - A read past the end of a packed array gives nil where the code tests it.

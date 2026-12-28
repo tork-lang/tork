@@ -428,8 +428,9 @@ let package = Package(
   runtime error.
 - A `.hybrid` executable gets the program's arguments, like any other.
 - A library of a package with `.hybrid` targets defines `tork_product_desc()`,
-  which describes all its modules; the `--emit-header` header declares it. The
-  host passes it to `tkh_open_product` and then uses `require`.
+  which describes all its modules, in `--debug` and `--release` builds and in
+  exported C projects; the `--emit-header` header declares it. The host passes
+  it to `tkh_open_product` and then uses `require`.
 - In **`--release`** builds, every `.hybrid` target is automatically compiled
   to AOT C99 with zero embedded bytecode and linked against the compiler-free
   `TORK_NO_COMPILER` kit.
@@ -440,15 +441,14 @@ let package = Package(
 
 An executable from `tork build --aot` does not freeze its globals. A host that
 loads AOT modules into a state it has sandboxed ([Sandbox](../embedding/sandbox.md))
-meets two limits today:
+meets one limit today: `String(format:)` is slower on a `tk_sandboxthread`. The
+compiled code recognises it only in the state's own globals, and otherwise makes
+an ordinary call.
 
-- **A `Math` call as the last argument of another call loses its result**, as in
-  `String(format: "%.9f", Math.sqrt(x))`: the outer call receives the function
-  instead, and usually fails with a type error. Put the result in a constant
-  first: `let root = Math.sqrt(x)`.
-- **`String(format:)` is slower** on a `tk_sandboxthread`: the compiled code
-  recognises it only in the state's own globals, and otherwise makes an ordinary
-  call.
+`tk_Config.heap_limit` covers compiled code too. The elements of typed arrays,
+the hash tables and the string buffers that AOT keeps outside a VM table come
+from the state's allocator, so they count towards the limit, `tk_totalbytes` and
+the collector's pace.
 
 ---
 

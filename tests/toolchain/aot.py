@@ -2443,15 +2443,9 @@ print(ssum, del_cnt, rem_cnt, rem_sum, sm_miss, sm_nil_err, zero_val, nm_miss, n
         os.makedirs(ftlc_dir, exist_ok=True)
         ftlc_suites = ["control.tork", "expressions.tork", "structs.tork", "tables.tork", "string.tork", "errors.tork"]
         for fname in ftlc_suites:
-            fsrc = os.path.join(conf_dir, fname)
-            if fname in LINE_PREFIX_SUITES:
-                raw = open(fsrc).read()
-                patched = re.sub(re.escape(fname) + r":\d+: ", "", raw)
-                fsrc = os.path.join(ftlc_dir, f"patched_{fname}")
-                with open(fsrc, "w") as fh:
-                    fh.write(patched)
             fexe = os.path.join(ftlc_dir, fname[:-5])
-            run([tork, "build", "--aot", f"--cc={ftlc_bin}", "-O", "2", fsrc, "-o", fexe], cwd=repo, env=env)
+            # Relative, as the suites check file:line in messages.
+            run([tork, "build", "--aot", f"--cc={ftlc_bin}", "-O", "2", fname, "-o", fexe], cwd=conf_dir, env=env)
             run([fexe], cwd=repo, env=env)
         # Also verify Tier 4 optimized containers under FTLC (exact VM stdout parity).
         for tag, tsrc, vm_out in [
