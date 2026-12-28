@@ -60,7 +60,6 @@ typedef enum tkt_TirPackedOp {
     TKT_PACKED_CLEAR,
     TKT_PACKED_POPLAST,
     TKT_PACKED_NOOP,
-    TKT_PACKED_COPY,
     TKT_PACKED_FILLED,
     TKT_PACKED_AFOR,
     TKT_PACKED_NEW0,
@@ -224,6 +223,13 @@ typedef struct tkt_TirUpval {
     uint8_t idx;
 } tkt_TirUpval;
 
+/* How an instruction with copy set gives R(a) its own struct. */
+typedef enum tkt_TirCopyKind {
+    TKT_TIR_COPY_DYN,    /* unknown until run time: test, then copy the object */
+    TKT_TIR_COPY_NONE,   /* never a struct, or already a value */
+    TKT_TIR_COPY_FLAT    /* a known flat struct: C assignment */
+} tkt_TirCopyKind;
+
 typedef struct tkt_TirInst {
     uint16_t op;         /* tkt_TirOp */
     uint8_t  ty;         /* tkt_TirTypeKind of result (or operand for cmp/loops) */
@@ -240,6 +246,9 @@ typedef struct tkt_TirInst {
     int16_t  struct_id;    /* >= 0: struct/class index for field/packed-array/ctor ops */
     int16_t  field_idx;    /* >= 0: struct field index for TGETF/TSETF */
     uint8_t  packed_op;    /* tkt_TirPackedOp for direct packed-array ops */
+    uint8_t  copy;         /* COPY, TGETC, TGETNC, TGETFC: R(a) is then copied if it is a struct (docs/language/types.md#struct) */
+    uint8_t  copy_kind;    /* tkt_TirCopyKind, by the specializer */
+    int16_t  copy_sid;     /* TKT_TIR_COPY_FLAT: the struct copied; TOBJ, TSETF: the struct whose type table is R(b), R(a) */
     uint8_t  struct_is_ptr;/* 1 if TGETF/TSETF receiver is a struct pointer (*p_rN), 0 if value (s_rN) */
 } tkt_TirInst;
 

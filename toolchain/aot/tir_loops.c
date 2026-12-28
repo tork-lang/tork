@@ -24,7 +24,7 @@ static int is_int_const_val(const tkt_TirConst *kc, int64_t *out)
     return 0;
 }
 
-static int inst_writes_reg(const tkt_TirInst *in, uint8_t r)
+int aot_inst_writes_reg(const tkt_TirInst *in, uint8_t r)
 {
     switch (in->op) {
     case TKT_TIROP_MOV: case TKT_TIROP_KBOOL: case TKT_TIROP_KNUM: case TKT_TIROP_KCONST:
@@ -78,7 +78,7 @@ static int preheader_start_is_int(const tkt_TirProto *p, uint32_t pre_bb, uint8_
         const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
         if (in->op == TKT_TIROP_RFORPREP && in->a == idx_reg)
             break;
-        if (!inst_writes_reg(in, idx_reg))
+        if (!aot_inst_writes_reg(in, idx_reg))
             continue;
         ok = 0;
         nonneg = 0;
@@ -129,7 +129,7 @@ static int loop_contains_arr_resize(const tkt_TirModule *m, const tkt_TirProto *
             continue;
         for (ii = 0; ii < blk->ninsts; ii++) {
             const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
-            if (inst_writes_reg(in, arr_r)) {
+            if (aot_inst_writes_reg(in, arr_r)) {
                 /* Allow loop-invariant UGET of a single immutable fast packed-array upvalue. */
                 if (in->op == TKT_TIROP_UGET && is_fast_uv_idx(p, in->b)) {
                     if (seen_fast_uv < 0)
@@ -154,8 +154,7 @@ static int loop_contains_arr_resize(const tkt_TirModule *m, const tkt_TirProto *
                     in->packed_op == TKT_PACKED_POPLAST) {
                     if ((uint8_t)(in->a + 1u) == arr_r || seen_fast_uv >= 0)
                         return 1;
-                } else if (in->packed_op == TKT_PACKED_COUNT || in->packed_op == TKT_PACKED_NOOP ||
-                           in->packed_op == TKT_PACKED_COPY) {
+                } else if (in->packed_op == TKT_PACKED_COUNT || in->packed_op == TKT_PACKED_NOOP) {
                     continue;
                 } else if (in->math_op != TKT_MATH_NONE) {
                     continue;
@@ -185,7 +184,7 @@ static int reg_is_loop_invariant(const tkt_TirProto *p, const uint8_t *in_loop, 
         if (!in_loop[bi])
             continue;
         for (ii = 0; ii < blk->ninsts; ii++) {
-            if (inst_writes_reg(&p->insts[blk->first_inst + ii], r))
+            if (aot_inst_writes_reg(&p->insts[blk->first_inst + ii], r))
                 return 0;
         }
     }
@@ -208,7 +207,7 @@ static int match_affine_row_idx_plus1(const tkt_TirProto *p, const uint8_t *in_l
     /* Walk backward in the current block to find the def of key_reg. */
     for (k = inst_idx; k > bb_first; k--) {
         const tkt_TirInst *prev = &p->insts[k - 1];
-        if (inst_writes_reg(prev, key_reg)) {
+        if (aot_inst_writes_reg(prev, key_reg)) {
             if (prev->op == TKT_TIROP_ADDK && is_int_const_val(&p->consts[prev->c], &cv) && cv == 1) {
                 addk = prev;
                 tmp_reg = prev->b;
@@ -222,7 +221,7 @@ static int match_affine_row_idx_plus1(const tkt_TirProto *p, const uint8_t *in_l
         return 0;
     for (; k > bb_first; k--) {
         const tkt_TirInst *prev = &p->insts[k - 1];
-        if (inst_writes_reg(prev, tmp_reg)) {
+        if (aot_inst_writes_reg(prev, tmp_reg)) {
             if (prev->op == TKT_TIROP_ADD) {
                 add = prev;
                 break;
@@ -275,7 +274,7 @@ static int preheader_limit_is_double(const tkt_TirProto *p, uint32_t pre_bb, uin
         const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
         if (in->op == TKT_TIROP_RFORPREP && (uint8_t)(in->a + 1u) == lim_reg)
             break;
-        if (!inst_writes_reg(in, lim_reg))
+        if (!aot_inst_writes_reg(in, lim_reg))
             continue;
         ok = 0;
         if (in->op == TKT_TIROP_KNUM || in->op == TKT_TIROP_LEN) {
@@ -602,7 +601,7 @@ static void analyze_str_accumulator(const tkt_TirProto *p, const uint8_t *in_loo
                     saw_lhs_mov = 1;
                     continue;
                 }
-                if (inst_writes_reg(in, acc_r))
+                if (aot_inst_writes_reg(in, acc_r))
                     return;
                 /* Check any read of acc_r inside the loop. */
                 switch (in->op) {
@@ -783,8 +782,8 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                               p->insts[p->blocks[lb - 1u].first_inst + p->blocks[lb - 1u].ninsts - 1u].op == TKT_TIROP_BUILTIN))
                             has_only_builtin_fallback_yield = 0;
                     }
-                    if (inst_writes_reg(in, prep->a) ||
-                        inst_writes_reg(in, (uint8_t)(prep->a + 1u))) {
+                    if (aot_inst_writes_reg(in, prep->a) ||
+                        aot_inst_writes_reg(in, (uint8_t)(prep->a + 1u))) {
                         idx_clean = 0;
                         break;
                     }

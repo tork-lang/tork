@@ -171,7 +171,7 @@ int tka_run_protected(tk_State *L, tka_TryBodyFn body, tka_ProtoState *ps,
 
 /* ---- Out-of-line runtime helpers (tork_aot_rt.c) ---- */
 
-TKI_COLD tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg, uint32_t linedef);
+TKI_COLD tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg, uint32_t linedef, uint32_t npath);
 int tka_return(tk_State *L, uint8_t a, uint8_t b, int close_uv);
 void tka_closure(tk_State *L, tka_ProtoState *ps, uint32_t child_idx, uint8_t a);
 void tka_gget(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx, uint32_t cslot);
@@ -192,8 +192,8 @@ void tka_self(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint32_t ki
 int tka_builtin(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c, uint32_t word1);
 int tka_call(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c,
              int32_t label_idx, int in_try, uint8_t try_reg, uint32_t frame_top);
-void tka_vararg(tk_State *L, uint8_t a, uint8_t b);
-void tka_varpack(tk_State *L, uint8_t a);
+void tka_vararg(tk_State *L, uint8_t a, uint8_t b, uint32_t npath);
+void tka_varpack(tk_State *L, uint8_t a, uint32_t npath);
 TKI_COLD void tka_arith_slow(tk_State *L, uint8_t a, const tk_Value *rb, const tk_Value *rc, int event);
 TKI_COLD int tka_eq_slow(tk_State *L, const tk_Value *ra, const tk_Value *rb);
 TKI_COLD int tka_lt_slow(tk_State *L, const tk_Value *ra, const tk_Value *rb);
@@ -206,7 +206,9 @@ int32_t tka_jtable(tk_State *L, tka_ProtoState *ps, uint8_t a, uint32_t kidx);
 int tka_nforprep(tk_State *L, uint8_t a, int excl);
 int tka_rforprep(tk_State *L, uint8_t a, int excl);
 void tka_aforprep(tk_State *L, uint8_t a, int is_enum);
-TKI_COLD int tka_aforloop_slow(tk_State *L, uint8_t a, uint32_t frame_top);
+TKI_COLD int tka_aforloop_slow(tk_State *L, uint8_t a, int is_enum, uint32_t frame_top);
+TKI_COLD void tka_path_box(tk_State *L, tk_Value *s, const tk_Value *v);
+TKI_COLD void tka_path_put_slow(tk_State *L, uint32_t site);
 void tka_gforprep(tk_State *L, uint8_t a);
 int tka_gforloop(tk_State *L, uint8_t a, uint32_t frame_top);
 TKI_COLD void tka_throw(tk_State *L, uint8_t a, uint32_t frame_top);
@@ -412,7 +414,7 @@ static inline tk_Value *tka_enter_fixed(tk_State *L, uint8_t nparams, uint8_t ma
         L->top = L->stack + ci->top;
         return base;
     }
-    return tka_enter(L, nparams, maxregs, 0, linedef);
+    return tka_enter(L, nparams, maxregs, 0, linedef, 0);
 }
 
 static inline int tka_return_fast(tk_State *L, tk_Value *base, uint8_t a, uint8_t b, int close_uv)
@@ -892,6 +894,55 @@ static inline int tka_rforloopx(tk_Value *base, uint8_t a)
     return x < ra[1].u.num;
 }
 
+/* Around the load of an element that is then written through (tka_path_box):
+   open before it, with the container and the key; box after it, with the
+   element; put after the write. */
+static inline void tka_path_open(tk_State *L, uint32_t site, const tk_Value *t, const tk_Value *key)
+{
+    tk_Value *s = L->stack + L->ci->func + 3u + 4u * site;
+    if (tki_unlikely(t->tag == TKI_TUSERDATA)) {
+        s[0] = *t;
+        s[1] = *key;
+    } else {
+        tki_setnil(s);
+    }
+}
+
+static inline void tka_path_loaded(tk_State *L, uint32_t site, tk_Value **basep, uint8_t a)
+{
+    tk_Value *s = L->stack + L->ci->func + 3u + 4u * site;
+    if (tki_unlikely(s->tag == TKI_TUSERDATA)) {
+        tka_path_box(L, s, *basep + a);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+static inline void tka_path_put(tk_State *L, uint32_t site, tk_Value **basep)
+{
+    if (tki_unlikely(L->stack[L->ci->func + 3u + 4u * site].tag == TKI_TUSERDATA)) {
+        tka_path_put_slow(L, site);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
+TKI_COLD void tka_copy_slow(tk_State *L, tk_Value *v);
+
+/* Gives v, a stack slot, a struct of its own when it holds one
+   (docs/language/types.md#struct). */
+static inline void tka_copy_at(tk_State *L, tk_Value *v)
+{
+    if (tki_unlikely(tki_valisstruct(v)))
+        tka_copy_slow(L, v);
+}
+
+static inline void tka_copy(tk_State *L, tk_Value **basep, uint8_t a)
+{
+    if (tki_unlikely(tki_valisstruct(*basep + a))) {
+        tka_copy_slow(L, *basep + a);
+        *basep = L->stack + L->ci->base;
+    }
+}
+
 static inline int tka_aforloop(tk_State *L, tk_Value **basep, uint8_t a, int is_enum, uint32_t frame_top)
 {
     tk_Value *ra = *basep + a;
@@ -906,12 +957,13 @@ static inline int tka_aforloop(tk_State *L, tk_Value **basep, uint8_t a, int is_
             } else {
                 ra[3] = *v;
             }
+            tka_copy(L, basep, (uint8_t)(a + (is_enum ? 4 : 3)));
             return 1;
         }
         return 0;
     }
     {
-        int r = tka_aforloop_slow(L, a, frame_top);
+        int r = tka_aforloop_slow(L, a, is_enum, frame_top);
         *basep = L->stack + L->ci->base;
         return r;
     }

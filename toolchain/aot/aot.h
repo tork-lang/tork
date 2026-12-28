@@ -93,6 +93,9 @@ void aot_refine_effects(tkt_TirModule *m, int interrupts_on);
 /* Natural loop analysis, invariant packed-array pointer hoisting & preheader BCE. */
 void aot_analyze_loops(tkt_TirModule *m);
 
+/* Whether in writes R(r). */
+int aot_inst_writes_reg(const tkt_TirInst *in, uint8_t r);
+
 /* Package module metadata passed from shared AOT frontend to backends. */
 typedef struct AotPkgMod {
     const char *name;      /* registered module name (without .tork) */

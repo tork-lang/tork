@@ -105,6 +105,8 @@ static int rv_eq(RegVal a, RegVal b)
     return a.kind == b.kind && a.ty == b.ty && a.id == b.id && a.src == b.src;
 }
 
+static int is_struct_rv(RegVal v) { return v.kind == RV_STRUCT || v.kind == RV_STRUCT_PTR; }
+
 static RegVal rv_join(RegVal a, RegVal b)
 {
     if (a.kind == RV_TOP) return b;
@@ -484,7 +486,8 @@ typedef struct SynthTClone {
 } SynthTClone;
 
 typedef struct ProtoAnalysis {
-    uint8_t upref_reg[256];      /* 1 if any child captures this reg via UPREF */
+    uint8_t upref_reg[256];      /* 1 if any child captures this reg via UPREF, or paths merge a struct with another type in it: always boxed */
+    uint8_t mixed;               /* 1 if paths merge different types in a register read afterwards */
     uint8_t tainted_reg[256];    /* 1 if reg written by multret/vararg/non-scalar */
     uint8_t scalar_mask[256];    /* bitmask of types written to reg r (1=D, 2=I, 4=B, 8=V, 16=tk_Value) */
     RegVal  all_defs[256];       /* join of all definitions to reg r across entire proto */
@@ -1696,7 +1699,241 @@ static int synthesize_record_arrays(tkt_TirModule *m, ProtoAnalysis *all_pa)
     return added;
 }
 
-static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_pa, int use_fast_params)
+/* A packed array's method is not loaded when its call is specialized; a call
+   that stayed dynamic (an untyped argument) needs the method. The first CALL
+   at the method's register is the one that uses it. */
+static void pair_packed_calls(tkt_TirProto *p)
+{
+    uint32_t i, j;
+    for (i = 0; i < p->ninsts; i++) {
+        tkt_TirInst *in = &p->insts[i];
+        if (in->op != TKT_TIROP_SELF || in->packed_op == TKT_PACKED_NONE)
+            continue;
+        for (j = i + 1; j < p->ninsts; j++) {
+            if (p->insts[j].op == TKT_TIROP_CALL && p->insts[j].a == in->a)
+                break;
+        }
+        if (j == p->ninsts || p->insts[j].packed_op == TKT_PACKED_NONE)
+            in->packed_op = TKT_PACKED_NONE;
+    }
+}
+
+/* A flat struct cannot hold a boxed one: a path through it must reach the
+   object itself. Boxes the structs that contain a boxed struct. */
+static void box_containers(const tkt_TirModule *m, ProtoAnalysis *pa)
+{
+    uint32_t si, fi;
+    int grew = pa->boxed_struct_sids != 0;
+    while (grew) {
+        grew = 0;
+        for (si = 0; si < m->nstructs && si < 64; si++) {
+            const tkt_TirStruct *st = &m->structs[si];
+            if (pa->boxed_struct_sids & (1ULL << si))
+                continue;
+            for (fi = 0; fi < st->nfields; fi++) {
+                int16_t in = st->fields[fi].nested_sid;
+                if (st->fields[fi].ty == TKT_TIR_STRUCT && in >= 0 && in < 64 &&
+                    (pa->boxed_struct_sids & (1ULL << in))) {
+                    mark_boxed_struct(pa, rv_struct((int32_t)si), pa->boxed_struct_line[in], pa->boxed_struct_op[in]);
+                    grew = 1;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+typedef struct RegSet { uint64_t w[4]; } RegSet;
+
+static int rs_has(const RegSet *s, uint32_t r) { return (int)((s->w[r >> 6] >> (r & 63u)) & 1u); }
+
+static void rs_put(RegSet *s, uint32_t from, uint32_t to, int on)
+{
+    for (; from < to && from < 256; from++) {
+        if (on) s->w[from >> 6] |= 1ULL << (from & 63u);
+        else s->w[from >> 6] &= ~(1ULL << (from & 63u));
+    }
+}
+
+/* Steps the live registers back over one instruction. */
+static void live_before(const tkt_TirModule *m, const tkt_TirProto *p, const tkt_TirInst *in, RegSet *live)
+{
+    uint32_t a = in->a, b = in->b, c = in->c, top = p->maxregs, u;
+    switch (in->op) {
+    case TKT_TIROP_NOP: case TKT_TIROP_JMP: case TKT_TIROP_LOOP: case TKT_TIROP_UCLOSE:
+    case TKT_TIROP_TRY: case TKT_TIROP_ENDTRY: case TKT_TIROP_COUNT:
+        break;
+    case TKT_TIROP_KNIL:
+        rs_put(live, a, a + b + 1u, 0);
+        break;
+    case TKT_TIROP_KBOOL: case TKT_TIROP_KNUM: case TKT_TIROP_KCONST: case TKT_TIROP_UGET:
+    case TKT_TIROP_GGET: case TKT_TIROP_GPATH: case TKT_TIROP_TNEW: case TKT_TIROP_TCLONE:
+    case TKT_TIROP_TCLONER: case TKT_TIROP_VARPACK:
+        rs_put(live, a, a + 1u, 0);
+        break;
+    case TKT_TIROP_CLOSURE: {
+        const tkt_TirProto *ch = &m->protos[p->children[in->imm]];
+        rs_put(live, a, a + 1u, 0);
+        for (u = 0; u < ch->nupvals; u++)
+            if (ch->upvals[u].kind != TKT_TIR_UPUP)
+                rs_put(live, ch->upvals[u].idx, ch->upvals[u].idx + 1u, 1);
+        break;
+    }
+    case TKT_TIROP_VARARG:
+        rs_put(live, a, b ? a + b - 1u : top, 0);
+        break;
+    case TKT_TIROP_MOV: case TKT_TIROP_TOBJ: case TKT_TIROP_TGETN: case TKT_TIROP_TGETF:
+    case TKT_TIROP_ADDK: case TKT_TIROP_SUBK: case TKT_TIROP_MULK: case TKT_TIROP_DIVK:
+    case TKT_TIROP_MODK: case TKT_TIROP_POWK: case TKT_TIROP_IDIVK: case TKT_TIROP_RSUBK:
+    case TKT_TIROP_RDIVK: case TKT_TIROP_NEG: case TKT_TIROP_NOT: case TKT_TIROP_LEN:
+    case TKT_TIROP_ISTYPE:
+        rs_put(live, a, a + 1u, 0);
+        rs_put(live, b, b + 1u, 1);
+        break;
+    case TKT_TIROP_TGET: case TKT_TIROP_ADD: case TKT_TIROP_SUB: case TKT_TIROP_MUL:
+    case TKT_TIROP_DIV: case TKT_TIROP_MOD: case TKT_TIROP_POW: case TKT_TIROP_IDIV:
+    case TKT_TIROP_ISA:
+        rs_put(live, a, a + 1u, 0);
+        rs_put(live, b, b + 1u, 1);
+        rs_put(live, c, c + 1u, 1);
+        break;
+    case TKT_TIROP_CAT: case TKT_TIROP_ICAT:
+        rs_put(live, a, a + 1u, 0);
+        rs_put(live, b, c + 1u, 1);
+        break;
+    case TKT_TIROP_SELF:
+        rs_put(live, a, a + 2u, 0);
+        rs_put(live, b, b + 1u, 1);
+        break;
+    case TKT_TIROP_CALL:
+        rs_put(live, a, c ? a + c - 1u : top, 0);
+        rs_put(live, a, b ? a + b : top, 1);
+        break;
+    case TKT_TIROP_BUILTIN: /* falls through to the CALL when it does not apply */
+        rs_put(live, a, b ? a + b : top, 1);
+        break;
+    case TKT_TIROP_RET:
+        rs_put(live, a, b ? a + b - 1u : top, 1);
+        break;
+    case TKT_TIROP_TFILL:
+        rs_put(live, a, c ? a + b + 1u : top, 1);
+        break;
+    case TKT_TIROP_TSET:
+        rs_put(live, a, a + 1u, 1);
+        rs_put(live, b, b + 1u, 1);
+        rs_put(live, c, c + 1u, 1);
+        break;
+    case TKT_TIROP_TSETN: case TKT_TIROP_TSETF: case TKT_TIROP_JEQ: case TKT_TIROP_JNE:
+    case TKT_TIROP_JLT: case TKT_TIROP_JLE: case TKT_TIROP_JNLT: case TKT_TIROP_JNLE:
+        rs_put(live, a, a + 1u, 1);
+        rs_put(live, b, b + 1u, 1);
+        break;
+    case TKT_TIROP_NFORPREP: case TKT_TIROP_NFORLOOP: case TKT_TIROP_RFORPREP: case TKT_TIROP_RFORLOOP:
+    case TKT_TIROP_RFORLOOPX: case TKT_TIROP_AFORPREP: case TKT_TIROP_GFORPREP:
+        rs_put(live, a, a + 3u, 1);
+        break;
+    case TKT_TIROP_AFORLOOP: case TKT_TIROP_GFORLOOP:
+        rs_put(live, a + 3u, a + 5u, 0);
+        rs_put(live, a, a + 3u, 1);
+        break;
+    default: /* USET GSET TSEAL UNWRAP JT JF JNIL JNNIL JEQK JNEK JTABLE THROW */
+        rs_put(live, a, a + 1u, 1);
+        break;
+    }
+}
+
+/* Registers in which paths merge different types, and that are read
+   afterwards, must be boxed on every path: the register is for a value struct
+   (upref_reg), the type is for a flat class, whose references must agree, and
+   a fast function, which keeps scalars in C locals only, cannot be one.
+   Returns whether something new must be boxed; merged[b] holds the candidates
+   at the start of block b, structs those with a value struct, and classes the
+   flat classes in each of its registers. */
+static int box_merged(const tkt_TirModule *m, const tkt_TirProto *p, ProtoAnalysis *pa, const RegSet *merged,
+                      const RegSet *structs, const uint64_t (*classes)[256])
+{
+    RegSet *in;
+    uint32_t bi, i, r;
+    int changed = 1, found = 0;
+    for (bi = 0; bi < p->nblocks && !found; bi++)
+        found = (merged[bi].w[0] | merged[bi].w[1] | merged[bi].w[2] | merged[bi].w[3]) != 0;
+    if (!found)
+        return 0;
+    in = (RegSet *)calloc(p->nblocks, sizeof *in);
+    if (!in)
+        return 0;
+    while (changed) {
+        changed = 0;
+        for (bi = p->nblocks; bi-- > 0;) {
+            const tkt_TirBlock *blk = &p->blocks[bi];
+            RegSet live = {{0, 0, 0, 0}};
+            if (blk->succ0 >= 0) for (i = 0; i < 4; i++) live.w[i] |= in[blk->succ0].w[i];
+            if (blk->succ1 >= 0) for (i = 0; i < 4; i++) live.w[i] |= in[blk->succ1].w[i];
+            if (blk->ninsts && p->insts[blk->first_inst + blk->ninsts - 1u].op == TKT_TIROP_JTABLE) {
+                const tkt_TirConst *kc = &p->consts[p->insts[blk->first_inst + blk->ninsts - 1u].imm];
+                for (r = 0; r < kc->u.jumps.nentries; r++)
+                    if (kc->u.jumps.entries[r].target_bb < p->nblocks)
+                        for (i = 0; i < 4; i++) live.w[i] |= in[kc->u.jumps.entries[r].target_bb].w[i];
+            }
+            for (i = blk->ninsts; i-- > 0;)
+                live_before(m, p, &p->insts[blk->first_inst + i], &live);
+            if (blk->handler_bb >= 0) for (i = 0; i < 4; i++) live.w[i] |= in[blk->handler_bb].w[i];
+            if (memcmp(&live, &in[bi], sizeof live) != 0) {
+                in[bi] = live;
+                changed = 1;
+            }
+        }
+    }
+    found = 0;
+    for (bi = 0; bi < p->nblocks; bi++)
+        for (r = 0; r < p->maxregs; r++)
+            if (rs_has(&merged[bi], r) && rs_has(&in[bi], r)) {
+                uint64_t boxed = pa->boxed_struct_sids;
+                pa->mixed = 1;
+                for (i = 0; classes[bi][r] >> i; i++) {
+                    if ((classes[bi][r] >> i) & 1u)
+                        mark_boxed_struct(pa, rv_struct((int32_t)i), p->insts[p->blocks[bi].first_inst].line,
+                                          p->insts[p->blocks[bi].first_inst].op);
+                    if (i == 63)
+                        break;
+                }
+                if (pa->boxed_struct_sids != boxed)
+                    found = 1;
+                if (rs_has(&structs[bi], r) && !pa->upref_reg[r]) {
+                    pa->upref_reg[r] = 1;
+                    found = 1;
+                }
+            }
+    free(in);
+    return found;
+}
+
+static RegVal merge_reg(const tkt_TirModule *m, RegSet *merged, RegSet *structs, uint64_t *classes, uint32_t r,
+                        RegVal a, RegVal b)
+{
+    RegVal j = rv_join(a, b);
+    RegVal side[2];
+    int i;
+    if (j.kind != RV_ANY)
+        return j;
+    if (a.kind != RV_ANY || b.kind != RV_ANY)
+        rs_put(merged, r, r + 1u, 1);
+    side[0] = a;
+    side[1] = b;
+    for (i = 0; i < 2; i++) {
+        if (!is_struct_rv(side[i]))
+            continue;
+        if (side[i].id >= 0 && side[i].id < 64 && (uint32_t)side[i].id < m->nstructs &&
+            m->structs[side[i].id].is_flat_class)
+            classes[r] |= 1ULL << (unsigned)side[i].id;
+        else
+            rs_put(structs, r, r + 1u, 1);
+    }
+    return j;
+}
+
+/* Returns 1 when more registers turned out to need boxing: analyze again. */
+static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_pa, int use_fast_params)
 {
     ProtoAnalysis *pa = &all_pa[p->id];
     uint32_t nbb = p->nblocks;
@@ -1707,13 +1944,17 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
     uint32_t whead = 0, wtail = 0;
     uint32_t r, bi, ii;
     RegVal ret_st_join = rv_top();
+    RegSet *merged = (RegSet *)calloc((size_t)nbb * 2u, sizeof *merged);
+    uint64_t (*classes)[256] = (uint64_t (*)[256])calloc(nbb, sizeof *classes);
+    int again;
 
-    if (!in_st || !visited || !in_work || !work) {
-        free(in_st); free(visited); free(in_work); free(work);
-        return;
+    if (!in_st || !visited || !in_work || !work || !merged || !classes) {
+        free(in_st); free(visited); free(in_work); free(work); free(merged); free(classes);
+        return 0;
     }
 
     pa->is_fast_pass = (uint8_t)(use_fast_params != 0);
+    pa->mixed = 0;
     for (r = 0; r < 256; r++) {
         pa->all_defs[r] = rv_top();
         pa->ptr_defs[r] = -2;
@@ -1950,6 +2191,9 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             case TKT_TIROP_TOBJ: {
                 int16_t sid = -1;
+                in->copy_sid = resolve_value_struct(m, p, in, st[in->b]);
+                if (in->copy_sid >= 64)
+                    in->copy_sid = -1;
                 if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
                     (uint32_t)st[in->b].id < m->nstructs &&
                     m->structs[st[in->b].id].is_flat_class &&
@@ -2346,16 +2590,23 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                            memcmp(m->strings[p->consts[in->imm].u.str_idx].data, "__fill", 6) == 0) {
                     in->packed_op = TKT_PACKED_NOOP;
                     res = rv_packed_method(TKT_PACKED_NOOP, -1);
-                } else if (p->consts[in->imm].kind == TKT_TIR_KSTRING &&
-                           m->strings[p->consts[in->imm].u.str_idx].len == 6 &&
-                           memcmp(m->strings[p->consts[in->imm].u.str_idx].data, "__copy", 6) == 0) {
-                    in->packed_op = TKT_PACKED_NOOP;
-                    res = rv_packed_method(TKT_PACKED_COPY, -1);
                 }
                 writes_a = 1;
                 break;
             }
             case TKT_TIROP_TSETF:
+                in->copy_sid = -1;
+                if (in->a == in->b && p->consts[in->imm].kind == TKT_TIR_KSTRING &&
+                    m->strings[p->consts[in->imm].u.str_idx].len == 7 &&
+                    memcmp(m->strings[p->consts[in->imm].u.str_idx].data, "__index", 7) == 0) {
+                    /* A type table under construction. */
+                    in->copy_sid = find_value_struct_by_line(m, in->line);
+                    if (in->copy_sid >= 64)
+                        in->copy_sid = -1;
+                    if (in->copy_sid >= 0 && st[in->b].kind == RV_TY && st[in->b].ty == TKT_TIR_TABLE &&
+                        !pa->upref_reg[in->b])
+                        st[in->b] = rv_type_table(in->copy_sid);
+                }
                 check_not_stale(pa, st[in->b], in->line, in->op);
                 check_not_stale(pa, st[in->a], in->line, in->op);
                 if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
@@ -2815,21 +3066,6 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         in->packed_op = TKT_PACKED_NOOP;
                         in->struct_id = (int16_t)st[a + 1].id;
                         resolved = 1;
-                    } else if (in->b > 0 && lidx < 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD && callee.ty == TKT_PACKED_COPY &&
-                               nargs == 1 && nres <= 1 &&
-                               (st[a + 1].kind == RV_STRUCT || st[a + 1].kind == RV_STRUCT_PTR) &&
-                               !struct_is_boxed(pa, (int16_t)st[a + 1].id)) {
-                        /* Compiler-generated T.__copy(src) on stack struct: direct C struct value copy. */
-                        int16_t sid = (int16_t)st[a + 1].id;
-                        in->packed_op = TKT_PACKED_COPY;
-                        in->struct_id = sid;
-                        in->struct_is_ptr = (st[a + 1].kind == RV_STRUCT_PTR) ? 1 : 0;
-                        in->ty = TKT_TIR_STRUCT;
-                        resolved = 1;
-                        if (nres == 1) {
-                            st[a] = rv_struct(sid);
-                            record_def(pa, a, st[a]);
-                        }
                     } else if (in->b > 0 && in->c > 0 && callee.kind == RV_PACKED_METHOD &&
                                tkt_packed_is_strarr(callee.id)) {
                         uint8_t pop = callee.ty;
@@ -3077,6 +3313,27 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 break;
             }
 
+            if (in->copy) {
+                /* A pointer into another struct or array becomes a value of
+                   its own; both forms of the register are defined. */
+                in->copy_kind = TKT_TIR_COPY_NONE;
+                in->copy_sid = -1;
+                if (writes_a && (res.kind == RV_STRUCT || res.kind == RV_STRUCT_PTR) && res.id >= 0) {
+                    if ((uint32_t)res.id < m->nstructs && m->structs[res.id].is_value) {
+                        in->copy_kind = TKT_TIR_COPY_FLAT;
+                        in->copy_sid = (int16_t)res.id;
+                        if (res.kind == RV_STRUCT_PTR) {
+                            if (!pa->upref_reg[a])
+                                record_def(pa, a, res);
+                            res = rv_struct(res.id);
+                        }
+                    }
+                } else if (!writes_a || res.kind == RV_ANY || res.kind == RV_STALE_PTR ||
+                           (res.kind == RV_TY && !is_scalar_ty(res.ty) && res.ty != TKT_TIR_STRING &&
+                            res.ty != TKT_TIR_NIL)) {
+                    in->copy_kind = TKT_TIR_COPY_DYN;
+                }
+            }
             if (writes_a) {
                 if (res.kind == RV_STRUCT)
                     invalidate_ptrs_to(m, st, p->maxregs, a, res.id);
@@ -3108,7 +3365,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 changed = 1;
             } else {
                 for (r = 0; r < p->maxregs; r++) {
-                    RegVal joined = rv_join(in_st[sb][r], st[r]);
+                    RegVal joined = merge_reg(m, &merged[sb], &merged[nbb + sb], classes[sb], r, in_st[sb][r], st[r]);
                     if (!rv_eq(joined, in_st[sb][r])) {
                         in_st[sb][r] = joined;
                         changed = 1;
@@ -3137,7 +3394,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                         changed = 1;
                     } else {
                         for (r = 0; r < p->maxregs; r++) {
-                            RegVal joined = rv_join(in_st[sb][r], st[r]);
+                            RegVal joined = merge_reg(m, &merged[sb], &merged[nbb + sb], classes[sb], r, in_st[sb][r], st[r]);
                             if (!rv_eq(joined, in_st[sb][r])) {
                                 in_st[sb][r] = joined;
                                 changed = 1;
@@ -3165,7 +3422,7 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                 changed = 1;
             } else {
                 for (r = 0; r < p->maxregs; r++) {
-                    RegVal joined = rv_join(in_st[hb][r], hst[r]);
+                    RegVal joined = merge_reg(m, &merged[hb], &merged[nbb + hb], classes[hb], r, in_st[hb][r], hst[r]);
                     if (!rv_eq(joined, in_st[hb][r])) {
                         in_st[hb][r] = joined;
                         changed = 1;
@@ -3281,10 +3538,21 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
         }
     }
 
+    pair_packed_calls(p);
+    box_containers(m, pa);
+    again = !p->has_try && box_merged(m, p, pa, merged, merged + nbb, (const uint64_t (*)[256])classes);
     free(in_st);
     free(visited);
     free(in_work);
     free(work);
+    free(merged);
+    free(classes);
+    return again;
+}
+
+static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_pa, int use_fast_params)
+{
+    while (analyze_proto_once(m, p, all_pa, use_fast_params)) {}
 }
 
 static int fast_reg_has_scalar(const tkt_TirProto *p, uint8_t r, uint8_t ty)
@@ -3344,6 +3612,8 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
 
     p->nfast_uvs = 0;
     p->fast_uses_gc_roots = 0;
+    if (pa->mixed)
+        return 0;
 
     if (p->id == m->main_proto || (p->flags & TKT_TIR_PF_VARARG) ||
         p->has_try || p->nparams > 8 || p->nrets > 2)
@@ -4032,7 +4302,7 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
        tentative pass-0 escape marks only if no proto uses fast_abi on them, then
        re-analyze every proto using only confirmed tp->has_fast_abi, repeating if
        boxed_struct_sids grows. */
-    for (pass = 0; pass < 4; pass++) {
+    for (;;) { /* ends: boxed structs only grow, fast functions only shrink */
         int grown = 0;
         uint64_t old_bs = all_pa[m->main_proto].boxed_struct_sids;
         analyze_proto(m, &m->protos[m->main_proto], all_pa, 0);

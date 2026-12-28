@@ -336,6 +336,10 @@ int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
             default:
                 break;
             }
+            /* Copying a struct that this function boxes makes a new object. */
+            if (in->copy && in->copy_kind == TKT_TIR_COPY_FLAT && in->copy_sid < 64 &&
+                (p->boxed_struct_sids & (1ULL << in->copy_sid)))
+                allocates = 1;
             if (allocates) {
                 verr(err, errcap,
                      "@forbid(Alloc) violated in '%s' at line %u: '%s' requires GC/heap allocation",
@@ -463,8 +467,8 @@ void aot_emit_alloc_report(const tkt_TirModule *m, FILE *out)
         uint8_t *in_loop = NULL;
         uint32_t sid;
 
-        /* Skip compiler-synthesized VM fallback helpers (__copy, __fill, default ctor). */
-        if (p->ctor_tmpl_k >= 0 || strcmp(pnm, "__copy") == 0 || strcmp(pnm, "__fill") == 0)
+        /* Skip compiler-synthesized VM fallback helpers (__fill, default ctor). */
+        if (p->ctor_tmpl_k >= 0 || strcmp(pnm, "__fill") == 0)
             continue;
 
         if (p->nblocks > 0) {
@@ -535,9 +539,11 @@ void aot_emit_alloc_report(const tkt_TirModule *m, FILE *out)
                     }
                     break;
                 case TKT_TIROP_MOV:
-                    if (in->ty == TKT_TIR_STRUCT && !in->struct_is_ptr && in->struct_id >= 0 &&
-                        (uint32_t)in->struct_id < m->nstructs && m->structs[in->struct_id].c_size > 64) {
-                        const tkt_TirStruct *st = &m->structs[in->struct_id];
+                case TKT_TIROP_TGET:
+                case TKT_TIROP_TGETN:
+                case TKT_TIROP_TGETF:
+                    if (in->copy && in->copy_kind == TKT_TIR_COPY_FLAT && m->structs[in->copy_sid].c_size > 64) {
+                        const tkt_TirStruct *st = &m->structs[in->copy_sid];
                         fprintf(out, "%s:%u: note[aot]: large struct '%s' (%u B) copied by value inside loop in '%s'\n",
                                 fname, (unsigned)in->line, st->name, (unsigned)st->c_size, pnm);
                         n_large_copies++;
@@ -558,12 +564,6 @@ void aot_emit_alloc_report(const tkt_TirModule *m, FILE *out)
                         fprintf(out, "%s:%u: note[aot]: packed array append may allocate inside loop in '%s'\n",
                                 fname, (unsigned)in->line, pnm);
                         n_loop_allocs++;
-                    } else if (in->packed_op == TKT_PACKED_COPY && in->struct_id >= 0 &&
-                               (uint32_t)in->struct_id < m->nstructs && m->structs[in->struct_id].c_size > 64) {
-                        const tkt_TirStruct *st = &m->structs[in->struct_id];
-                        fprintf(out, "%s:%u: note[aot]: large struct '%s' (%u B) copied by value inside loop in '%s'\n",
-                                fname, (unsigned)in->line, st->name, (unsigned)st->c_size, pnm);
-                        n_large_copies++;
                     } else if (in->direct_proto >= 0 && (uint32_t)in->direct_proto < m->nprotos) {
                         const tkt_TirProto *tp = &m->protos[in->direct_proto];
                         if (tp->has_fast_abi) {

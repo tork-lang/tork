@@ -259,6 +259,7 @@ static int map_bc_op(int bcop, uint16_t *tirop, uint8_t *flags)
     uint8_t f = 0;
     switch (bcop) {
     case TK_OP_NOP: *tirop = TKT_TIROP_NOP; break;
+    case TK_OP_COPY: *tirop = TKT_TIROP_MOV; f = TKT_TIR_F_MAY_GC; break;
     case TK_OP_MOV: *tirop = TKT_TIROP_MOV; break;
     case TK_OP_KNIL: *tirop = TKT_TIROP_KNIL; break;
     case TK_OP_KBOOL: *tirop = TKT_TIROP_KBOOL; break;
@@ -275,11 +276,11 @@ static int map_bc_op(int bcop, uint16_t *tirop, uint8_t *flags)
     case TK_OP_TCLONE: *tirop = TKT_TIROP_TCLONE; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TCLONER: *tirop = TKT_TIROP_TCLONER; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TOBJ: *tirop = TKT_TIROP_TOBJ; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
-    case TK_OP_TGET: *tirop = TKT_TIROP_TGET; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
+    case TK_OP_TGET: case TK_OP_TGETC: *tirop = TKT_TIROP_TGET; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TSET: *tirop = TKT_TIROP_TSET; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
-    case TK_OP_TGETN: *tirop = TKT_TIROP_TGETN; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
+    case TK_OP_TGETN: case TK_OP_TGETNC: *tirop = TKT_TIROP_TGETN; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TSETN: *tirop = TKT_TIROP_TSETN; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
-    case TK_OP_TGETF: *tirop = TKT_TIROP_TGETF; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
+    case TK_OP_TGETF: case TK_OP_TGETFC: *tirop = TKT_TIROP_TGETF; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TSETF: *tirop = TKT_TIROP_TSETF; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TFILL: *tirop = TKT_TIROP_TFILL; f = TKT_TIR_F_MAY_GC | TKT_TIR_F_MAY_THROW; break;
     case TK_OP_TSEAL: *tirop = TKT_TIROP_TSEAL; break;
@@ -608,6 +609,9 @@ static int build_proto_cfg(tkt_TirProto *p, const uint32_t *code, uint32_t ncode
             ti->field_idx = -1;
             ti->packed_op = TKT_PACKED_NONE;
             ti->struct_is_ptr = 0;
+            ti->copy = bcop == TK_OP_COPY || bcop == TK_OP_TGETC || bcop == TK_OP_TGETNC || bcop == TK_OP_TGETFC;
+            ti->copy_kind = TKT_TIR_COPY_DYN;
+            ti->copy_sid = -1;
 
             switch (bcop) {
             case TK_OP_KNUM:
@@ -631,6 +635,7 @@ static int build_proto_cfg(tkt_TirProto *p, const uint32_t *code, uint32_t ncode
             case TK_OP_GGET:
             case TK_OP_GSET:
             case TK_OP_TGETF:
+            case TK_OP_TGETFC:
             case TK_OP_TSETF:
             case TK_OP_SELF:
                 ti->imm = TK_KEY(w1);

@@ -332,9 +332,10 @@ int tka_init_module(tk_State *L, const tka_ModuleDesc *desc)
      ci->func       : this CClosure
      ci->func + 1   : yield_state (int64)
      ci->func + 2   : cur_line (int64)
-     ci->func + 3 .. ci->base - 1 : varargs (count = ci->base - ci->func - 3)
+     ci->func + 3 .. + 4 * npath  : element paths being written (tka_path_open)
+     .. ci->base - 1 : varargs (count = ci->base - ci->func - 3 - 4 * npath)
      ci->base .. ci->base + maxregs - 1 : R(0) .. R(maxregs-1) */
-tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg, uint32_t linedef)
+tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg, uint32_t linedef, uint32_t npath)
 {
     tki_Frame *ci = L->ci;
     uint32_t fi = ci->func;
@@ -346,8 +347,8 @@ tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg
     if (nargs < 0)
         nargs = 0;
     nvar = (is_vararg && nargs > (int)nparams) ? (nargs - (int)nparams) : 0;
-    shift = 2 + nvar;
-    need = shift + (int)maxregs + 4;
+    shift = 2 + 4 * (int)npath + nvar;
+    need = shift + (int)maxregs + nargs + 4;
 
     if (L->stacklast - (L->stack + fi + 1) <= (ptrdiff_t)need) {
         tki_growstack(L, need + nargs);
@@ -359,11 +360,19 @@ tk_Value *tka_enter(tk_State *L, uint8_t nparams, uint8_t maxregs, int is_vararg
     /* Move fixed params up into base[0..nfixed-1] (backwards to handle overlap). */
     {
         int nfixed = nargs < (int)nparams ? nargs : (int)nparams;
+        tk_Value *from = args;
+        if (nvar && nfixed > shift - nvar) {
+            /* The varargs move down, across the fixed parameters' new place. */
+            from = base + maxregs;
+            for (i = nargs - 1; i >= 0; i--)
+                from[i] = args[i];
+        }
         for (i = nfixed - 1; i >= 0; i--)
-            base[i] = args[i];
-        /* Move varargs into args[2 .. 2 + nvar - 1] (backwards to handle overlap). */
+            base[i] = from[i];
         for (i = nvar - 1; i >= 0; i--)
-            args[2 + i] = args[(int)nparams + i];
+            base[i - nvar] = from[(int)nparams + i];
+        for (i = 2; i < shift - nvar; i++)
+            tki_setnil(args + i);
         for (i = nfixed; i < (int)maxregs; i++)
             tki_setnil(base + i);
     }
@@ -643,7 +652,9 @@ void tka_tobj(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c, 
         }
     }
 
-    if (tki_unlikely(c)) {
+    if (c == 3) {
+        t->flags |= TKI_TF_STRUCT;
+    } else if (tki_unlikely(c)) {
         if (c == 2)
             tki_classdefaults(L, t, mt);
         if (c == 1 || tki_tgetstr(mt, g->deinitname)->tag == TKI_TFUNCTION)
@@ -1151,11 +1162,11 @@ int tka_call(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint8_t c,
 
 /* ---- Varargs ---- */
 
-void tka_vararg(tk_State *L, uint8_t a, uint8_t b)
+void tka_vararg(tk_State *L, uint8_t a, uint8_t b, uint32_t npath)
 {
     tki_Frame *ci = L->ci;
     tk_Value *base = L->stack + ci->base;
-    int nvar = (int)(ci->base - ci->func - 3);
+    int nvar = (int)(ci->base - ci->func - 3) - 4 * (int)npath;
     int n = (int)b - 1, j;
     if (nvar < 0)
         nvar = 0;
@@ -1174,10 +1185,10 @@ void tka_vararg(tk_State *L, uint8_t a, uint8_t b)
         tki_setnil(base + a + j);
 }
 
-void tka_varpack(tk_State *L, uint8_t a)
+void tka_varpack(tk_State *L, uint8_t a, uint32_t npath)
 {
     tki_Frame *ci = L->ci;
-    int nvar = (int)(ci->base - ci->func - 3), j;
+    int nvar = (int)(ci->base - ci->func - 3) - 4 * (int)npath, j;
     tki_Table *t;
     tk_Value *base;
     if (nvar < 0)
@@ -1331,6 +1342,17 @@ int tka_rforprep(tk_State *L, uint8_t a, int excl)
     return excl ? !(ra[0].u.num < ra[1].u.num) : !(ra[0].u.num <= ra[1].u.num);
 }
 
+/* The packed array v holds, or NULL. */
+static tka_PackedArr *packed_of(const tk_Value *v)
+{
+    if (v->tag == TKI_TUSERDATA && tki_udlen(tki_udv(v)) >= sizeof(tka_PackedArr)) {
+        tka_PackedArr *pa = (tka_PackedArr *)tki_uddata(tki_udv(v));
+        if (pa->magic == TKA_PACKED_MAGIC && pa->ops && pa->ops->box_elem)
+            return pa;
+    }
+    return NULL;
+}
+
 void tka_aforprep(tk_State *L, uint8_t a, int is_enum)
 {
     tk_Value *ra = L->stack + L->ci->base + a;
@@ -1341,15 +1363,102 @@ void tka_aforprep(tk_State *L, uint8_t a, int is_enum)
         ra[2].u.i64 = 0;
         return;
     }
+    if (packed_of(ra)) {
+        tki_setnil(ra + 1);
+        tki_setint(ra + 2, 0);
+        return;
+    }
     if (is_enum)
         tki_runerror(L, "attempt to iterate over enumerated() of a %s value", tki_objtypename(L, ra));
     tki_forprep(L, ra);
 }
 
-int tka_aforloop_slow(tk_State *L, uint8_t a, uint32_t frame_top)
+/* An element of a packed array is boxed when it is read dynamically, so a
+   write through a path (xs[i].pos.x = 1.0, xs[i].move()) changes the box.
+   s holds the array, the index, the box and a copy of it for
+   tka_path_put_slow, which stores what changed. */
+TKI_COLD void tka_path_box(tk_State *L, tk_Value *s, const tk_Value *v)
 {
-    int more = tki_forcall(L, L->ci->base + a, 1);
-    tk_Value *base = L->stack + L->ci->base;
+    if (!packed_of(s) || s[1].tag != TKI_TNUMBER || !tki_valisstruct(v)) {
+        tki_setnil(s);
+        return;
+    }
+    s[2] = *v;
+    {
+        tki_Table *t = tki_copystruct(L, tki_tabv(v));
+        tki_settab(s + 3, t);
+    }
+    tka_gccheck(L);
+}
+
+TKI_COLD void tka_path_put_slow(tk_State *L, uint32_t site)
+{
+    tk_Value *s = L->stack + L->ci->func + 3u + 4u * site;
+    tka_PackedArr *pa = packed_of(s);
+    uint64_t now[64], was[64];
+    size_t i, n = pa->elem_size;
+    uint8_t *elem;
+    if (n > sizeof now)
+        tki_runerror(L, "cannot change a struct this large through an untyped path");
+    tk_rawcheckstack(L, 2);
+    s = L->stack + L->ci->func + 3u + 4u * site;
+    memset(now, 0, n);
+    memset(was, 0, n);
+    *L->top++ = s[2];
+    if (!pa->ops->unbox_elem(L, -1, now))
+        tki_runerror(L, "cannot store a value of another type in a field of a packed array's struct");
+    s = L->stack + L->ci->func + 3u + 4u * site;
+    L->top[-1] = s[3];
+    pa->ops->unbox_elem(L, -1, was);
+    L->top--;
+    s = L->stack + L->ci->func + 3u + 4u * site;
+    i = (size_t)(s[1].u.num - 1.0);
+    if (i >= pa->len)
+        return;
+    elem = (uint8_t *)pa->data + i * n;
+    for (i = 0; i < n; i += 4)
+        if (memcmp((uint8_t *)now + i, (uint8_t *)was + i, 4) != 0)
+            memcpy(elem + i, (uint8_t *)now + i, 4);
+    {
+        tki_Table *t = tki_copystruct(L, tki_tabv(s + 2));
+        s = L->stack + L->ci->func + 3u + 4u * site;
+        tki_settab(s + 3, t);
+    }
+}
+
+/* One step of a loop over a packed array: its next element to R(at). */
+static int packed_next(tk_State *L, tka_PackedArr *pa, uint8_t a, uint8_t at, uint32_t frame_top)
+{
+    tk_Value *ra = L->stack + L->ci->base + a, *base;
+    int64_t i = ra[2].u.i64;
+    if (i >= (int64_t)pa->len)
+        return 0;
+    ra[2].u.i64 = i + 1;
+    if (at == 4)
+        tki_setnum(ra + 3, (double)i + 1.0);
+    pa->ops->box_elem(L, (const uint8_t *)pa->data + (size_t)i * pa->elem_size);
+    base = L->stack + L->ci->base;
+    base[a + at] = *(L->top - 1);
+    L->top = base + (frame_top > L->ci->top - L->ci->base ? frame_top : L->ci->top - L->ci->base);
+    return 1;
+}
+
+TKI_COLD void tka_copy_slow(tk_State *L, tk_Value *v)
+{
+    tki_Table *t = tki_copystruct(L, tki_tabv(v));
+    tki_settab(v, t);
+    tka_gccheck(L);
+}
+
+int tka_aforloop_slow(tk_State *L, uint8_t a, int is_enum, uint32_t frame_top)
+{
+    tka_PackedArr *pa = packed_of(L->stack + L->ci->base + a);
+    tk_Value *base;
+    int more;
+    if (pa)
+        return packed_next(L, pa, a, is_enum ? 4 : 3, frame_top);
+    more = tki_forcall(L, L->ci->base + a, 1);
+    base = L->stack + L->ci->base;
     L->top = base + (frame_top > L->ci->top - L->ci->base ? frame_top : L->ci->top - L->ci->base);
     return more;
 }
@@ -1357,15 +1466,29 @@ int tka_aforloop_slow(tk_State *L, uint8_t a, uint32_t frame_top)
 void tka_gforprep(tk_State *L, uint8_t a)
 {
     tk_Value *ra = L->stack + L->ci->base + a;
-    if (ra->tag != TKI_TFUNCTION)
+    if (packed_of(ra)) {
+        tki_setnil(ra + 1);
+        tki_setint(ra + 2, 0);
+    } else if (ra->tag != TKI_TFUNCTION) {
         tki_forprep(L, ra);
+    }
 }
 
 int tka_gforloop(tk_State *L, uint8_t a, uint32_t frame_top)
 {
     tk_Value *ra = L->stack + L->ci->base + a;
     if (tki_likely(ra->tag == TKI_TTABLE))
-        return tki_tablenext(ra);
+    {
+        if (!tki_tablenext(ra))
+            return 0;
+        tka_copy_at(L, ra + 4);
+        return 1;
+    }
+    {
+        tka_PackedArr *pa = packed_of(ra);
+        if (pa)
+            return packed_next(L, pa, a, 4, frame_top);
+    }
     {
         int more = tki_forcall(L, L->ci->base + a, 2);
         tk_Value *base = L->stack + L->ci->base;
@@ -1735,6 +1858,8 @@ void tka_set_struct_mt(tk_State *L, const void *key)
         tk_setmetatable(L, -2);
     else
         tk_pop(L, 1);
+    tki_tabv(L->top - 1)->h.gcbits |= TKI_TYPEDOBJ;
+    tki_tabv(L->top - 1)->flags |= TKI_TF_STRUCT;
 }
 
 tka_PackedArr *tka_packed_new_at(tk_State *L, size_t abs_slot, const tka_PackedOps *ops)

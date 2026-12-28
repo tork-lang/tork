@@ -1425,6 +1425,22 @@ static void emit_extern_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
 
 /* ---- Emit pure unboxed fast-ABI body (p<id>_fast) ---- */
 
+/* Gives the register of a load or move that copies (tkt_TirInst.copy) a
+   struct value of its own, when it holds a flat struct. Returns 0 when the
+   register is boxed. */
+static int emit_flat_copy(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in)
+{
+    uint64_t bit;
+    if (in->copy_sid < 0 || in->copy_sid >= 64)
+        return 0;
+    bit = 1ULL << (unsigned)in->copy_sid;
+    if (!((p->reg_val_mask[in->a] | p->reg_ptr_mask[in->a]) & bit))
+        return 0;
+    if ((in->op != TKT_TIROP_MOV || in->struct_is_ptr) && (p->reg_ptr_mask[in->a] & bit) && (p->reg_val_mask[in->a] & bit))
+        emitf(b, "    s%d_r%u = *p%d_r%u;\n", (int)in->copy_sid, (unsigned)in->a, (int)in->copy_sid, (unsigned)in->a);
+    return 1;
+}
+
 static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                             const char *name_prefix, Buf *b)
 {
@@ -1568,6 +1584,8 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 }
                 break;
             case TKT_TIROP_MOV:
+                if (in->a == in->b)
+                    break;
                 if (in->ty == TKT_TIR_DOUBLE || in->ty == TKT_TIR_INT ||
                     in->ty == TKT_TIR_BOOL || in->ty == TKT_TIR_VECTOR ||
                     in->ty == TKT_TIR_PACKED_ARRAY) {
@@ -1971,13 +1989,6 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                                   (int)in->struct_id, (unsigned)in->a, (int)in->struct_id, (unsigned)(in->a + 1u));
                         else
                             emitf(b, "    (void)tka_packed_poplast(L, pa_r%u);\n", (unsigned)(in->a + 1u));
-                    } else if (in->packed_op == TKT_PACKED_COPY) {
-                        if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
-                            (p->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id)))
-                            emitf(b, "    s%d_r%u = %s%d_r%u;\n",
-                                  (int)in->struct_id, (unsigned)in->a,
-                                  in->struct_is_ptr ? "*p" : "s",
-                                  (int)in->struct_id, (unsigned)(in->a + 1u));
                     } else if (in->packed_op == TKT_PACKED_NOOP) {
                         /* Elided __fill on stack struct */
                     }
@@ -2025,6 +2036,10 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
             default:
                 break;
             }
+            if (in->copy && in->copy_kind == TKT_TIR_COPY_FLAT)
+                emit_flat_copy(b, p, in);
+            else if (in->copy && in->copy_kind == TKT_TIR_COPY_DYN && is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
+                emitf(b, "    tka_copy_at(L, &L->stack[_top0 + %d]);\n", val_slot[in->a]);
         }
     }
 
@@ -2199,14 +2214,140 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
 
 /* ---- Emit general (boxed + unboxed-scalar-local) prototype body ---- */
 
+/* Whether the load in is emitted as a dynamic one (tka_tget, tka_tgetn). */
+static int loads_boxed(const tkt_TirProto *pe, const tkt_TirInst *in, int allow_unbox)
+{
+    if (in->op != TKT_TIROP_TGET && in->op != TKT_TIROP_TGETN)
+        return 0;
+    if (!allow_unbox)
+        return 1;
+    if (tkt_packed_is_scalar(in->struct_id) || tkt_packed_is_nummap(in->struct_id) ||
+        tkt_packed_is_strmap(in->struct_id) || tkt_packed_is_strarr(in->struct_id))
+        return 0;
+    return !(in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
+             (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id)));
+}
+
+/* Follows the elements that boxed code loads without copying them (paths) to
+   the writes through them. site[i] is k + 1 for the load and the writes of
+   path k of the function, 0 for other instructions. Returns the paths. */
+static uint32_t find_path_writes(const tkt_TirProto *p, const tkt_TirProto *pe, int allow_unbox, uint32_t *site)
+{
+    uint32_t nb = p->nblocks, nr = p->maxregs, bi, i, r, n = 0, npath = 0, pass;
+    uint32_t *in, *cur, *num;
+    uint8_t *seen;
+    int changed = 1;
+    for (i = 0; i < p->ninsts; i++)
+        n += (uint32_t)(!p->insts[i].copy && loads_boxed(pe, &p->insts[i], allow_unbox));
+    if (!n)
+        return 0;
+    in = (uint32_t *)calloc((size_t)nb * nr + nr, sizeof *in); /* register -> load + 1 */
+    num = (uint32_t *)calloc(p->ninsts, sizeof *num);          /* load -> k + 1 */
+    seen = (uint8_t *)calloc(nb, 1);
+    if (!in || !num || !seen) {
+        free(in); free(num); free(seen);
+        return UINT32_MAX;
+    }
+    cur = in + (size_t)nb * nr;
+    seen[0] = 1;
+    for (pass = 0; changed || pass == 0; pass++) {
+        changed = 0;
+        for (bi = 0; bi < nb; bi++) {
+            const tkt_TirBlock *blk = &p->blocks[bi];
+            const tkt_TirConst *jumps = NULL;
+            uint32_t nsucc = 2, si;
+            if (!seen[bi])
+                continue;
+            memcpy(cur, in + (size_t)bi * nr, nr * sizeof *cur);
+            for (i = blk->first_inst; i < blk->first_inst + blk->ninsts; i++) {
+                const tkt_TirInst *it = &p->insts[i];
+                uint32_t from = 0, w = 0;
+                switch (it->op) {
+                case TKT_TIROP_TSET: case TKT_TIROP_TSETN: case TKT_TIROP_TSETF:
+                    w = cur[it->b];
+                    break;
+                case TKT_TIROP_CALL:
+                    w = (it->b != 1 && it->a + 1u < nr) ? cur[it->a + 1u] : 0;
+                    break;
+                case TKT_TIROP_TGET: case TKT_TIROP_TGETN:
+                    if (!it->copy)
+                        from = loads_boxed(pe, it, allow_unbox) ? i + 1u : 0;
+                    break;
+                case TKT_TIROP_TGETF:
+                    if (!it->copy)
+                        from = cur[it->b];
+                    break;
+                case TKT_TIROP_SELF:
+                    from = cur[it->b];
+                    break;
+                default:
+                    break;
+                }
+                if (w) {
+                    if (!num[w - 1u])
+                        num[w - 1u] = ++npath;
+                    site[i] = site[w - 1u] = num[w - 1u];
+                }
+                for (r = 0; r < nr; r++)
+                    if (cur[r] && aot_inst_writes_reg(it, (uint8_t)r))
+                        cur[r] = 0;
+                if (from && it->op == TKT_TIROP_SELF) {
+                    if (it->a + 1u < nr) cur[it->a + 1u] = from;
+                } else if (from) {
+                    cur[it->a] = from;
+                }
+                if (it->op == TKT_TIROP_JTABLE) {
+                    jumps = &p->consts[it->imm];
+                    nsucc += jumps->u.jumps.nentries;
+                }
+            }
+            for (si = 0; si < nsucc; si++) {
+                int32_t t = si == 0 ? blk->succ0 : si == 1 ? blk->succ1 : (int32_t)jumps->u.jumps.entries[si - 2u].target_bb;
+                uint32_t *to;
+                if (t < 0 || (uint32_t)t >= nb)
+                    continue;
+                to = in + (size_t)(uint32_t)t * nr;
+                if (!seen[t]) {
+                    seen[t] = 1;
+                    memcpy(to, cur, nr * sizeof *cur);
+                    changed = 1;
+                } else {
+                    for (r = 0; r < nr; r++)
+                        if (to[r] && to[r] != cur[r]) {
+                            to[r] = 0; /* not one path: a register reused after the branch */
+                            changed = 1;
+                        }
+                }
+            }
+        }
+        if (changed) {
+            memset(site, 0, p->ninsts * sizeof *site);
+            memset(num, 0, p->ninsts * sizeof *num);
+            npath = 0;
+        }
+    }
+    free(in); free(num); free(seen);
+    return npath;
+}
+
+static void emit_enter(Buf *b, const tkt_TirProto *p, const char *lhs, uint32_t npath)
+{
+    int is_vararg = (p->flags & TKT_TIR_PF_VARARG) != 0;
+    if (is_vararg || npath)
+        emitf(b, "%stka_enter(L, %uU, %uU, %d, %uU, %uU);\n", lhs, (unsigned)p->nparams, (unsigned)p->maxregs,
+              is_vararg, (unsigned)p->linedefined, (unsigned)npath);
+    else
+        emitf(b, "%stka_enter_fixed(L, %uU, %uU, %uU);\n", lhs, (unsigned)p->nparams, (unsigned)p->maxregs,
+              (unsigned)p->linedefined);
+}
+
 static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                              int strip_lines, Buf *b)
 {
     uint32_t bi, ii, r;
     int has_try = p->has_try != 0;
     int may_yield = p->may_yield != 0;
-    int is_vararg = (p->flags & TKT_TIR_PF_VARARG) != 0;
-    uint32_t frame_top = p->maxregs;
+    uint32_t frame_top = p->maxregs, npath, *site;
     uint32_t last_line;
     uint8_t *bb_used;
     const char *entry_name = p->has_fast_abi ? "boxed" : "entry";
@@ -2216,7 +2357,11 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
         emit_fast_proto(m, p, NULL, b);
 
     bb_used = compute_bb_used(p);
-    if (!bb_used) {
+    site = (uint32_t *)calloc(p->ninsts ? p->ninsts : 1u, sizeof *site);
+    npath = site ? find_path_writes(p, p, !p->has_fast_abi, site) : UINT32_MAX;
+    if (!bb_used || npath == UINT32_MAX) {
+        free(bb_used);
+        free(site);
         b->failed = 1;
         return;
     }
@@ -2337,13 +2482,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
         emitf(b, "    tka_ProtoState *ps = &((tka_ModState *)cl->up[cl->nupvals - 1].u.ptr)->protos[%uU];\n", (unsigned)p->id);
         emitf(b, "    const tk_Value * const k = ps->k;\n");
         emitf(b, "    uint16_t * const caches = ps->caches;\n");
-        if (is_vararg) {
-            emitf(b, "    tk_Value *base = tka_enter(L, %uU, %uU, 1, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        } else {
-            emitf(b, "    tk_Value *base = tka_enter_fixed(L, %uU, %uU, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        }
+        emit_enter(b, p, "    tk_Value *base = ", npath);
         if (!p->has_fast_abi) {
             for (r = 0; r < p->maxregs; r++) {
                 uint32_t sid;
@@ -2429,10 +2568,23 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     last_line = in->line;
                 }
 
+                if (site[gidx] && loads_boxed(pe, in, allow_unbox_op)) {
+                    if (in->op == TKT_TIROP_TGETN) {
+                        emitf(b, "    { tk_Value _pk; tki_setnum(&_pk, %u.0); tka_path_open(L, %uU, base + %u, &_pk); }\n",
+                              (unsigned)in->c + 1u, (unsigned)(site[gidx] - 1u), (unsigned)in->b);
+                    } else {
+                        emit_sync_reg(b, pe, in->c);
+                        emitf(b, "    tka_path_open(L, %uU, base + %u, base + %u);\n",
+                              (unsigned)(site[gidx] - 1u), (unsigned)in->b, (unsigned)in->c);
+                    }
+                }
+
                 switch (in->op) {
                 case TKT_TIROP_NOP:
                     break;
                 case TKT_TIROP_MOV:
+                    if (in->a == in->b)
+                        break;
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         in->struct_is_ptr == 2 &&
                         (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id)) &&
@@ -2451,6 +2603,13 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         (pe->reg_ptr_mask[in->b] & (1ULL << (unsigned)in->struct_id))) {
                         emitf(b, "    p%d_r%u = p%d_r%u;\n", (int)in->struct_id, (unsigned)in->a,
                               (int)in->struct_id, (unsigned)in->b);
+                    } else if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
+                        m->structs[in->struct_id].is_value &&
+                        !((pe->reg_val_mask[in->a] | pe->reg_ptr_mask[in->a]) & (1ULL << (unsigned)in->struct_id)) &&
+                        ((in->struct_is_ptr ? pe->reg_ptr_mask : pe->reg_val_mask)[in->b] & (1ULL << (unsigned)in->struct_id))) {
+                        /* A flat struct (register b may hold other types elsewhere) into a boxed register. */
+                        emitf(b, "    { tk_Value *_ts = L->top; tka_box_s%d(L, %s%d_r%u); base = L->stack + L->ci->base; base[%u] = *(L->top - 1); L->top = _ts; }\n",
+                              (int)in->struct_id, in->struct_is_ptr ? "p" : "&s", (int)in->struct_id, (unsigned)in->b, (unsigned)in->a);
                     } else if (allow_unbox_op && in->ty == TKT_TIR_PACKED_ARRAY && tkt_packed_is_nummap(pe->reg_pa_struct[in->a])) {
                         emitf(b, "    base[%u] = base[%u];\n", (unsigned)in->a, (unsigned)in->b);
                         if (pe->reg_pa_struct[in->b] == TKT_PACKED_SID_NUMMAP)
@@ -2646,9 +2805,9 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     emit_reload_base(b);
                     break;
                 case TKT_TIROP_TOBJ:
-                    if (in->struct_id >= 0 && in->struct_id < 64 && m->structs[in->struct_id].is_value) {
+                    if (in->copy_sid >= 0 && in->copy_sid < 64 && m->structs[in->copy_sid].is_value) {
                         emitf(b, "    if (tki_unlikely(!(ps->mod->struct_mt_mask & (1ULL << %uU)))) { tka_reg_struct_mt(L, &s%d_packed_ops, base + %u); base = L->stack + L->ci->base; ps->mod->struct_mt_mask |= (1ULL << %uU); }\n",
-                              (unsigned)in->struct_id, (int)in->struct_id, (unsigned)in->b, (unsigned)in->struct_id);
+                              (unsigned)in->copy_sid, (int)in->copy_sid, (unsigned)in->b, (unsigned)in->copy_sid);
                     }
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
@@ -3040,6 +3199,10 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         emitf(b, "    d_r%u = base[%u].u.num;\n", (unsigned)in->a, (unsigned)in->a);
                     break;
                 case TKT_TIROP_TSETF:
+                    if (in->copy_sid >= 0) {
+                        emitf(b, "    tka_reg_struct_mt(L, &s%d_packed_ops, base + %u);\n    base = L->stack + L->ci->base;\n    ps->mod->struct_mt_mask |= (1ULL << %uU);\n",
+                              (int)in->copy_sid, (unsigned)in->a, (unsigned)in->copy_sid);
+                    }
                     if (allow_unbox_op && in->struct_id >= 0 && in->field_idx >= 0) {
                         const tkt_TirStruct *ts = &m->structs[in->struct_id];
                         emitf(b, "    %s%d_r%u%s", (in->struct_is_ptr & 1u) ? "p" : "s", (int)in->struct_id, (unsigned)in->b,
@@ -3327,14 +3490,6 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                                 else emitf(b, "tka_packed_check(base + %u, 0x%08xU)", (unsigned)pr, (unsigned)struct_type_hash(m, in->struct_id));
                                 emitf(b, ");\n");
                             }
-                        } else if (in->packed_op == TKT_PACKED_COPY) {
-                            if (in->c == 2 && in->struct_id >= 0 && in->struct_id < 64 &&
-                                (pe->reg_val_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
-                                emitf(b, "    s%d_r%u = %s%d_r%u;\n",
-                                      (int)in->struct_id, (unsigned)in->a,
-                                      in->struct_is_ptr ? "*p" : "s",
-                                      (int)in->struct_id, (unsigned)(in->a + 1u));
-                            }
                         } else if (in->packed_op == TKT_PACKED_NOOP) {
                             /* Elided __fill on stack struct */
                         }
@@ -3514,11 +3669,11 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                           (unsigned)in->a, (unsigned)in->b, (int)p->uses_open_uv);
                     break;
                 case TKT_TIROP_VARARG:
-                    emitf(b, "    tka_vararg(L, %uU, %uU);\n", (unsigned)in->a, (unsigned)in->b);
+                    emitf(b, "    tka_vararg(L, %uU, %uU, %uU);\n", (unsigned)in->a, (unsigned)in->b, (unsigned)npath);
                     emit_reload_base(b);
                     break;
                 case TKT_TIROP_VARPACK:
-                    emitf(b, "    tka_varpack(L, %uU);\n", (unsigned)in->a);
+                    emitf(b, "    tka_varpack(L, %uU, %uU);\n", (unsigned)in->a, (unsigned)npath);
                     emit_reload_base(b);
                     break;
                 case TKT_TIROP_ADD: case TKT_TIROP_SUB: case TKT_TIROP_MUL:
@@ -4229,23 +4384,26 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 default:
                     break;
                 }
+                if (site[gidx] && loads_boxed(pe, in, allow_unbox_op))
+                    emitf(b, "    tka_path_loaded(L, %uU, &base, %uU);\n", (unsigned)(site[gidx] - 1u), (unsigned)in->a);
+                else if (site[gidx])
+                    emitf(b, "    tka_path_put(L, %uU, &base);\n", (unsigned)(site[gidx] - 1u));
+                if (in->copy && in->copy_kind != TKT_TIR_COPY_NONE &&
+                    !(allow_unbox_op && in->copy_kind == TKT_TIR_COPY_FLAT && emit_flat_copy(b, pe, in)) &&
+                    !pe->reg_is_unboxed[in->a])
+                    emitf(b, "    tka_copy(L, &base, %uU);\n", (unsigned)in->a);
             }
         }
     }
 
     emitf(b, "    return 0;\n}\n\n");
+    free(site);
     free(bb_used);
 
     if (has_try) {
         emitf(b, "static int p%u_%s(tk_State *L)\n{\n", (unsigned)p->id, entry_name);
         emitf(b, "    tka_ProtoState *ps = tka_pstate(L, %uU);\n", (unsigned)p->id);
-        if (is_vararg) {
-            emitf(b, "    (void)tka_enter(L, %uU, %uU, 1, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        } else {
-            emitf(b, "    (void)tka_enter_fixed(L, %uU, %uU, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        }
+        emit_enter(b, p, "    (void)", npath);
         emitf(b, "    return tka_run_protected(L, p%u_body, ps, 0, TK_OK, %uU);\n}\n\n",
               (unsigned)p->id, (unsigned)frame_top);
         if (may_yield) {
@@ -4257,13 +4415,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
     } else if (may_yield) {
         emitf(b, "static int p%u_%s(tk_State *L)\n{\n", (unsigned)p->id, entry_name);
         emitf(b, "    tka_ProtoState *ps = tka_pstate(L, %uU);\n", (unsigned)p->id);
-        if (is_vararg) {
-            emitf(b, "    tk_Value *base = tka_enter(L, %uU, %uU, 1, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        } else {
-            emitf(b, "    tk_Value *base = tka_enter_fixed(L, %uU, %uU, %uU);\n",
-                  (unsigned)p->nparams, (unsigned)p->maxregs, (unsigned)p->linedefined);
-        }
+        emit_enter(b, p, "    tk_Value *base = ", npath);
         emitf(b, "    return p%u_body(L, ps, base, 0);\n}\n\n", (unsigned)p->id);
         emitf(b, "static int p%u_cont(tk_State *L, int status)\n{\n", (unsigned)p->id);
         emitf(b, "    tka_ProtoState *ps = tka_pstate(L, %uU);\n", (unsigned)p->id);
