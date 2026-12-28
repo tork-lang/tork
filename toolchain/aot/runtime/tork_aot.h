@@ -1058,6 +1058,30 @@ static inline void tka_packed_append_i(tk_State *L, tka_PackedArr *pa, int64_t v
     ((int64_t *)pa->data)[pa->len++] = val;
 }
 
+/* Integer recursion (tir_intrec.c): whole numbers a Double holds exactly, and
+   the result that means one was left. */
+#define TKA_EXACT 9007199254740992LL
+#define TKA_INEXACT INT64_MIN
+
+static inline int tka_exact(int64_t v)
+{
+    return (uint64_t)v + (uint64_t)TKA_EXACT <= 2u * (uint64_t)TKA_EXACT;
+}
+
+static inline int tka_exact_d(double x)
+{
+    return x >= -(double)TKA_EXACT && x <= (double)TKA_EXACT && (double)(int64_t)x == x && (x != 0.0 || !signbit(x));
+}
+
+/* A zero with a sign, as Double products can have, is not exact either. */
+static inline int64_t tka_exact_mul(int64_t a, int64_t b)
+{
+    double d = (double)a * (double)b;
+    if (tki_unlikely(d < -(double)TKA_EXACT || d > (double)TKA_EXACT || (d == 0.0 && (a < 0 || b < 0))))
+        return TKA_INEXACT;
+    return a * b;
+}
+
 static inline size_t tka_packed_idx(tk_State *L, const tka_PackedArr *pa, double idx, uint32_t line)
 {
     int64_t ii = (int64_t)idx;

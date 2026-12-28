@@ -96,6 +96,9 @@ void aot_analyze_loops(tkt_TirModule *m);
 /* Whether in writes R(r). */
 int aot_inst_writes_reg(const tkt_TirInst *in, uint8_t r);
 
+/* Whether p can be tried with integers first (tir_intrec.c). */
+int aot_int_recursion(const tkt_TirProto *p);
+
 /* Packed arrays that may be resized, which moves their elements (tir_alias.c). */
 #define AOT_MAXCHAIN 8
 #define AOT_MAXPTRS 8

@@ -99,6 +99,10 @@ automatically:
   annotations. Unbounded `while`/`repeat` loops continue polling
   `g->interruptreq` by default so sandboxes can interrupt runaway loops (pass
   `--interrupts=off` to omit all loop checks in trusted release builds).
+- **Whole-number recursion:** A recursive function that only computes and
+  compares `Double`s (`fib`, a factorial) first runs on 64-bit integers. Every
+  result is checked: one past 2^53, or a zero with a sign, starts the call over
+  with `Double`s, so the answer is always the one `Double`s give.
 - **Zero-cost coroutines:** Non-yielding functions compile as ordinary C99
   functions with no state machine or `switch` dispatch. Yielding functions
   emit a resumable continuation state machine (`pN_cont`) that integrates with

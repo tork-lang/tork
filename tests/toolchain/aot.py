@@ -1528,6 +1528,71 @@ print(s)
     oob_r = run([oob_bin], cwd=repo, env=san_env, check=False)
     assert oob_r.returncode != 0 and "out of bounds" in (oob_r.stdout + oob_r.stderr), \
         f"expected out-of-bounds error on BCE OOB loop, got rc={oob_r.returncode}: {oob_r.stdout + oob_r.stderr}"
+    # Recursion on whole numbers is tried with integers: the same answers past
+    # 2^53, for fractions and for a zero with a sign.
+    rec_dir = os.path.join(out_dir, "int_recursion")
+    os.makedirs(rec_dir, exist_ok=True)
+    rec_src = os.path.join(rec_dir, "rec.tork")
+    with open(rec_src, "w") as fh:
+        fh.write("""\
+func fib(_ n: Double) -> Double {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+func twice0(_ n: Double) -> Double {
+    if n == 0 { return 1.0 }
+    return twice0(n - 1) * 2
+}
+func twice(_ n: Double) -> Double {
+    if n == 0 { return 1.0 }
+    return twice(n - 1) + twice0(n - 1)
+}
+func fact(_ n: Double) -> Double {
+    if n <= 1 { return 1.0 }
+    return n * fact(n - 1)
+}
+func ack(_ m: Double, _ n: Double) -> Double {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m - 1, 1.0) }
+    return ack(m - 1, ack(m, n - 1))
+}
+func tak(_ x: Double, _ y: Double, _ z: Double) -> Double {
+    if y >= x { return z }
+    return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+}
+func zero(_ n: Double, _ k: Double) -> Double {
+    if n == 0 { return k * 0 }
+    return zero(n - 1, k)
+}
+func same(_ n: Double, _ k: Double) -> Double {
+    if n == 0 { return k }
+    return same(n - 1, k)
+}
+func diff(_ n: Double) -> Double {
+    if n == 0 { return 9007199254740991.0 }
+    return diff(n - 1) + 1 - diff(0.0) + n
+}
+func down(_ n: Double) -> Double {
+    if n == 0 { return 0.0 }
+    return down(n - 1) + 1.0
+}
+func run() {
+    print(fib(0.0), 1 / fib(-0.0), fib(2.5), fib(20.0), fib(30.25))
+    print(twice0(10.0), twice0(52.0), twice0(53.0), twice0(54.0), twice0(64.0), twice0(100.0))
+    print(twice(10.0) - 1, twice(52.0) + 1, twice(53.0), twice(54.0) - 1, twice(64.0))
+    print(fact(5.0), fact(18.0), fact(19.0), fact(25.0), fact(170.0), fact(171.0))
+    print(ack(2.0, 9.0), tak(18.0, 12.0, 6.0))
+    print(1 / zero(3.0, -5.0), 1 / zero(3.0, 5.0), 1 / same(2.0, -0.0), same(3.0, 9007199254740992.0), same(3.0, 9007199254740994.0))
+    print(diff(0.0), diff(1.0), diff(2.0), diff(3.0), diff(4.0), down(9000.0), same(2.0, 1.0 / 0.0))
+}
+run()
+""")
+    run([tork, "build", "--aot", "-O", "2", "--emit-c", rec_dir, rec_src], cwd=repo, env=env)
+    assert "p0_int(" in open(os.path.join(rec_dir, "mod_000.c")).read()
+    run([tork, "build", "--aot", "-O", "2", rec_src, "-o", os.path.join(rec_dir, "rec")], cwd=repo, env=san_env)
+    rec_vm, rec_aot = (run(c, cwd=repo, env=san_env).stdout for c in ([tork, "run", rec_src], [os.path.join(rec_dir, "rec")]))
+    assert rec_vm == rec_aot, (rec_vm, rec_aot)
+
     # A packed array is contiguous: a store far past its end, or at a key no
     # array has, is an error; one a little further fills the gap with zeros.
     far_src = os.path.join(out_dir, "far_index.tork")

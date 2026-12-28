@@ -1486,6 +1486,96 @@ static int emit_flat_copy(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in)
     return 1;
 }
 
+/* p<id>_int: the function on whole numbers, TKA_INEXACT when one is not
+   exact or the recursion is too deep (aot_int_recursion). */
+static void emit_int_recursion(Buf *b, const tkt_TirProto *p)
+{
+    uint32_t bi, ii, r;
+    uint8_t *bb_used = compute_bb_used(p);
+    if (!bb_used) {
+        b->failed = 1;
+        return;
+    }
+    emitf(b, "static int64_t p%u_int(int _depth", (unsigned)p->id);
+    for (r = 0; r < p->nparams; r++)
+        emitf(b, ", int64_t i_r%u", (unsigned)r);
+    emitf(b, ")\n{\n");
+    for (r = p->nparams; r < p->maxregs; r++)
+        if (p->reg_scalar_mask[r])
+            emitf(b, "    int64_t i_r%u = 0;\n", (unsigned)r);
+    emitf(b, "    if (tki_unlikely(_depth > 12000)) return TKA_INEXACT;\n");
+    for (bi = 0; bi < p->nblocks; bi++) {
+        const tkt_TirBlock *blk = &p->blocks[bi];
+        if (bb_used[bi])
+            emitf(b, "bb_%u:;\n", (unsigned)bi);
+        for (ii = 0; ii < blk->ninsts; ii++) {
+            const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+            unsigned a = in->a;
+            switch (in->op) {
+            case TKT_TIROP_MOV:
+                emitf(b, "    i_r%u = i_r%u;\n", a, (unsigned)in->b);
+                break;
+            case TKT_TIROP_KNUM:
+                emitf(b, "    i_r%u = %dLL;\n", a, (int)in->imm);
+                break;
+            case TKT_TIROP_KCONST:
+                emitf(b, "    i_r%u = ", a);
+                emit_i64_lit(b, (int64_t)p->consts[in->imm].u.num);
+                emitf(b, ";\n");
+                break;
+            case TKT_TIROP_ADD: case TKT_TIROP_SUB:
+                emitf(b, "    i_r%u = i_r%u %c i_r%u;\n    if (tki_unlikely(!tka_exact(i_r%u))) return TKA_INEXACT;\n",
+                      a, (unsigned)in->b, in->op == TKT_TIROP_ADD ? '+' : '-', (unsigned)in->c, a);
+                break;
+            case TKT_TIROP_ADDK: case TKT_TIROP_SUBK:
+                emitf(b, "    i_r%u = i_r%u %c (", a, (unsigned)in->b, in->op == TKT_TIROP_ADDK ? '+' : '-');
+                emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                emitf(b, ");\n    if (tki_unlikely(!tka_exact(i_r%u))) return TKA_INEXACT;\n", a);
+                break;
+            case TKT_TIROP_MUL: case TKT_TIROP_MULK:
+                emitf(b, "    i_r%u = tka_exact_mul(i_r%u, ", a, (unsigned)in->b);
+                if (in->op == TKT_TIROP_MUL)
+                    emitf(b, "i_r%u", (unsigned)in->c);
+                else
+                    emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
+                emitf(b, ");\n    if (tki_unlikely(i_r%u == TKA_INEXACT)) return TKA_INEXACT;\n", a);
+                break;
+            case TKT_TIROP_JMP:
+                emitf(b, "    goto bb_%d;\n", (int)in->imm);
+                break;
+            case TKT_TIROP_JEQ: case TKT_TIROP_JNE: case TKT_TIROP_JLT:
+            case TKT_TIROP_JLE: case TKT_TIROP_JNLT: case TKT_TIROP_JNLE:
+                emitf(b, "    if (i_r%u %s i_r%u) goto bb_%d;\n", a,
+                      in->op == TKT_TIROP_JEQ ? "==" : in->op == TKT_TIROP_JNE ? "!=" :
+                      in->op == TKT_TIROP_JLT ? "<" : in->op == TKT_TIROP_JLE ? "<=" :
+                      in->op == TKT_TIROP_JNLT ? ">=" : ">", (unsigned)in->b, (int)in->imm);
+                break;
+            case TKT_TIROP_JEQK: case TKT_TIROP_JNEK:
+                emitf(b, "    if (i_r%u %s ", a, in->op == TKT_TIROP_JEQK ? "==" : "!=");
+                emit_i64_lit(b, (int64_t)p->consts[in->extra].u.num);
+                emitf(b, ") goto bb_%d;\n", (int)in->imm);
+                break;
+            case TKT_TIROP_CALL:
+                emitf(b, "    i_r%u = p%u_int(_depth + 1", a, (unsigned)p->id);
+                for (r = 0; r < p->nparams; r++)
+                    emitf(b, ", i_r%u", a + 1u + (unsigned)r);
+                emitf(b, ");\n    if (tki_unlikely(i_r%u == TKA_INEXACT)) return TKA_INEXACT;\n", a);
+                break;
+            case TKT_TIROP_RET:
+                if (in->b == 1)
+                    emitf(b, "    return TKA_INEXACT;\n");
+                else
+                    emitf(b, "    return i_r%u;\n", a);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+    emitf(b, "    return TKA_INEXACT;\n}\n\n");
+    free(bb_used);
+}
+
 static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                             const char *name_prefix, Buf *b)
 {
@@ -1548,6 +1638,15 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
             emitf(b, "return tki_nilvalue; }\n");
         else
             emitf(b, "return 0; }\n");
+    }
+    if (aot_int_recursion(p)) {
+        emitf(b, "    if (_depth == 0");
+        for (r = 0; r < p->nparams; r++)
+            emitf(b, " && tka_exact_d(d_r%u)", (unsigned)r);
+        emitf(b, ") {\n        int64_t _r = p%u_int(0", (unsigned)p->id);
+        for (r = 0; r < p->nparams; r++)
+            emitf(b, ", (int64_t)d_r%u", (unsigned)r);
+        emitf(b, ");\n        if (tki_likely(_r != TKA_INEXACT)) return (double)_r;\n    }\n");
     }
     if (p->fast_needs_L)
         emitf(b, "    (void)L;\n");
@@ -2409,6 +2508,8 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
 
     /* If Dual-ABI fast entrypoint is enabled, emit p<id>_fast first. */
     if (p->has_fast_abi) {
+        if (aot_int_recursion(p))
+            emit_int_recursion(b, p);
         emit_fast_proto(m, p, NULL, b);
     }
 

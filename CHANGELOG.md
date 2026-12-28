@@ -31,6 +31,7 @@ upgraded coding-agent skills.
     coalescing, specialized local `NumMap`/`StrMap` hash tables, guarded 53-bit
     integer loop accumulators, direct `<math.h>` lowering, and automatic
     interrupt-poll elision for finite numeric `for` loops.
+  - Recursion on whole numbers runs on checked integers.
   - Error messages and `Debug.traceback` have the same `file:line` as in the VM.
   - A function that waits in a call (`Coroutine.yield`, `await`) keeps its
     unboxed locals, however deep the call.
