@@ -81,13 +81,17 @@ fuzz:
 	$(MAKE) -C tests/fuzz run
 
 # AOT conformance, specialization, structs/zero-GC, and multi-target verification.
-test-aot: all
+# The parts are independent: make -j3 test-aot runs them side by side.
+test-aot: test-aot-suite test-aot-targets test-aot-structs
+test-aot-suite: all
 	python3 tests/toolchain/aot.py build/make/toolchain/tork build/make/tests/aot
+test-aot-targets: all
 	python3 tests/toolchain/aot_targets.py build/make/toolchain/tork build/make/tests/aot-targets
+test-aot-structs: all
 	python3 tests/toolchain/struct_parity.py build/make/toolchain/tork build/make/tests/struct-parity
 
 # Removes every generated file: all output lives under build/.
 clean:
 	rm -rf build
 
-.PHONY: all test test-aot examples dist fuzz clean
+.PHONY: all test test-aot test-aot-suite test-aot-targets test-aot-structs examples dist fuzz clean
