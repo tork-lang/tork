@@ -11,6 +11,8 @@ test("tables: sorted keys, quoting, cycles, sparse/mixed and depth") {
     var ring = [name: "r"]
     ring.next = ring
     expectEqual(describe(ring, [[[[[1]]]]], [:]), "[name: \"r\", next: <cycle>], [[[[[...]]]]], [:]")
+    struct Point { var x: Double = 1.0 }
+    expectEqual(describe(Point(), [Point(x: 2)]), "[x: 1], [[x: 2]]")
     // Sparse and mixed tables must never lose keys.
     var sparseMixed = [:]
     sparseMixed[1] = "a"

@@ -620,6 +620,13 @@ static void eobject(Out *o, int t, int order)
     put(o, "}", 1);
 }
 
+/* What stands for the table at idx in the set of open tables: its address,
+   as a struct cannot be a key. */
+static void pushid(tk_State *L, int idx)
+{
+    tk_pushlightuserdata(L, (void *)(uintptr_t)tk_topointer(L, idx), 0);
+}
+
 static void etable(Out *o, int t)
 {
     tk_State *L = o->L;
@@ -633,11 +640,11 @@ static void etable(Out *o, int t)
     if (o->depth >= MAXDEPTH)
         fail(o, "nesting too deep");
     tkL_checkstack(L, 8, "JSON nesting");
-    tk_pushvalue(L, orig);
+    pushid(L, orig);
     if (tk_rawget(L, o->visiting) != TK_TNIL)
         fail(o, "cannot encode a table that contains itself");
     tk_pop(L, 1);
-    tk_pushvalue(L, orig);
+    pushid(L, orig);
     tk_pushboolean(L, 1);
     tk_rawset(L, o->visiting);
     /* A Foundation collection gives its contents (and an order). */
@@ -650,11 +657,11 @@ static void etable(Out *o, int t)
         if (tk_type(L, -1) == TK_TTABLE)
             order = t + 1;
         if (!tk_rawequal(L, t, orig)) {
-            tk_pushvalue(L, t);
+            pushid(L, t);
             if (tk_rawget(L, o->visiting) != TK_TNIL)
                 fail(o, "cannot encode a table that contains itself");
             tk_pop(L, 1);
-            tk_pushvalue(L, t);
+            pushid(L, t);
             tk_pushboolean(L, 1);
             tk_rawset(L, o->visiting);
         }
@@ -700,11 +707,11 @@ static void etable(Out *o, int t)
             newline(o);
         put(o, "]", 1);
     }
-    tk_pushvalue(L, t);
+    pushid(L, t);
     tk_pushnil(L);
     tk_rawset(L, o->visiting);
     if (t != orig) {
-        tk_pushvalue(L, orig);
+        pushid(L, orig);
         tk_pushnil(L);
         tk_rawset(L, o->visiting);
     }

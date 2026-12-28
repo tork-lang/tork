@@ -106,6 +106,7 @@ func show(_ v: Any, _ depth: Double = 0) -> String {
 func equal(_ a: Any, _ b: Any, _ seen: Any) -> Bool {
     if a == b { return true }
     if type(of: a) != "table" || type(of: b) != "table" || getMetatable(a) != getMetatable(b) { return false }
+    if !rawEqual(a, a) { return false }   // a struct (each use is a copy): == has compared its properties
     var row = seen[a]
     if row != nil && row[b] { return true }
     if row == nil {

@@ -169,12 +169,19 @@ static int littostring_safe(LitOut *d, int idx)
     return 1;
 }
 
+/* What stands for the table at idx in the set of open tables: its address,
+   as a struct cannot be a key. */
+static void pushid(tk_State *L, int idx)
+{
+    tk_pushlightuserdata(L, (void *)(uintptr_t)tk_topointer(L, idx), 0);
+}
+
 static void littable(LitOut *d, int t, int depth)
 {
     tk_State *L = d->L;
     int i, count = 0, keys, islist = 1;
     int64_t maxk = 0;
-    tk_pushvalue(L, t);
+    pushid(L, t);
     if (tk_rawget(L, d->seen) != TK_TNIL) {
         tk_pop(L, 1);
         litputs(d, "<cycle>");
@@ -186,11 +193,11 @@ static void littable(LitOut *d, int t, int depth)
         return;
     }
     tkL_checkstack(L, 8, "dump nests too deep");
-    tk_pushvalue(L, t);
+    pushid(L, t);
     tk_pushboolean(L, 1);
     tk_rawset(L, d->seen);
     if (littostring_safe(d, t)) {
-        tk_pushvalue(L, t);
+        pushid(L, t);
         tk_pushnil(L);
         tk_rawset(L, d->seen);
         return;
@@ -269,7 +276,7 @@ static void littable(LitOut *d, int t, int depth)
         litputs(d, "]");
     }
     tk_settop(L, keys - 1);
-    tk_pushvalue(L, t);
+    pushid(L, t);
     tk_pushnil(L);
     tk_rawset(L, d->seen);
 }

@@ -73,6 +73,8 @@ test("encoding errors") {
     fails({ try JSON.encode(print) }, "function")
     let shared = [1]
     expectEqual(try JSON.encode([shared, shared]), "[[1],[1]]")   // a repeat is not a cycle
+    struct Point { var x: Double = 1.0 }
+    expectEqual(try JSON.encode([Point(), [p: Point(x: 2)]]), "[{\"x\":1},{\"p\":{\"x\":2}}]")
 }
 
 test("decoding errors") {
