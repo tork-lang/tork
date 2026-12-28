@@ -345,10 +345,23 @@ tork kit clean
 | `android` | Android multi-ABI | `shared` | `lib`, `shared` |
 | `linux-x64` | Linux x86_64 | `exe` | `exe`, `lib`, `shared` |
 | `linux-arm64` | Linux aarch64 | `exe` | `exe`, `lib`, `shared` |
-| `windows-x64` | Windows x86_64 | `exe` | `exe`, `lib`, `shared` |
-| `windows-arm64` | Windows ARM64 | `exe` | `exe`, `lib`, `shared` |
+| `windows-x64` | Windows x86_64 | | not supported yet |
+| `windows-arm64` | Windows ARM64 | | not supported yet |
 | `web-wasm32` | WebAssembly (`emcc`) | `web` | `web`, `lib` |
 | `portable-c99` | Zero-POSIX C99 (consoles/engines) | `c-project` | `c-project` |
+
+On Windows, `tork` runs and builds bytecode; `tork build --aot` can still write
+the C sources with `--emit-c`.
+
+### Where the runtime comes from
+
+An installed `tork` carries the C sources of the runtime and the batteries. The
+first AOT build writes them to `$TORK_HOME/src/<version>-<hash>/` (`~/.tork` by
+default) and compiles them once per target and configuration into a
+[kit](#multi-target-builds-toolchains-and-kits), so it only needs a C compiler and takes longer than
+the next ones. In a built Tork repository, or with `TORK_REPO_ROOT` set, `tork`
+uses that repository's sources and libraries. `tork kit clean` removes the kits
+and the sources.
 
 ### Build configurations: `--debug`, `--release`, and `--modding`
 

@@ -50,8 +50,13 @@ upgraded coding-agent skills.
 - **Multi-target cross-compilation, kits, shard caching & hybrid host**
   ([Deployment](docs/embedding/deployment.md)):
   - 15 canonical target profiles (`tork targets`) spanning macOS universal,
-    iOS XCFramework, Android multi-ABI, Linux, Windows, WebAssembly (`emcc`),
-    and zero-POSIX `portable-c99` projects for consoles/engines.
+    iOS XCFramework, Android multi-ABI, Linux, WebAssembly (`emcc`), and
+    zero-POSIX `portable-c99` projects for consoles/engines. The two Windows
+    targets are listed but cannot be built yet.
+  - An installed `tork` builds AOT programs with only a C compiler: it carries
+    the runtime's sources and unpacks them to `$TORK_HOME/src` on first use.
+  - Flags that only affect AOT builds, such as `--release`, are an error
+    without `--aot`.
   - `tork doctor`, `tork kit build|list|clean`, and automatic header-hashed
     shard caching under `.build/aot-cache` (`tork cache clean`).
   - Standard pure-C99 hybrid host (`hosts/torkhost/include/tork_host.h`) with

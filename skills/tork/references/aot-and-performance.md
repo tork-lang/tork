@@ -139,7 +139,8 @@ tork cache clean                              # clear .build/aot-cache/ (auto-in
 | `macos-arm64`, `macos-x64`, `macos` | `exe`, `lib`, `shared` | `macos` builds universal `lipo` binary |
 | `ios-arm64`, `iossim-arm64`, `ios` | `lib`, `xcframework` | `ios` bundles device + simulator XCFramework + `module.modulemap` |
 | `android-arm64`, `android-x64`, `android` | `lib`, `shared` | Android NDK JNI-ready `.so` |
-| `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64` | `exe`, `lib`, `shared` | Desktop/server native |
+| `linux-x64`, `linux-arm64` | `exe`, `lib`, `shared` | Desktop/server native |
+| `windows-x64`, `windows-arm64` | none | Not supported yet; use bytecode |
 | `web-wasm32` | `web`, `lib` | Emscripten `.js` + `.wasm` |
 | `portable-c99` | `c-project` | Zero-POSIX ISO C99 + `CMakeLists.txt` + `sources.json` (consoles/engines) |
 

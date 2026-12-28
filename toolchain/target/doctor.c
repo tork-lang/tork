@@ -423,7 +423,7 @@ int cmd_targets(int argc, char **argv)
         const TorkTargetProfile *p = tork_target_at((size_t)i);
         char ks[128];
         append_kinds_str(p->kinds_mask, ks, sizeof ks);
-        printf("%-16s %-32s %s%s\n", p->id, ks, p->description,
+        printf("%-16s %-32s %s%s\n", p->id, tork_target_supported(p) ? ks : "(not supported yet)", p->description,
                strcmp(p->id, host) == 0 ? " [host]" : "");
     }
     return 0;

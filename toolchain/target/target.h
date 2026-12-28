@@ -91,12 +91,18 @@ typedef struct TorkKitPaths {
 size_t tork_target_count(void);
 const TorkTargetProfile *tork_target_at(size_t idx);
 const TorkTargetProfile *tork_target_find(const char *id);
+/* 0 for a target that is listed but cannot be built yet. */
+int tork_target_supported(const TorkTargetProfile *p);
 const char *tork_target_host_id(void);
 const char *tork_kind_name(TorkBuildKind kind);
 int tork_kind_parse(const char *s, TorkBuildKind *out);
 const char *tork_kit_config_name(TorkKitConfig cfg);
 void tork_home_dir(char *out, size_t cap);
+/* The Tork source tree AOT builds use: $TORK_REPO_ROOT, the built repository
+   around this binary, or the sources embedded in it, unpacked. */
 int tork_find_repo_root(char *root, size_t cap);
+void tork_clean_sources(void);
+void tork_rm_tree(const char *dir);
 
 /* ---- Toolchain discovery & CLI (`tork targets`, `tork doctor`) (doctor.c) ---- */
 

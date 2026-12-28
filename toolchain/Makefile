@@ -12,7 +12,7 @@ SRC   := $(filter-out %win32.c,$(foreach t,$(TOOLS),$(wildcard $(t)/*.c)))
 TKT   := ../libtork/src/compiler/tools
 TKT_SRC := $(wildcard $(TKT)/*.c)
 OBJ   := $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(patsubst $(TKT)/%.c,$(BUILD)/tkt/%.o,$(TKT_SRC)) \
-         $(BUILD)/check/defs.o
+         $(BUILD)/check/defs.o $(BUILD)/target/srcfiles.o
 INC   := -I../libtork/include -I$(TKT) $(patsubst %,-I%,$(wildcard ../batteries/*/include))
 
 # The checker's definition files and the batteries' Tork sources, embedded
@@ -29,6 +29,13 @@ DEFS_IN := check/types.tork $(foreach b,$(PRESENT_B),$(wildcard $(call bdir,$(b)
 LIBTORK := ../build/make/libtork/libtork.a
 BLIBS := $(foreach b,$(PRESENT_B),../build/make/batteries/libtork_$(word 1,$(subst :, ,$(b))).a)
 LIBS  := $(BLIBS) $(LIBTORK)
+
+# The C sources AOT builds need, embedded (docs/toolchain/aot.md, "Where the
+# runtime comes from"). The CMake build lists the same ones.
+AOT_SRC := $(patsubst ../%,%,$(wildcard ../libtork/include/*.h $(foreach d,vm lib compiler bytecode,../libtork/src/$(d)/*.[ch]) \
+           ../libtork/src/compiler/tools/*.def aot/runtime/*.[ch] ../hosts/torkhost/*/*.[ch] ../batteries/*/include/*.h ../batteries/*/native/*.[ch]))
+AOT_SRC := $(patsubst aot/%,toolchain/aot/%,$(AOT_SRC))
+AOT_GEN := build/make/libtork/stdlib_table.c $(foreach b,$(PRESENT_B),build/make/batteries/$(word 1,$(subst :, ,$(b)))/embedded.c)
 
 AR     ?= ar
 AOT_BUILD ?= ../build/make/aot
@@ -60,7 +67,7 @@ $(BUILD)/tork: $(OBJ) $(LIBS)
 	$(CC) $(CFLAGS) $(OBJ) $(LIBS) -lm -lpthread -o $@
 
 # One recipe for every library, so a parallel build makes them once, in order.
-$(LIBS): layers ;
+$(LIBS) $(addprefix ../,$(AOT_GEN)): layers ;
 layers: FORCE
 	$(MAKE) -C ../libtork all
 	$(MAKE) -C ../batteries all
@@ -83,6 +90,12 @@ $(BUILD)/check/defs.c: $(BUILD)/check/embeddefs $(DEFS_IN)
 $(BUILD)/check/defs.o: $(BUILD)/check/defs.c
 	$(CC) $(TORK_CFLAGS) $(CFLAGS) -I$(TKT) -c $< -o $@
 
+$(BUILD)/target/srcfiles.c: $(BUILD)/check/embeddefs $(addprefix ../,$(AOT_SRC) $(AOT_GEN))
+	@mkdir -p $(@D)
+	$(BUILD)/check/embeddefs --files $@ .. $(AOT_SRC) $(AOT_GEN)
+
+$(BUILD)/target/srcfiles.o: $(BUILD)/target/srcfiles.c target/srcfiles.h
+	$(CC) $(TORK_CFLAGS) $(CFLAGS) -Itarget -c $< -o $@
 
 # Header dependencies, so a changed public or compiler header rebuilds.
 -include $(OBJ:.o=.d)

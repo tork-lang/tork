@@ -14,6 +14,7 @@
 #include "tork_compile.h"
 #include "aot.h"
 #include "aot_backend.h"
+#include "../target/target.h"
 
 /* ---- Disassemble TIR (`tork disasm --tir`) ---- */
 
@@ -119,36 +120,6 @@ int aot_disasm_tir_file(const char *file, int level, int no_specialize, const ch
     tkt_tir_dump(m, write_stdout, NULL);
     tkt_tir_free(m);
     tkc_free(bc);
-    return 0;
-}
-
-/* ---- Locate repo root ---- */
-
-static int find_repo_root(char *root, size_t cap)
-{
-    const char *env = getenv("TORK_REPO_ROOT");
-    char real[CLI_MAXPATH], probe[CLI_MAXPATH], *sl;
-    if (env && *env) {
-        snprintf(root, cap, "%s", env);
-        return 1;
-    }
-    if (cli_self && cli_realpath(cli_self, real, sizeof real)) {
-        int up;
-        for (up = 0; up < 6; up++) {
-            sl = strrchr(real, '/');
-            if (!sl) break;
-            *sl = '\0';
-            snprintf(probe, sizeof probe, "%s/libtork/include/tork.h", real);
-            if (cli_isfile(probe)) {
-                snprintf(root, cap, "%s", real);
-                return 1;
-            }
-        }
-    }
-    if (cli_isfile("libtork/include/tork.h")) {
-        snprintf(root, cap, ".");
-        return 1;
-    }
     return 0;
 }
 
@@ -270,7 +241,7 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
     free(src);
 
     root[0] = '\0';
-    (void)find_repo_root(root, sizeof root);
+    (void)tork_find_repo_root(root, sizeof root);
 
     marr[0] = m;
     mods[0].name = base;
@@ -540,7 +511,7 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
     }
 
     root[0] = '\0';
-    (void)find_repo_root(root, sizeof root);
+    (void)tork_find_repo_root(root, sizeof root);
 
     memset(&unit, 0, sizeof unit);
     unit.root = root[0] ? root : NULL;

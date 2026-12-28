@@ -64,9 +64,42 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/defs.c
   DEPENDS tork_embeddefs ${defs_deps})
 list(APPEND sources ${CMAKE_CURRENT_BINARY_DIR}/defs.c)
 
+# The C sources AOT builds need, embedded (docs/toolchain/aot.md, "Where the
+# runtime comes from"), as the Makefile does; none on Windows, which has no AOT.
+get_filename_component(REPO ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
+set(aot_src)
+set(aot_gen)
+set(aot_deps)
+if(NOT WIN32)
+  file(GLOB aot_src RELATIVE ${REPO} CONFIGURE_DEPENDS
+    ${REPO}/libtork/include/*.h
+    ${REPO}/libtork/src/vm/*.[ch] ${REPO}/libtork/src/lib/*.[ch]
+    ${REPO}/libtork/src/compiler/*.[ch] ${REPO}/libtork/src/bytecode/*.[ch]
+    ${REPO}/libtork/src/compiler/tools/*.def
+    ${REPO}/toolchain/aot/runtime/*.[ch] ${REPO}/hosts/torkhost/*/*.[ch]
+    ${REPO}/batteries/*/include/*.h ${REPO}/batteries/*/native/*.[ch])
+  foreach(f ${aot_src})
+    list(APPEND aot_deps ${REPO}/${f})
+  endforeach()
+  get_property(chunks GLOBAL PROPERTY TORK_STDLIB_CHUNKS)
+  list(APPEND aot_gen build/make/libtork/stdlib_table.c=${chunks})
+  list(APPEND aot_deps ${chunks})
+  get_property(embedded GLOBAL PROPERTY TORK_BATTERY_CHUNKS)
+  foreach(chunk ${embedded})
+    get_filename_component(dir ${chunk} DIRECTORY)
+    get_filename_component(b ${dir} NAME)
+    list(APPEND aot_gen build/make/batteries/${b}/embedded.c=${chunk})
+    list(APPEND aot_deps ${chunk})
+  endforeach()
+endif()
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/srcfiles.c
+  COMMAND tork_embeddefs --files ${CMAKE_CURRENT_BINARY_DIR}/srcfiles.c ${REPO} ${aot_src} ${aot_gen}
+  DEPENDS tork_embeddefs ${aot_deps})
+list(APPEND sources ${CMAKE_CURRENT_BINARY_DIR}/srcfiles.c)
+
 if(sources)
   add_executable(tork_cli ${sources})
-  target_include_directories(tork_cli PRIVATE ${TKT_DIR})
+  target_include_directories(tork_cli PRIVATE ${TKT_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/target)
   set_target_properties(tork_cli PROPERTIES OUTPUT_NAME tork)
   tork_set_flags(tork_cli)
   target_link_libraries(tork_cli PRIVATE tork_public)

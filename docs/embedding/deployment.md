@@ -23,7 +23,7 @@ For the supported CLI and embedding APIs, see [embedding](README.md),
 | Bundle loading | `tkL_loadbundle` + `tkL_openrequire`, also in hosts built with `TORK_NO_COMPILER` |
 | Ahead-of-time C99 (`--aot`) | `Tork -> TIR -> C99` with automatic type/effect unboxing, C-header direct host calls (`--extern-header`), `struct` packed arrays, `@forbid(Alloc)` verification, parallel SHA-256 shard caching, and C99/C11 host headers (`--emit-header`) |
 | Targets & kits | `tork targets`, `tork doctor`, `tork kit build\|list\|clean` building content-addressed per-target kits under `$TORK_HOME/kits/` (with `-DTORK_NO_COMPILER` for `--release`) |
-| Multi-target packaging | `--kind exe\|lib\|shared\|xcframework\|web\|c-project` for macOS (including universal `lipo`), iOS XCFrameworks, Linux, Windows, Android, WebAssembly (`web-wasm32`), and zero-POSIX console/engine exports (`portable-c99`) |
+| Multi-target packaging | `--kind exe\|lib\|shared\|xcframework\|web\|c-project` for macOS (including universal `lipo`), iOS XCFrameworks, Linux, Android, WebAssembly (`web-wasm32`), and zero-POSIX console/engine exports (`portable-c99`) |
 | Hybrid host (`hosts/torkhost/`) | `tork_host.h` (`libtorkhost.a`) hosts AOT C modules and hot-reloadable VM modules (`mode: .hybrid` in `Package.tork`) inside one `tk_State`, while `--release` locks all targets to AOT with zero `.tkb` bytecode |
 | Task scheduling | the host drives `tk_taskstep(L, now, budget)` and `tk_tasknext(L)` ([task.md](../library/task.md)) |
 | WebAssembly | Playground at [tork-lang.org](https://tork-lang.org) and AOT `--target web-wasm32` (`emcc -fwasm-exceptions -sSUPPORT_LONGJMP=wasm`) |

@@ -475,25 +475,6 @@ cleanup:
 
 /* ---- Apple XCFramework packager (`--target ios|macos --kind xcframework`) ---- */
 
-static void remove_dir_recursive(const char *dir)
-{
-    int n = 0, i;
-    char **names = cli_listdir(dir, &n);
-    for (i = 0; names && i < n; i++) {
-        char p[CLI_MAXPATH];
-        snprintf(p, sizeof p, "%s/%s", dir, names[i]);
-        if (cli_isdir(p)) {
-            remove_dir_recursive(p);
-#if !defined(_WIN32)
-            (void)rmdir(p);
-#endif
-        } else {
-            (void)remove(p);
-        }
-    }
-    cli_freelist(names, n);
-}
-
 static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProfile *p)
 {
     const TorkTargetProfile *slices[2];
@@ -546,7 +527,8 @@ static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProf
             snprintf(line, sizeof line, "    header \"%s\"\n", path_basename(in->header_path));
             buf_add(&mm, line, strlen(line));
         }
-        buf_add(&mm, "    header \"tork.h\"\n    header \"tork_host.h\"\n    export *\n}\n", 61);
+        snprintf(line, sizeof line, "    header \"tork.h\"\n    header \"tork_host.h\"\n    export *\n}\n");
+        buf_add(&mm, line, strlen(line));
         snprintf(mm_path, sizeof mm_path, "%s/module.modulemap", hdrdir);
         if (!cli_writefile(mm_path, mm.p, mm.n)) {
             buf_free(&mm);
@@ -568,7 +550,7 @@ static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProf
 
     /* Remove any existing .xcframework at output path before xcodebuild creates it. */
     if (cli_isdir(in->out_path)) {
-        remove_dir_recursive(in->out_path);
+        tork_rm_tree(in->out_path);
 #if !defined(_WIN32)
         (void)rmdir(in->out_path);
 #endif

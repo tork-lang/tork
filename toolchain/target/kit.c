@@ -112,7 +112,7 @@ static void kit_hash_dir_c(AotSha256 *ctx, const char *dir)
     int n = 0, i;
     char **names = cli_listdir(dir, &n);
     for (i = 0; names && i < n; i++) {
-        if (cli_endswith(names[i], ".c") || cli_endswith(names[i], ".h")) {
+        if (cli_endswith(names[i], ".c") || cli_endswith(names[i], ".h") || cli_endswith(names[i], ".def")) {
             char p[CLI_MAXPATH];
             snprintf(p, sizeof p, "%s/%s", dir, names[i]);
             aot_sha256_update(ctx, names[i], strlen(names[i]) + 1);
@@ -320,6 +320,7 @@ static void compute_kit_hash(const char *root, const TorkTargetProfile *p,
     uint8_t digest[32];
     char path[CLI_MAXPATH];
     const char *cfg_name = tork_kit_config_name(cfg);
+    size_t i;
 
     aot_sha256_init(&ctx);
     aot_sha256_update(&ctx, TORK_KIT_ABI_TAG, strlen(TORK_KIT_ABI_TAG) + 1);
@@ -336,6 +337,16 @@ static void compute_kit_hash(const char *root, const TorkTargetProfile *p,
     if (cfg != TORK_KIT_RELEASE) {
         snprintf(path, sizeof path, "%s/libtork/src/compiler", root);
         kit_hash_dir_c(&ctx, path);
+        snprintf(path, sizeof path, "%s/libtork/src/compiler/tools", root);
+        kit_hash_dir_c(&ctx, path);
+    }
+    snprintf(path, sizeof path, "%s/libtork/src/bytecode", root); kit_hash_dir_c(&ctx, path);
+    snprintf(path, sizeof path, "%s/build/make/libtork/stdlib_table.c", root); kit_hash_file(&ctx, path);
+    for (i = 0; i < sizeof(KIT_BATTERIES) / sizeof(KIT_BATTERIES[0]); i++) {
+        const char *b = KIT_BATTERIES[i];
+        snprintf(path, sizeof path, "%s/batteries/%s/include", root, b); kit_hash_dir_c(&ctx, path);
+        snprintf(path, sizeof path, "%s/batteries/%s/native", root, b); kit_hash_dir_c(&ctx, path);
+        snprintf(path, sizeof path, "%s/build/make/batteries/%s/embedded.c", root, b); kit_hash_file(&ctx, path);
     }
     snprintf(path, sizeof path, "%s/toolchain/aot/runtime", root); kit_hash_dir_c(&ctx, path);
     snprintf(path, sizeof path, "%s/hosts/torkhost/include", root); kit_hash_dir_c(&ctx, path);
@@ -360,11 +371,37 @@ static void copy_dir_headers(const char *src_dir, const char *dst_dir)
     cli_freelist(names, n);
 }
 
+static int kit_is_complete(const char *dir)
+{
+    static const char *const files[] = {"kit.json", "lib/libtork.a", "lib/libtork_aot.a", "lib/libtorkhost.a"};
+    char path[CLI_MAXPATH];
+    size_t i;
+    for (i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        if (!cli_isfile(path))
+            return 0;
+    }
+    return 1;
+}
+
+/* Puts a kit built in tmp in its place, unless another build got there first. */
+static int kit_install(const char *tmp, const char *dir)
+{
+    if (rename(tmp, dir) == 0)
+        return 1;
+    if (!kit_is_complete(dir)) { /* what an interrupted build left */
+        tork_rm_tree(dir);
+        if (rename(tmp, dir) == 0)
+            return 1;
+    }
+    return kit_is_complete(dir);
+}
+
 static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkKitConfig cfg,
                              int verbose, TorkKitPaths *out)
 {
     TorkResolvedTool tool;
-    char home[CLI_MAXPATH], hex[65], kit_dir[CLI_MAXPATH], marker[CLI_MAXPATH];
+    char home[CLI_MAXPATH], hex[65], kit_dir[CLI_MAXPATH], tmp_dir[CLI_MAXPATH], marker[CLI_MAXPATH];
     char obj_dir[CLI_MAXPATH], inc_dir[CLI_MAXPATH], lib_dir[CLI_MAXPATH];
     char stdlib_c[CLI_MAXPATH];
     int no_compiler = (cfg == TORK_KIT_RELEASE);
@@ -377,6 +414,10 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     size_t bi, ui;
     int rc = 1;
 
+    if (!tork_target_supported(p)) {
+        fprintf(stderr, "tork kit: target '%s' is not supported yet\n", p->id);
+        return 2;
+    }
     if (!p->kit_supported) {
         fprintf(stderr, "tork kit: target '%s' does not use a binary kit\n", p->id);
         return 2;
@@ -392,7 +433,6 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
              home, TORK_VERSION, p->id, tork_kit_config_name(cfg), hex);
     snprintf(inc_dir, sizeof inc_dir, "%s/include", kit_dir);
     snprintf(lib_dir, sizeof lib_dir, "%s/lib", kit_dir);
-    snprintf(marker, sizeof marker, "%s/kit.json", kit_dir);
 
     if (out) {
         memset(out, 0, sizeof *out);
@@ -405,16 +445,10 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         snprintf(out->hash, sizeof out->hash, "%s", hex);
     }
 
-    if (cli_isfile(marker)) {
-        char lt[CLI_MAXPATH], la[CLI_MAXPATH], lh[CLI_MAXPATH];
-        snprintf(lt, sizeof lt, "%s/libtork.a", lib_dir);
-        snprintf(la, sizeof la, "%s/libtork_aot.a", lib_dir);
-        snprintf(lh, sizeof lh, "%s/libtorkhost.a", lib_dir);
-        if (cli_isfile(lt) && cli_isfile(la) && cli_isfile(lh)) {
-            if (verbose)
-                printf("kit hit: %s\n", kit_dir);
-            return 0;
-        }
+    if (kit_is_complete(kit_dir)) {
+        if (verbose)
+            printf("kit hit: %s\n", kit_dir);
+        return 0;
     }
 
     snprintf(stdlib_c, sizeof stdlib_c, "%s/build/make/libtork/stdlib_table.c", root);
@@ -423,9 +457,14 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         return 2;
     }
 
-    snprintf(obj_dir, sizeof obj_dir, "%s/obj", kit_dir);
+    snprintf(tmp_dir, sizeof tmp_dir, "%s.tmp%d", kit_dir, cli_pid());
+    snprintf(inc_dir, sizeof inc_dir, "%s/include", tmp_dir);
+    snprintf(lib_dir, sizeof lib_dir, "%s/lib", tmp_dir);
+    snprintf(obj_dir, sizeof obj_dir, "%s/obj", tmp_dir);
+    snprintf(marker, sizeof marker, "%s/kit.json", tmp_dir);
     if (!cli_mkdirs(inc_dir) || !cli_mkdirs(lib_dir) || !cli_mkdirs(obj_dir)) {
-        fprintf(stderr, "tork kit: cannot create %s\n", kit_dir);
+        fprintf(stderr, "tork kit: cannot create %s\n", tmp_dir);
+        tork_rm_tree(tmp_dir);
         return 2;
     }
 
@@ -546,7 +585,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     (void)rmdir(obj_dir);
 #endif
 
-    /* Write kit.json atomically as the completion marker. */
+    /* kit.json describes the kit; the rename makes it visible. */
     {
         Buf meta = {0};
         const char *cfg_name = tork_kit_config_name(cfg);
@@ -570,12 +609,18 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         }
         buf_free(&meta);
     }
+    if (!kit_install(tmp_dir, kit_dir)) {
+        fprintf(stderr, "tork kit: cannot write %s\n", kit_dir);
+        goto cleanup;
+    }
 
     if (verbose)
         printf("built kit: %s\n", kit_dir);
     rc = 0;
 
 cleanup:
+    if (cli_isdir(tmp_dir))
+        tork_rm_tree(tmp_dir);
     free(units);
     return rc;
 }
@@ -593,25 +638,6 @@ int tork_kit_ensure(const char *root, const TorkTargetProfile *p, TorkKitConfig 
     return ensure_single_kit(root, p, cfg, verbose, out);
 }
 
-static void kit_rm_tree(const char *dir)
-{
-    int n = 0, i;
-    char **names = cli_listdir(dir, &n);
-    for (i = 0; names && i < n; i++) {
-        char p[CLI_MAXPATH];
-        snprintf(p, sizeof p, "%s/%s", dir, names[i]);
-        if (cli_isdir(p)) {
-            kit_rm_tree(p);
-#if !defined(_WIN32)
-            (void)rmdir(p);
-#endif
-        } else {
-            (void)remove(p);
-        }
-    }
-    cli_freelist(names, n);
-}
-
 int cmd_kit(int argc, char **argv)
 {
     char home[CLI_MAXPATH], kits_root[CLI_MAXPATH], root[CLI_MAXPATH];
@@ -619,12 +645,9 @@ int cmd_kit(int argc, char **argv)
     snprintf(kits_root, sizeof kits_root, "%s/kits", home);
 
     if (argc >= 1 && strcmp(argv[0], "clean") == 0) {
-        if (cli_isdir(kits_root)) {
-            kit_rm_tree(kits_root);
-#if !defined(_WIN32)
-            (void)rmdir(kits_root);
-#endif
-        }
+        if (cli_isdir(kits_root))
+            tork_rm_tree(kits_root);
+        tork_clean_sources();
         return 0;
     }
 

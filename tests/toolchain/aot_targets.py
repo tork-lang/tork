@@ -116,6 +116,15 @@ def main():
     for must in ("macos-arm64", "macos-x64", "macos", "ios-arm64", "iossim-arm64",
                  "ios", "android-arm64", "linux-x64", "windows-x64", "web-wasm32", "portable-c99"):
         assert must in tids, f"missing target {must}"
+    assert [t["kinds"] for t in tdata["data"]["targets"] if t["os"] == "windows"] == [[], []]
+    flag_src = os.path.join(work, "flag.tork")
+    with open(flag_src, "w") as f:
+        f.write("print(1)\n")
+    for args, message in ((["--aot", "--target", "windows-x64"], "'windows-x64' is not supported yet"),
+                          (["--release"], "--release requires --aot"),
+                          (["--interrupts=off"], "--interrupts requires --aot")):
+        r = subprocess.run([tork, "build", *args, flag_src], capture_output=True, text=True, env=env)
+        assert r.returncode == 2 and message in r.stderr, (args, r.returncode, r.stderr)
     print(f"[ok] tork targets --json ({len(tids)} canonical profiles)")
 
     r = run([tork, "doctor", "--json", "--write"], env=env)
@@ -252,7 +261,8 @@ def main():
         sim_a = os.path.join(ios_xcf, "ios-arm64-simulator", "libsimlib.a")
         assert os.path.isfile(dev_a), f"missing {dev_a}"
         assert os.path.isfile(sim_a), f"missing {sim_a}"
-        assert os.path.isfile(os.path.join(ios_xcf, "ios-arm64", "Headers", "module.modulemap"))
+        with open(os.path.join(ios_xcf, "ios-arm64", "Headers", "module.modulemap"), "rb") as f:
+            assert f.read().endswith(b"export *\n}\n")
         assert os.path.isfile(os.path.join(ios_xcf, "ios-arm64", "Headers", "simlib.h"))
         vdir = os.path.join(work, "vtool-check")
         os.makedirs(os.path.join(vdir, "dev"), exist_ok=True)
@@ -448,6 +458,34 @@ def main():
         f.write("import Core\npublic func step() -> Double { return Core.addHit(999) }\n")
     assert run([h_rel_bin], cwd=hpkg, env=env).stdout.strip() == "42"
     assert "tkc_compile" not in run(["nm", h_rel_bin], env=env).stdout
+
+    # 8c1. The binary alone builds programs, also twice at once: it unpacks the
+    #      runtime's sources and builds a kit, which follows edits to them.
+    alone = os.path.join(work, "alone")
+    shutil.rmtree(alone, ignore_errors=True)
+    os.makedirs(alone)
+    shutil.copy(tork, alone)
+    with open(os.path.join(alone, "p.tork"), "w") as f:
+        f.write("import Math\nprint(Math.floor(4.7))\n")
+    aenv = {k: v for k, v in env.items() if k not in ("TORK_REPO_ROOT", "TORK_LIB_DIR")}
+    aenv["TORK_HOME"] = os.path.join(alone, "home")
+    builds = [subprocess.Popen(["./tork", "build", "--aot", "p.tork", "-o", o], cwd=alone, env={**aenv, "TORK_AOT_CACHE_DIR": o + ".cache"})
+              for o in ("p1", "p2")]
+    assert [b.wait() for b in builds] == [0, 0]
+    for o in ("p1", "p2"):
+        assert run([os.path.join(alone, o)], env=aenv).stdout == "4\n"
+    (unpacked,) = os.listdir(os.path.join(alone, "home/src"))
+    src_root = os.path.join(alone, "home/src", unpacked)
+    kits = os.path.join(alone, "home/kits/0.3.0", host_id)
+    assert len(os.listdir(kits)) == 1, os.listdir(kits)
+    with open(os.path.join(src_root, "batteries/math/native/math.c"), "a") as f:
+        f.write("/* edited */\n")
+    run(["./tork", "build", "--aot", "p.tork", "-o", "p3"], cwd=alone, env=aenv)
+    assert len(os.listdir(kits)) == 2, "editing a battery kept the old kit"
+    os.makedirs(os.path.join(alone, "home/src/my-project"))
+    run(["./tork", "kit", "clean"], cwd=alone, env=aenv)
+    assert os.listdir(os.path.join(alone, "home")) == ["src"]
+    assert os.listdir(os.path.join(alone, "home/src")) == ["my-project"], "kit clean removed a user's folder, or left its own"
 
     # 8c2. A .hybrid program gets its arguments and sleeps without using the CPU;
     #      its C project compiles; a .hybrid library describes itself to a host.

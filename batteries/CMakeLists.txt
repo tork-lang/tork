@@ -39,6 +39,7 @@ foreach(battery ${TORK_BATTERIES})
         COMMAND tork_std_embed ${embedded} ${battery} ${TORK_MODULE_${battery}} ${tork_sources}
         DEPENDS tork_std_embed ${tork_sources}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+      set_property(GLOBAL APPEND PROPERTY TORK_BATTERY_CHUNKS ${embedded})
     endif()
     add_library(tork_${battery} STATIC ${sources} ${embedded})
     tork_set_flags(tork_${battery})

@@ -26,11 +26,15 @@
 
 #include "tork.h"
 #include "tork2c.h"
+#include "../../../target/target.h"
 
-static int find_lib_dir_cache(const char *root, char *libdir, size_t cap)
+/* The folder of the runtime libraries for a host build: $TORK_LIB_DIR, the
+   repository's build, or an optimized kit. */
+static int find_lib_dir(const char *root, char *libdir, size_t cap)
 {
     const char *env = getenv("TORK_LIB_DIR");
     char probe[CLI_MAXPATH];
+    TorkKitPaths kit;
     if (env && *env) {
         snprintf(libdir, cap, "%s", env);
         return 1;
@@ -40,7 +44,20 @@ static int find_lib_dir_cache(const char *root, char *libdir, size_t cap)
         snprintf(libdir, cap, "%s/build/make", root);
         return 1;
     }
-    return 0;
+    if (tork_kit_ensure(root, tork_target_find(tork_target_host_id()), TORK_KIT_RELEASE_MODDING, 0, &kit) != 0)
+        return 0;
+    snprintf(libdir, cap, "%s", kit.libdir);
+    return 1;
+}
+
+/* The path of a library in libdir, which has a folder per layer or, in a kit, none. */
+static int find_lib(const char *libdir, const char *layer, const char *name, char *path, size_t cap)
+{
+    snprintf(path, cap, "%s/%s/%s", libdir, layer, name);
+    if (cli_isfile(path))
+        return 1;
+    snprintf(path, cap, "%s/%s", libdir, name);
+    return cli_isfile(path);
 }
 
 static void get_cache_root(char *out, size_t cap)
@@ -635,7 +652,7 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
         "foundation", "math", "concurrency", "testing", "logging", "inspect", "system", "io"
     };
     const char *extra_cflags = getenv("TORK_AOT_CFLAGS");
-    char libdir[CLI_MAXPATH], path[CLI_MAXPATH];
+    char path[CLI_MAXPATH];
     int no_comp = (opt->release && !opt->modding);
     ArgVec fargv = {0};
     uint32_t i;
@@ -643,10 +660,6 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
 
     if (opt->kind_lib) {
         fprintf(stderr, "tork build --aot: ftlc does not support static library archives (--kind lib); use --cc=cc\n");
-        return 2;
-    }
-    if (!find_lib_dir_cache(root, libdir, sizeof libdir)) {
-        fprintf(stderr, "tork build --aot: cannot locate built runtime chunks (run `make` or set TORK_LIB_DIR)\n");
         return 2;
     }
 
@@ -681,7 +694,7 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
     av_push_dir_cfiles(&fargv, path);
     snprintf(path, sizeof path, "%s/libtork/src/lib", root);
     av_push_dir_cfiles(&fargv, path);
-    snprintf(path, sizeof path, "%s/libtork/stdlib_table.c", libdir);
+    snprintf(path, sizeof path, "%s/build/make/libtork/stdlib_table.c", root);
     if (cli_isfile(path))
         av_push(&fargv, path);
     if (!no_comp) {
@@ -691,7 +704,7 @@ static int aot_compile_ftlc_exe(const char *cc, const char *root, const char *cd
     for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
         snprintf(path, sizeof path, "%s/batteries/%s/native", root, bats[i]);
         av_push_dir_cfiles(&fargv, path);
-        snprintf(path, sizeof path, "%s/batteries/%s/embedded.c", libdir, bats[i]);
+        snprintf(path, sizeof path, "%s/build/make/batteries/%s/embedded.c", root, bats[i]);
         if (cli_isfile(path))
             av_push(&fargv, path);
     }
@@ -731,10 +744,8 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
         cc = "cc";
     if (is_ftlc_cc(cc))
         return aot_compile_ftlc_exe(cc, root, cdir, cfiles, ncfiles, out_path, opt);
-    if (!opt->kind_lib && !find_lib_dir_cache(root, libdir, sizeof libdir)) {
-        fprintf(stderr, "tork build --aot: cannot locate built libraries (run `make` or set TORK_LIB_DIR)\n");
+    if (!opt->kind_lib && !find_lib_dir(root, libdir, sizeof libdir))
         return 2;
-    }
 
     build_base_cflags(cc, root, cdir, opt, &base_flags);
     query_cc_version(cc, cc_ver, sizeof cc_ver);
@@ -934,18 +945,17 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
         for (i = 0; i < ncfiles; i++)
             av_push(&largv, jobs[i].objpath);
 
-        snprintf(aot_lib, sizeof aot_lib, "%s/aot/libtork_aot.a", libdir);
-        if (!cli_isfile(aot_lib))
+        if (!find_lib(libdir, "aot", "libtork_aot.a", aot_lib, sizeof aot_lib))
             snprintf(aot_lib, sizeof aot_lib, "%s/toolchain/aot/runtime/tork_aot_rt.c", root);
         av_push(&largv, aot_lib);
 
         for (i = 0; i < sizeof(bats) / sizeof(bats[0]); i++) {
-            char blib[CLI_MAXPATH];
-            snprintf(blib, sizeof blib, "%s/batteries/libtork_%s.a", libdir, bats[i]);
-            if (cli_isfile(blib))
+            char name[64], blib[CLI_MAXPATH];
+            snprintf(name, sizeof name, "libtork_%s.a", bats[i]);
+            if (find_lib(libdir, "batteries", name, blib, sizeof blib))
                 av_push(&largv, blib);
         }
-        snprintf(libtork, sizeof libtork, "%s/libtork/libtork.a", libdir);
+        (void)find_lib(libdir, "libtork", "libtork.a", libtork, sizeof libtork);
         av_push(&largv, libtork);
         av_push(&largv, "-lm");
         av_push(&largv, "-lpthread");

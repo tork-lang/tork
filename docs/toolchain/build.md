@@ -153,8 +153,13 @@ emitted shard C, and headers, compiling only cache misses in parallel. Run
 
 `--aot` honors `-O 0|1|2` and `--strip`, and rejects bytecode-only flags
 (`--c-array`, `--profile`, `--encrypt`). When linking locally, `tork` resolves
-the static libraries from a matching target kit under `$TORK_HOME/kits/`,
-`$TORK_LIB_DIR`, or relative to the `tork` binary's build directory.
+the static libraries from `$TORK_LIB_DIR`, the `tork` binary's build directory,
+or a target kit under `$TORK_HOME/kits/`, which it builds when missing
+([Where the runtime comes from](aot.md#where-the-runtime-comes-from)).
+
+Flags that only affect AOT builds (`--release`, `--modding`, `--kind`, `--cc`,
+`--backend`, `--extern-header`, `--no-specialize`, `--interrupts`, `--shards`,
+`--no-cache`, `--keep-c`) are an error without `--aot`.
 
 ### Multi-target toolchains and kits
 

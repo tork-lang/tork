@@ -1518,9 +1518,22 @@ static int buildfile(const char *file, const char *out, const BuildOpt *fb)
     return ok ? 0 : 1;
 }
 
+/* Whether a flag only affects AOT builds; with --target and --emit-c, which
+   turn them on, these are all of them. */
+static int aot_only_flag(const char *arg)
+{
+    static const char *const names[] = {"--release", "--modding", "--kind", "--cc", "--backend", "--extern-header",
+                                        "--no-specialize", "--interrupts", "--shards", "--no-cache", "--keep-c"};
+    size_t i, n = strcspn(arg, "=");
+    for (i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strlen(names[i]) == n && strncmp(arg, names[i], n) == 0)
+            return 1;
+    return 0;
+}
+
 int cmd_build(int argc, char **argv)
 {
-    const char *file = NULL, *out = NULL;
+    const char *file = NULL, *out = NULL, *aot_flag = NULL;
     int i, status = 0, aot = 0;
     BuildOpt fb;
     AotBuildOpt aopt;
@@ -1531,6 +1544,8 @@ int cmd_build(int argc, char **argv)
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--bytecode") == 0)
             continue;
+        if (aot_flag == NULL && aot_only_flag(argv[i]))
+            aot_flag = argv[i];
         if (strcmp(argv[i], "--aot") == 0)
             aot = 1;
         else if (strcmp(argv[i], "--emit-c") == 0 && i + 1 < argc) {
@@ -1677,16 +1692,8 @@ int cmd_build(int argc, char **argv)
             return 2;
         }
     }
-    if (!aot && (aopt.kind_lib || aopt.kind != 0)) {
-        fprintf(stderr, "tork build: --kind requires --aot\n");
-        return 2;
-    }
-    if (!aot && aopt.cc != NULL) {
-        fprintf(stderr, "tork build: --cc requires --aot\n");
-        return 2;
-    }
-    if (!aot && aopt.backend != NULL) {
-        fprintf(stderr, "tork build: --backend requires --aot\n");
+    if (!aot && aot_flag != NULL) {
+        fprintf(stderr, "tork build: %.*s requires --aot\n", (int)strcspn(aot_flag, "="), aot_flag);
         return 2;
     }
     if (aot && aopt.backend != NULL && !aot_backend_find(aopt.backend)) {

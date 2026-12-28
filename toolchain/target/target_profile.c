@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "target.h"
+#include "srcfiles.h"
 
 static const TorkTargetProfile TARGET_PROFILES[] = {
     {
@@ -100,15 +101,15 @@ static const TorkTargetProfile TARGET_PROFILES[] = {
         "windows-x64", "windows", "x64", "msvc", 0, {NULL, NULL},
         ".exe", "", ".lib", "", ".dll",
         "", "",
-        TORK_KM_EXE | TORK_KM_LIB | TORK_KM_SHARED,
-        TORK_KIND_EXE, 1, "Windows x86_64"
+        0,
+        TORK_KIND_EXE, 0, "Windows x86_64"
     },
     {
         "windows-arm64", "windows", "arm64", "msvc", 0, {NULL, NULL},
         ".exe", "", ".lib", "", ".dll",
         "", "",
-        TORK_KM_EXE | TORK_KM_LIB | TORK_KM_SHARED,
-        TORK_KIND_EXE, 1, "Windows ARM64"
+        0,
+        TORK_KIND_EXE, 0, "Windows ARM64"
     },
     {
         "web-wasm32", "web", "wasm32", "emscripten", 0, {NULL, NULL},
@@ -137,6 +138,11 @@ const TorkTargetProfile *tork_target_at(size_t idx)
     if (idx >= tork_target_count())
         return NULL;
     return &TARGET_PROFILES[idx];
+}
+
+int tork_target_supported(const TorkTargetProfile *p)
+{
+    return p->kinds_mask != 0;
 }
 
 const TorkTargetProfile *tork_target_find(const char *id)
@@ -223,10 +229,92 @@ void tork_home_dir(char *out, size_t cap)
     snprintf(out, cap, ".tork");
 }
 
+/* A repository AOT builds can use: one `make` has built, with the generated sources. */
+static int is_source_tree(const char *dir)
+{
+    char probe[CLI_MAXPATH];
+    snprintf(probe, sizeof probe, "%s/build/make/libtork/stdlib_table.c", dir);
+    return cli_isfile(probe);
+}
+
+void tork_rm_tree(const char *dir)
+{
+    int n = 0, i;
+    char **names = cli_listdir(dir, &n);
+    for (i = 0; names && i < n; i++) {
+        char p[CLI_MAXPATH];
+        snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+        if (cli_isdir(p))
+            tork_rm_tree(p);
+        else
+            (void)remove(p);
+    }
+    cli_freelist(names, n);
+    (void)remove(dir);
+}
+
+/* Writes the embedded sources to $TORK_HOME/src/<version>-<hash>, once. The
+   folder appears complete, by a rename, so parallel builds can share it. */
+static int unpack_sources(char *root, size_t cap)
+{
+    char home[CLI_MAXPATH], tmp[CLI_MAXPATH], path[CLI_MAXPATH], *sl;
+    const TorkSrcFile *f;
+    if (tork_src_files[0].path == NULL)
+        return 0;
+    tork_home_dir(home, sizeof home);
+    snprintf(root, cap, "%s/src/%s-%s", home, TORK_VERSION, tork_src_hash);
+    if (is_source_tree(root))
+        return 1;
+    snprintf(tmp, sizeof tmp, "%s.tmp%d", root, cli_pid());
+    for (f = tork_src_files; f->path; f++) {
+        snprintf(path, sizeof path, "%s/%s", tmp, f->path);
+        sl = strrchr(path, '/');
+        *sl = '\0';
+        if (!cli_mkdirs(path))
+            break;
+        *sl = '/';
+        if (!cli_writefile(path, f->data, f->len))
+            break;
+    }
+    if (f->path == NULL && (rename(tmp, root) == 0 || is_source_tree(root))) {
+        if (cli_isdir(tmp))
+            tork_rm_tree(tmp);
+        return 1;
+    }
+    fprintf(stderr, "tork: cannot write the runtime sources to %s\n", root);
+    tork_rm_tree(tmp);
+    return 0;
+}
+
+/* Removes the unpacked sources, <version>-<16 hex digits>[.tmp<pid>], and
+   nothing else: $TORK_HOME may be a folder with a src of the user's own. */
+void tork_clean_sources(void)
+{
+    char home[CLI_MAXPATH], dir[CLI_MAXPATH], path[CLI_MAXPATH];
+    int n = 0, i;
+    char **names;
+    tork_home_dir(home, sizeof home);
+    snprintf(dir, sizeof dir, "%s/src", home);
+    names = cli_isdir(dir) ? cli_listdir(dir, &n) : NULL;
+    for (i = 0; names && i < n; i++) {
+        const char *hash = strrchr(names[i], '-');
+        size_t len = hash ? strspn(hash + 1, "0123456789abcdef") : 0;
+        if (len != 16 || (hash[17] != '\0' && strncmp(hash + 17, ".tmp", 4) != 0))
+            continue;
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        if (cli_isdir(path))
+            tork_rm_tree(path);
+    }
+    if (names) {
+        cli_freelist(names, n);
+        (void)remove(dir); /* only when empty */
+    }
+}
+
 int tork_find_repo_root(char *root, size_t cap)
 {
     const char *env = getenv("TORK_REPO_ROOT");
-    char real[CLI_MAXPATH], probe[CLI_MAXPATH], *sl;
+    char real[CLI_MAXPATH], *sl;
     if (env && *env) {
         snprintf(root, cap, "%s", env);
         return 1;
@@ -238,16 +326,18 @@ int tork_find_repo_root(char *root, size_t cap)
             if (!sl)
                 break;
             *sl = '\0';
-            snprintf(probe, sizeof probe, "%s/libtork/include/tork.h", real);
-            if (cli_isfile(probe)) {
+            if (is_source_tree(real)) {
                 snprintf(root, cap, "%s", real);
                 return 1;
             }
         }
     }
-    if (cli_isfile("libtork/include/tork.h")) {
+    if (is_source_tree(".")) {
         snprintf(root, cap, ".");
         return 1;
     }
+    if (unpack_sources(root, cap))
+        return 1;
+    root[0] = '\0';
     return 0;
 }

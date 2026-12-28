@@ -130,6 +130,11 @@ static char **export_names(const AotBuildUnit *unit)
 static int tork2c_validate_opt(const AotBuildOpt *opt, char *err, size_t errcap)
 {
     TorkBuildKind ekind = effective_kind(opt);
+    const TorkTargetProfile *p = tork_target_find(opt->target && opt->target[0] ? opt->target : tork_target_host_id());
+    if (!opt->emit_c && p && !tork_target_supported(p)) {
+        snprintf(err, errcap, "target '%s' is not supported yet; --emit-c writes the C sources", p->id);
+        return 0;
+    }
     if (!opt->emit_c && is_ftlc_opt(opt) &&
         (ekind != TORK_KIND_EXE || (opt->target && opt->target[0]) || opt->nhybrid_targets > 0)) {
         snprintf(err, errcap,

@@ -134,6 +134,15 @@ jobs:
           test "$("$TORK" run --bytecode build/release-smoke/ok.tkb)" = "4"
           "$TORK" test --check-contracts batteries/foundation/tests batteries/io/tests
 
+      - name: Smoke test AOT from the binary alone
+        if: ${{ !matrix.is_win && !matrix.cross_x64 }}
+        run: |
+          DIR="$(mktemp -d)"
+          cp build/cmake-release/toolchain/tork build/release-smoke/ok.tork "$DIR"
+          cd "$DIR"
+          TORK_HOME="$DIR/home" ./tork build --aot ok.tork -o ok
+          test "$(./ok)" = "4"
+
       - name: Smoke test native binary (Windows)
         if: matrix.is_win
         shell: pwsh
