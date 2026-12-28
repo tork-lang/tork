@@ -771,6 +771,15 @@ static int scan_is_int_k(const tkt_TirConst *kc)
     return 0;
 }
 
+/* Zeroes the entries [from, end) of a register table, up to maxregs. */
+static void clear_regs(uint8_t *tab, uint32_t from, uint32_t end, uint8_t maxregs)
+{
+    if (end > maxregs)
+        end = maxregs;
+    if (from < end)
+        memset(tab + from, 0, end - from);
+}
+
 /* Pre-scan local non-escaping TNEW numeric arrays (`var t = [:]`, `var perm = [:]`),
    local non-escaping string arrays (`var parts = [:]`, `var strs = [:]`, `var f = [:]`),
    local non-escaping numeric/string hash maps (`var h = [:]`, `var m = [:]`),
@@ -1140,24 +1149,26 @@ static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto 
             break;
         case TKT_TIROP_RET: {
             uint32_t rend = (in->b == 0) ? p->maxregs : (uint32_t)in->a + (uint32_t)in->b - 1u;
-            for (r = in->a; r < rend && r < p->maxregs; r++)
-                cand[r] = scand[r] = nm_cand[r] = sm_cand[r] = str_tab[r] = 0;
+            clear_regs(cand, in->a, rend, p->maxregs);
+            clear_regs(scand, in->a, rend, p->maxregs);
+            clear_regs(nm_cand, in->a, rend, p->maxregs);
+            clear_regs(sm_cand, in->a, rend, p->maxregs);
+            clear_regs(str_tab, in->a, rend, p->maxregs);
             break;
         }
         case TKT_TIROP_CALL: {
             uint8_t fn_k = rkind[in->a];
             uint8_t arg0_k = ((uint32_t)in->a + 1u < 256u) ? rkind[in->a + 1u] : 0;
             uint32_t aend = (in->b == 0) ? p->maxregs : (uint32_t)in->a + (uint32_t)in->b;
-            for (r = in->a; r < aend && r < p->maxregs; r++)
-                cand[r] = scand[r] = nm_cand[r] = sm_cand[r] = str_tab[r] = 0;
+            clear_regs(cand, in->a, aend, p->maxregs);
+            clear_regs(scand, in->a, aend, p->maxregs);
+            clear_regs(nm_cand, in->a, aend, p->maxregs);
+            clear_regs(sm_cand, in->a, aend, p->maxregs);
+            clear_regs(str_tab, in->a, aend, p->maxregs);
             if (in->c == 0) {
-                for (r = in->a; r < p->maxregs; r++) rkind[r] = 0;
+                clear_regs(rkind, in->a, p->maxregs, p->maxregs);
             } else {
-                uint32_t rend = (uint32_t)in->a + (uint32_t)in->c - 1u;
-                if (rend > p->maxregs)
-                    rend = p->maxregs;
-                if (rend > in->a)
-                    memset(rkind + in->a, 0, rend - in->a);
+                clear_regs(rkind, in->a, (uint32_t)in->a + (uint32_t)in->c - 1u, p->maxregs);
                 if (in->c == 2 && fn_k == 5)
                     rkind[in->a] = 4; /* String.format / String.bytes returns String */
                 else if (in->c == 2 && fn_k == 8 && in->b == 3 && arg0_k == 7 && !captured[in->a])
