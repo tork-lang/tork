@@ -208,12 +208,13 @@ static const tkt_TirLoop *find_loop_by_latch(const tkt_TirProto *p, uint32_t bi,
 
 static void emit_loop_decls(Buf *b, const tkt_TirProto *p)
 {
-    uint8_t seen_il[256], seen_pd[256], seen_ai[256], seen_sb[256];
+    uint8_t seen_il[256], seen_pd[256], seen_ai[256], seen_sb[256], seen_bc[256];
     uint32_t i, k;
     memset(seen_il, 0, sizeof seen_il);
     memset(seen_pd, 0, sizeof seen_pd);
     memset(seen_ai, 0, sizeof seen_ai);
     memset(seen_sb, 0, sizeof seen_sb);
+    memset(seen_bc, 0, sizeof seen_bc);
 
     for (i = 0; i < p->nloops; i++) {
         const tkt_TirLoop *lp = &p->loops[i];
@@ -223,6 +224,10 @@ static void emit_loop_decls(Buf *b, const tkt_TirProto *p)
                   (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
             emitf(b, "    (void)_il_%u; (void)_ih_%u;\n",
                   (unsigned)lp->idx_reg, (unsigned)lp->idx_reg);
+        }
+        if (lp->nbce > 0 && !seen_bc[lp->idx_reg]) {
+            seen_bc[lp->idx_reg] = 1;
+            emitf(b, "    tka_LoopEnd _le_%u = {0, 0, 0};\n", (unsigned)lp->idx_reg);
         }
         if (lp->str_acc_ok && !seen_sb[lp->str_acc_reg]) {
             seen_sb[lp->str_acc_reg] = 1;
@@ -596,6 +601,38 @@ static void emit_packed_elem_lval(Buf *b, const tkt_TirModule *m, const tkt_TirP
     emitf(b, "]");
 }
 
+/* A read past the end whose result the next instruction, a JNIL or JNNIL that
+   ends block bi, tests: goes where nil goes. */
+static void emit_nil_branch(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p, uint32_t bi, const tkt_TirInst *in)
+{
+    const tkt_TirInst *test = in + 1;
+    int64_t to = test->op == TKT_TIROP_JNIL ? test->imm : (int64_t)bi + 1;
+    int zbase = tkt_packed_is_zero_based(in->struct_id);
+    if (in->nil_read != TKT_TIR_NIL_BRANCH)
+        return;
+    emitf(b, "    if (!tka_packed_has(");
+    emit_pa_expr(b, m, p, in->b, in->struct_id);
+    emitf(b, ", ");
+    if (in->op == TKT_TIROP_TGETN)
+        emitf(b, "%u.0", (unsigned)in->c + 1u);
+    else if (p->has_fast_abi && scalar_mask_has(p, in->c, TKT_TIR_INT) && !scalar_mask_has(p, in->c, TKT_TIR_DOUBLE))
+        emitf(b, "(double)i_r%u", (unsigned)in->c);
+    else if (p->reg_is_unboxed[in->c] && p->reg_ty[in->c] == TKT_TIR_INT)
+        emitf(b, "(double)i_r%u", (unsigned)in->c);
+    else
+        emit_read_scalar(b, p, in->c, TKT_TIR_DOUBLE);
+    emitf(b, "%s)) goto bb_%u;\n", zbase ? " + 1.0" : "", (unsigned)to);
+}
+
+/* Whether instruction gidx tests a struct that emit_nil_branch tested. */
+static int nil_was_tested(const tkt_TirProto *p, uint32_t gidx)
+{
+    const tkt_TirInst *load = gidx ? &p->insts[gidx - 1u] : NULL;
+    if (!load || load->nil_read != TKT_TIR_NIL_BRANCH || load->ty != TKT_TIR_STRUCT || load->struct_id < 0)
+        return 0;
+    return load->struct_id < 64 && (p->reg_ptr_mask[load->a] & (1ULL << (unsigned)load->struct_id));
+}
+
 /* Fetches again each element pointer that instruction gidx uses, when the
    array may have been resized since it was fetched. */
 static void emit_refetch(Buf *b, const tkt_TirModule *m, const tkt_TirProto *p, uint32_t gidx)
@@ -935,22 +972,27 @@ static void emit_rforprep_loop(Buf *b, const tkt_TirProto *p, const tkt_TirInst 
                   (unsigned)ar, (unsigned)ar, (unsigned)ar);
         }
     }
+    /* A loop that runs past the end of an array stops there, and its latch
+       raises the error: what the loop did until then stays done. */
+    if (lp->nbce > 0)
+        emitf(b, "    _le_%u.line = 0;\n", (unsigned)in->a);
     for (k = 0; k < lp->nbce; k++) {
         const tkt_TirLoopBce *bc = &lp->bce[k];
         if (bc->kind == 1u) {
-            emitf(b, "    if (tki_unlikely(_il_%u < 1 || (uint64_t)_ih_%u > (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _il_%u < 1 ? (double)_il_%u : (double)_ih_%u, _pl_%u, %uU);\n",
+            emitf(b, "    if (tki_unlikely(_il_%u < 1 || (uint64_t)_ih_%u > (uint64_t)_pl_%u)) tka_loop_end(L, &_le_%u, _il_%u, &_ih_%u, 0, _pl_%u, %uU);\n",
                   (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
                   (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
         } else if (bc->kind == 3u) {
-            emitf(b, "    if (tki_unlikely(_il_%u < 0 || (uint64_t)_ih_%u >= (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _il_%u < 0 ? (double)_il_%u : (double)_ih_%u, _pl_%u, %uU);\n",
+            emitf(b, "    if (tki_unlikely(_il_%u < 0 || (uint64_t)_ih_%u >= (uint64_t)_pl_%u)) tka_loop_end0(L, &_le_%u, _il_%u, &_ih_%u, _pl_%u, %uU);\n",
                   (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
                   (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
         } else if (bc->kind == 2u) {
             emitf(b, "    { double _rd = ");
             emit_read_scalar(b, p, bc->row_reg, TKT_TIR_DOUBLE);
-            emitf(b, "; int64_t _br = (int64_t)_rd; if (tki_unlikely(_rd < -4503599627370496.0 || _rd > 4503599627370496.0 || (double)_br != _rd || _br + _il_%u < 0 || (uint64_t)(_br + _ih_%u) >= (uint64_t)_pl_%u)) tka_packed_bounds_err(L, _rd + (double)_il_%u + 1.0, _pl_%u, %uU); }\n",
+            emitf(b, "; int64_t _br = (int64_t)_rd; if (tki_unlikely(_rd < -4503599627370496.0 || _rd > 4503599627370496.0 || (double)_br != _rd)) tka_packed_bounds_err(L, _rd + (double)_il_%u + 1.0, _pl_%u, %uU); if (tki_unlikely(_br + _il_%u < 0 || (uint64_t)(_br + _ih_%u) >= (uint64_t)_pl_%u)) tka_loop_end(L, &_le_%u, _il_%u, &_ih_%u, _br + 1, _pl_%u, %uU); }\n",
+                  (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line,
                   (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
-                  (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
+                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
         }
     }
     if (lp->int_acc_ok)
@@ -1203,6 +1245,8 @@ static uint8_t *compute_bb_used(const tkt_TirProto *p)
         const tkt_TirBlock *blk = &p->blocks[bi];
         for (ii = 0; ii < blk->ninsts; ii++) {
             const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
+            if (in->op == TKT_TIROP_JNNIL && ii > 0 && in[-1].nil_read == TKT_TIR_NIL_BRANCH)
+                bb_used[bi + 1u] = 1;
             switch (in->op) {
             case TKT_TIROP_KBOOL:
                 if (in->c != 0 && in->imm >= 0 && (uint32_t)in->imm < p->nblocks)
@@ -1767,10 +1811,12 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 break;
             case TKT_TIROP_TGET:
                 if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
+                    emit_nil_branch(b, m, p, bi, in);
                     emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
                     emit_packed_elem_lval(b, m, p, gidx, in);
                     emitf(b, ";\n");
                 } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    emit_nil_branch(b, m, p, bi, in);
                     emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
                     emit_packed_elem_lval(b, m, p, gidx, in);
                     emitf(b, ";\n");
@@ -1778,10 +1824,12 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 break;
             case TKT_TIROP_TGETN:
                 if (in->ty == TKT_TIR_STRUCT && in->struct_id >= 0) {
+                    emit_nil_branch(b, m, p, bi, in);
                     emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
                     emit_packed_elem_lval(b, m, p, gidx, in);
                     emitf(b, ";\n");
                 } else if (tkt_packed_is_scalar(in->struct_id)) {
+                    emit_nil_branch(b, m, p, bi, in);
                     emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
                     emit_packed_elem_lval(b, m, p, gidx, in);
                     emitf(b, ";\n");
@@ -1986,16 +2034,22 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                     emitf(b, "    if (!b_r%u) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
                 else if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
                     emitf(b, "    if (tki_isfalse(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
+                else
+                    emitf(b, "    if (0) goto bb_%d; /* never false */\n", (int)in->imm);
                 break;
             case TKT_TIROP_JNIL:
                 if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
                     emitf(b, "    if (tki_isnil(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
+                else
+                    emitf(b, "    if (0) goto bb_%d; /* never nil */\n", (int)in->imm);
                 break;
             case TKT_TIROP_JNNIL:
                 if (is_tkval_ty(in->ty) && val_slot[in->a] >= 0)
                     emitf(b, "    if (!tki_isnil(&L->stack[_top0 + %d])) goto bb_%d;\n", val_slot[in->a], (int)in->imm);
                 else
                     emitf(b, "    goto bb_%d;\n", (int)in->imm);
+                if (ii > 0 && in[-1].nil_read == TKT_TIR_NIL_BRANCH)
+                    emitf(b, "    goto bb_%u;\n", (unsigned)bi + 1u);
                 break;
             case TKT_TIROP_JEQ:
             case TKT_TIROP_JNE:
@@ -2058,6 +2112,8 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                 if (lp && lp->is_int_ind) {
                     emitf(b, "    if (tki_likely(++_il_%u <= _ih_%u)) { d_r%u = (double)_il_%u; goto bb_%d; }\n",
                           (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (int)in->imm);
+                    if (lp->nbce > 0)
+                        emitf(b, "    if (tki_unlikely(_le_%u.line)) tka_loop_end_err(L, &_le_%u);\n", (unsigned)in->a, (unsigned)in->a);
                 } else {
                     emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
                     emitf(b, "    if (tki_likely(d_r%u %s d_r%u)) goto bb_%d;\n",
@@ -2983,10 +3039,12 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 case TKT_TIROP_TGET:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
+                        emit_nil_branch(b, m, pe, bi, in);
                         emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
                         emit_packed_elem_lval(b, m, pe, gidx, in);
                         emitf(b, ";\n");
                     } else if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        emit_nil_branch(b, m, pe, bi, in);
                         if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty) {
                             emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
                             emit_packed_elem_lval(b, m, pe, gidx, in);
@@ -3229,12 +3287,14 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                 case TKT_TIROP_TGETN:
                     if (allow_unbox_op && in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 && in->struct_id < 64 &&
                         (pe->reg_ptr_mask[in->a] & (1ULL << (unsigned)in->struct_id))) {
+                        emit_nil_branch(b, m, pe, bi, in);
                         emitf(b, "    p%d_r%u = &", (int)in->struct_id, (unsigned)in->a);
                         emit_packed_elem_lval(b, m, pe, gidx, in);
                         emitf(b, ";\n");
                         break;
                     }
                     if (allow_unbox_op && tkt_packed_is_scalar(in->struct_id)) {
+                        emit_nil_branch(b, m, pe, bi, in);
                         if (pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == in->ty) {
                             emitf(b, "    %s%u = ", reg_prefix(in->ty), (unsigned)in->a);
                             emit_packed_elem_lval(b, m, pe, gidx, in);
@@ -4117,19 +4177,25 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     if (pe->reg_is_unboxed[in->a]) {
                         if (pe->reg_ty[in->a] == TKT_TIR_BOOL)
                             emitf(b, "    if (!b_r%u) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                        else
+                            emitf(b, "    if (0) goto bb_%d; /* never false */\n", (int)in->imm);
                     } else {
                         emitf(b, "    if (tki_isfalse(base + %u)) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
                     }
                     break;
                 case TKT_TIROP_JNIL:
-                    if (!pe->reg_is_unboxed[in->a])
+                    if (!pe->reg_is_unboxed[in->a] && !(allow_unbox_op && nil_was_tested(pe, gidx)))
                         emitf(b, "    if (tki_isnil(base + %u)) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                    else
+                        emitf(b, "    if (0) goto bb_%d; /* never nil */\n", (int)in->imm);
                     break;
                 case TKT_TIROP_JNNIL:
-                    if (pe->reg_is_unboxed[in->a])
+                    if (pe->reg_is_unboxed[in->a] || (allow_unbox_op && nil_was_tested(pe, gidx)))
                         emitf(b, "    goto bb_%d;\n", (int)in->imm);
                     else
                         emitf(b, "    if (!tki_isnil(base + %u)) goto bb_%d;\n", (unsigned)in->a, (int)in->imm);
+                    if (ii > 0 && in[-1].nil_read == TKT_TIR_NIL_BRANCH)
+                        emitf(b, "    goto bb_%u;\n", (unsigned)bi + 1u);
                     break;
                 case TKT_TIROP_JEQ: case TKT_TIROP_JNE:
                 case TKT_TIROP_JLT: case TKT_TIROP_JLE:
@@ -4328,6 +4394,8 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         emitf(b, "        }\n");
                     }
                     emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
+                    if (lp && lp->is_int_ind && lp->nbce > 0)
+                        emitf(b, "    if (tki_unlikely(_le_%u.line)) tka_loop_end_err(L, &_le_%u);\n", (unsigned)in->a, (unsigned)in->a);
                     if (lp && lp->str_acc_ok) {
                         emitf(b, "    if (_sba_%u) { tka_strbuf_finish(L, &_sb_%u, base + %u); base = L->stack + L->ci->base; _sba_%u = 0; }\n",
                               (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg,

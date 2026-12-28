@@ -230,6 +230,14 @@ typedef enum tkt_TirCopyKind {
     TKT_TIR_COPY_FLAT    /* a known flat struct: C assignment */
 } tkt_TirCopyKind;
 
+/* What a read from an array does when it is past the end and the code tests
+   its result (docs/toolchain/aot.md). */
+typedef enum tkt_TirNilRead {
+    TKT_TIR_NIL_NONE,    /* not tested: an error in a packed array */
+    TKT_TIR_NIL_BRANCH,  /* tested by the next instruction, a JNIL or JNNIL: go where nil goes */
+    TKT_TIR_NIL_VALUE    /* tested later: the result stays untyped */
+} tkt_TirNilRead;
+
 typedef struct tkt_TirInst {
     uint16_t op;         /* tkt_TirOp */
     uint8_t  ty;         /* tkt_TirTypeKind of result (or operand for cmp/loops) */
@@ -249,6 +257,7 @@ typedef struct tkt_TirInst {
     uint8_t  copy;         /* COPY, TGETC, TGETNC, TGETFC: R(a) is then copied if it is a struct (docs/language/types.md#struct) */
     uint8_t  copy_kind;    /* tkt_TirCopyKind, by the specializer */
     int16_t  copy_sid;     /* TKT_TIR_COPY_FLAT: the struct copied; TOBJ, TSETF: the struct whose type table is R(b), R(a) */
+    uint8_t  nil_read;     /* tkt_TirNilRead of TGET, TGETN */
     uint8_t  struct_is_ptr;/* 1 if TGETF/TSETF receiver is a struct pointer (*p_rN), 0 if value (s_rN) */
 } tkt_TirInst;
 
@@ -300,7 +309,7 @@ typedef struct tkt_TirLoop {
     int16_t  inv_sids[8];    /* struct_id or TKT_PACKED_SID_* */
     uint8_t  inv_written[8]; /* 1 if written inside loop */
     uint8_t  nbce;           /* number of preheader BCE guards */
-    tkt_TirLoopBce bce[8];   /* preheader BCE checks */
+    tkt_TirLoopBce bce[8];   /* preheader BCE checks, in the order the loop reads */
 } tkt_TirLoop;
 
 typedef struct tkt_TirProto {

@@ -1828,6 +1828,38 @@ static int packed_mt_removelast(tk_State *L)
     return 1;
 }
 
+/* The loop reads R(i) + add of an array of len elements, for i in from...*to. */
+void tka_loop_end(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, int64_t add, uint32_t len, uint32_t line)
+{
+    int64_t last = (int64_t)len - add;
+    if (from + add < 1 || from > last)
+        tka_packed_bounds_err(L, (double)(from + add), len, line);
+    if (*to <= last)
+        return;
+    *to = last;
+    e->idx = (double)(last + 1 + add);
+    e->len = len;
+    e->line = line ? line : UINT32_MAX;
+}
+
+/* The same for an array that counts from 0. */
+void tka_loop_end0(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, uint32_t len, uint32_t line)
+{
+    if (from < 0 || from >= (int64_t)len)
+        tka_packed_bounds_err(L, (double)from, len, line);
+    if (*to < (int64_t)len)
+        return;
+    *to = (int64_t)len - 1;
+    e->idx = (double)len;
+    e->len = len;
+    e->line = line ? line : UINT32_MAX;
+}
+
+void tka_loop_end_err(tk_State *L, const tka_LoopEnd *e)
+{
+    tka_packed_bounds_err(L, e->idx, e->len, e->line == UINT32_MAX ? 0 : e->line);
+}
+
 static int packed_mt_index(tk_State *L)
 {
     tka_PackedArr *pa = check_packed_arg(L, 1);
@@ -1864,14 +1896,13 @@ static int packed_mt_newindex(tk_State *L)
     uint32_t i = (uint32_t)((int64_t)idx - 1);
     if (idx < 1.0 || (double)(i + 1u) != idx || i > pa->len)
         tka_packed_bounds_err(L, idx, pa->len, 0);
-    if (i == pa->len) {
-        if (pa->len == pa->cap)
-            tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
-        pa->len++;
-    }
+    if (i == pa->cap)
+        tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
     if (!pa->ops || !pa->ops->unbox_elem ||
         !pa->ops->unbox_elem(L, 3, (uint8_t *)pa->data + (size_t)i * pa->elem_size))
         tkL_argerror(L, 3, "incompatible value for packed array");
+    if (i == pa->len)
+        pa->len++;
     return 0;
 }
 
@@ -2183,7 +2214,9 @@ int tka_fmt_fixed(char *dst, size_t cap, double d, int prec)
         double scaled = ad * pow10d[prec];
         double fl = floor(scaled);
         double frac = scaled - fl;
-        if (tki_likely(fabs(frac - 0.5) > 1e-7)) {
+        /* The product is rounded: near a half, or where a Double has few
+           digits left after the point, it may round the other way. */
+        if (tki_likely(scaled < 68719476736.0 && fabs(frac - 0.5) > 1e-4)) {
             uint64_t rounded = (uint64_t)(fl + (frac >= 0.5 ? 1.0 : 0.0));
             uint64_t scale = pow10u[prec];
             uint64_t ip = rounded / scale;
@@ -2238,6 +2271,7 @@ tka_PackedStrArr *tka_strarr_new(tk_State *L, uint8_t dst_reg)
     sa->buf = NULL;
     sa->blen = 0;
     sa->bcap = 0;
+    sa->live = 0;
     sa->ordered = 1;
     L->stack[L->ci->base + dst_reg] = *(L->top - 1);
     L->top = top_save;
@@ -2286,6 +2320,32 @@ static inline uint64_t strspan_prefix(const char *s, uint32_t len)
     return p;
 }
 
+/* Drops the text no element uses any more. */
+static void strarr_compact(tk_State *L, tka_PackedStrArr *sa)
+{
+    size_t nc = sa->live * 2u + 4096u, n = 0;
+    char *nb = (char *)malloc(nc);
+    uint32_t i;
+    if (!nb)
+        tki_throw(L, TK_ERRMEM);
+    sa->ordered = 1;
+    for (i = 0; i < sa->len; i++) {
+        tka_StrSpan *sp = &sa->spans[i];
+        if (sp->off == 0xFFFFFFFFu) {
+            sa->ordered = 0;
+            continue;
+        }
+        if (sp->len > 0)
+            memcpy(nb + n, sa->buf + sp->off, sp->len);
+        sp->off = (uint32_t)n;
+        n += sp->len;
+    }
+    free(sa->buf);
+    sa->buf = nb;
+    sa->bcap = nc;
+    sa->blen = sa->live = n;
+}
+
 void tka_strarr_commit(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint32_t off, uint32_t len)
 {
     tka_StrSpan *sp;
@@ -2298,6 +2358,7 @@ void tka_strarr_commit(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint32_t
     } else if ((uint32_t)(idx1 - 1) < sa->len) {
         sa->ordered = 0;
         sp = &sa->spans[idx1 - 1];
+        sa->live -= sp->len;
     } else {
         uint32_t ni = (uint32_t)idx1;
         uint32_t k;
@@ -2315,6 +2376,11 @@ void tka_strarr_commit(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint32_t
     sp->off = off;
     sp->len = len;
     sp->prefix = (len > 0) ? strspan_prefix(sa->buf + off, len) : 0ULL;
+    sa->live += len;
+    if (tki_unlikely(sa->blen > 65536u && sa->blen / 4u > sa->live))
+        strarr_compact(L, sa);
+    if (tki_unlikely(sa->blen >= 0xFFFFFFFFu))
+        tki_throw(L, TK_ERRMEM); /* offsets have 32 bits */
 }
 
 void tka_strarr_set_str(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, const tk_Value *v)
@@ -2329,6 +2395,7 @@ void tka_strarr_set_str(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, const t
         tka_strarr_commit(L, sa, idx1, off, s->len);
     } else if (v->tag == TKI_TNIL) {
         if (idx1 >= 1 && (uint64_t)(idx1 - 1) < (uint64_t)sa->len) {
+            sa->live -= sa->spans[idx1 - 1].len;
             sa->spans[idx1 - 1].off = 0xFFFFFFFFu;
             sa->spans[idx1 - 1].len = 0;
             sa->spans[idx1 - 1].prefix = 0;

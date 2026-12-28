@@ -569,7 +569,7 @@ static int is_struct_method(const tkt_TirModule *m, uint32_t pid)
 }
 
 /* Whether TSET's key is #array + 1, computed just before it in this block. */
-static int key_is_append(const tkt_TirProto *p, uint32_t first, uint32_t gidx)
+int aot_key_is_append(const tkt_TirProto *p, uint32_t first, uint32_t gidx)
 {
     const tkt_TirInst *in = &p->insts[gidx];
     uint32_t k;
@@ -922,6 +922,10 @@ static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto 
                 rkind[in->a] = 2;
             break;
         case TKT_TIROP_TGET:
+            if (in->nil_read == TKT_TIR_NIL_VALUE) {
+                cand[in->b] = 0;
+                bad_scalar[in->b] = 1;
+            }
             cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
             if (cand[in->b]) {
                 if (rkind[in->c] != 1) {
@@ -949,6 +953,10 @@ static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto 
                 rkind[in->a] = cand[in->b] ? 2 : 0;
             break;
         case TKT_TIROP_TGETN:
+            if (in->nil_read == TKT_TIR_NIL_VALUE) {
+                cand[in->b] = 0;
+                bad_scalar[in->b] = 1;
+            }
             cand[in->a] = scand[in->a] = nm_cand[in->a] = sm_cand[in->a] = str_tab[in->a] = 0;
             nm_cand[in->b] = sm_cand[in->b] = 0;
             rkind[in->a] = str_tab[in->b] ? 6 : (cand[in->b] ? 2 : 0);
@@ -1077,7 +1085,10 @@ static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto 
                         ok_smethod = 1;
                     }
                 } else if (ms->len == 6 && memcmp(ms->data, "joined", 6) == 0) {
-                    ok_smethod = 1;
+                    uint32_t k = i + 1; /* only a call for one result has a direct form */
+                    while (k < p->ninsts && !(p->insts[k].op == TKT_TIROP_CALL && p->insts[k].a == in->a))
+                        k++;
+                    ok_smethod = k < p->ninsts && p->insts[k].c == 2;
                 }
             }
             if (!ok_method) {
@@ -1898,6 +1909,133 @@ static void live_before(const tkt_TirModule *m, const tkt_TirProto *p, const tkt
     }
 }
 
+/* The successors of block b, the targets of a jump table included. */
+static uint32_t block_succs(const tkt_TirProto *p, uint32_t b, uint32_t i, int64_t *to)
+{
+    const tkt_TirBlock *blk = &p->blocks[b];
+    const tkt_TirInst *last = blk->ninsts ? &p->insts[blk->first_inst + blk->ninsts - 1u] : NULL;
+    *to = -1;
+    if (i < 2)
+        *to = i ? blk->succ1 : blk->succ0;
+    else if (last && last->op == TKT_TIROP_JTABLE && i - 2u < p->consts[last->imm].u.jumps.nentries)
+        *to = p->consts[last->imm].u.jumps.entries[i - 2u].target_bb;
+    else
+        return 0;
+    return 1;
+}
+
+/* Whether R(r) may be read from block b on before it is written. */
+static int live_from(const tkt_TirModule *m, const tkt_TirProto *p, uint32_t b, uint32_t r, uint8_t *seen)
+{
+    const tkt_TirBlock *blk = &p->blocks[b];
+    uint32_t i;
+    int64_t to;
+    if (seen[b])
+        return 0;
+    seen[b] = 1;
+    for (i = 0; i < blk->ninsts; i++) {
+        const tkt_TirInst *in = &p->insts[blk->first_inst + i];
+        RegSet none = {{0, 0, 0, 0}}, all = {{~0ULL, ~0ULL, ~0ULL, ~0ULL}};
+        live_before(m, p, in, &none);
+        if (rs_has(&none, r))
+            return 1;
+        live_before(m, p, in, &all);
+        if (!rs_has(&all, r))
+            return 0;
+    }
+    for (i = 0; block_succs(p, b, i, &to); i++) {
+        if (to >= 0 && live_from(m, p, (uint32_t)to, r, seen))
+            return 1;
+    }
+    return 0;
+}
+
+/* Whether a test for nil can see the value instruction gidx of block b loads. */
+static int reaches_nil_test(const tkt_TirModule *m, const tkt_TirProto *p, uint32_t b, uint32_t gidx)
+{
+    RegSet *in_set = (RegSet *)calloc(p->nblocks, sizeof *in_set);
+    uint8_t *todo = (uint8_t *)calloc(p->nblocks, 1);
+    uint32_t bi = b, i = gidx + 1u - p->blocks[b].first_inst, w, r;
+    int found = 0, more = in_set && todo;
+    RegSet s = {{0, 0, 0, 0}};
+    rs_put(&s, p->insts[gidx].a, p->insts[gidx].a + 1u, 1);
+    while (more && !found) {
+        const tkt_TirBlock *blk = &p->blocks[bi];
+        int64_t to;
+        for (; i < blk->ninsts; i++) {
+            const tkt_TirInst *in = &p->insts[blk->first_inst + i];
+            RegSet kept = {{~0ULL, ~0ULL, ~0ULL, ~0ULL}};
+            int moves = in->op == TKT_TIROP_MOV && rs_has(&s, in->b);
+            if ((in->op == TKT_TIROP_JNIL || in->op == TKT_TIROP_JNNIL || in->op == TKT_TIROP_JT ||
+                 in->op == TKT_TIROP_JF || in->op == TKT_TIROP_NOT) &&
+                rs_has(&s, in->op == TKT_TIROP_NOT ? in->b : in->a)) {
+                found = 1;
+                break;
+            }
+            live_before(m, p, in, &kept);
+            for (r = 0; r < p->maxregs; r++) {
+                if (!rs_has(&kept, r) || aot_inst_writes_reg(in, (uint8_t)r) ||
+                    (in->op == TKT_TIROP_CALL && r >= in->a))
+                    rs_put(&s, r, r + 1u, 0);
+            }
+            if (in->op == TKT_TIROP_MOV)
+                rs_put(&s, in->a, in->a + 1u, moves);
+        }
+        for (i = 0; block_succs(p, bi, i, &to); i++) {
+            for (w = 0; to >= 0 && w < 4; w++) {
+                if (s.w[w] & ~in_set[to].w[w]) {
+                    in_set[to].w[w] |= s.w[w];
+                    todo[to] = 1;
+                }
+            }
+        }
+        for (more = 0, bi = 0; bi < p->nblocks && !more; bi++)
+            more = todo[bi];
+        if (more) {
+            todo[--bi] = 0;
+            s = in_set[bi];
+            i = 0;
+        }
+    }
+    free(in_set);
+    free(todo);
+    return found;
+}
+
+/* Finds the array reads whose result the code tests for nil (tkt_TirNilRead). */
+static void mark_nil_reads(const tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalysis *pa)
+{
+    uint32_t b, i;
+    int tests = 0;
+    for (i = 0; i < p->ninsts; i++) {
+        uint16_t op = p->insts[i].op;
+        p->insts[i].nil_read = TKT_TIR_NIL_NONE;
+        tests |= op == TKT_TIROP_JNIL || op == TKT_TIROP_JNNIL || op == TKT_TIROP_JT || op == TKT_TIROP_JF ||
+                 op == TKT_TIROP_NOT;
+    }
+    if (!tests)
+        return;
+    for (b = 0; b < p->nblocks; b++) {
+        const tkt_TirBlock *blk = &p->blocks[b];
+        for (i = 0; i < blk->ninsts; i++) {
+            uint32_t gidx = blk->first_inst + i;
+            tkt_TirInst *in = &p->insts[gidx], *next = in + 1;
+            if (in->op != TKT_TIROP_TGET && in->op != TKT_TIROP_TGETN)
+                continue;
+            if (i + 2u == blk->ninsts && (next->op == TKT_TIROP_JNIL || next->op == TKT_TIROP_JNNIL) &&
+                next->a == in->a && !pa->upref_reg[in->a] && b + 1u < p->nblocks) {
+                uint32_t to = next->op == TKT_TIROP_JNIL ? (uint32_t)next->imm : b + 1u;
+                uint8_t *seen = (uint8_t *)calloc(p->nblocks, 1);
+                if (seen && !live_from(m, p, to, in->a, seen))
+                    in->nil_read = TKT_TIR_NIL_BRANCH;
+                free(seen);
+            }
+            if (in->nil_read == TKT_TIR_NIL_NONE && (pa->upref_reg[in->a] || reaches_nil_test(m, p, b, gidx)))
+                in->nil_read = TKT_TIR_NIL_VALUE;
+        }
+    }
+}
+
 /* Registers in which paths merge different types, and that are read
    afterwards, must be boxed on every path: the register is for a value struct
    (upref_reg), the type is for a flat class, whose references must agree, and
@@ -2423,7 +2561,10 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 }
                 break;
             case TKT_TIROP_TGET:
-                if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
+                if (in->nil_read == TKT_TIR_NIL_VALUE && st[in->b].kind == RV_PACKED_ARR &&
+                    (st[in->b].id >= 0 || tkt_packed_is_scalar(st[in->b].id))) {
+                    res = rv_any();
+                } else if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
                     !struct_is_boxed(pa, (int16_t)st[in->b].id) &&
                     st[in->c].kind == RV_TY && st[in->c].ty == TKT_TIR_DOUBLE) {
                     in->ty = TKT_TIR_STRUCT;
@@ -2451,7 +2592,10 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 writes_a = 1;
                 break;
             case TKT_TIROP_TGETN:
-                if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
+                if (in->nil_read == TKT_TIR_NIL_VALUE && st[in->b].kind == RV_PACKED_ARR &&
+                    (st[in->b].id >= 0 || tkt_packed_is_scalar(st[in->b].id))) {
+                    res = rv_any();
+                } else if (st[in->b].kind == RV_PACKED_ARR && st[in->b].id >= 0 &&
                     !struct_is_boxed(pa, (int16_t)st[in->b].id)) {
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)st[in->b].id;
@@ -2522,7 +2666,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1 : 0;
                     if (find_synth_tset_by_reg(pa, in->b) >= 0 || in->b >= p->nparams ||
-                        key_is_append(p, blk->first_inst, gidx))
+                        aot_key_is_append(p, blk->first_inst, gidx))
                         in->flags |= TKT_TIR_F_GROW_SET;
                 } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id) &&
                            ((st[in->c].kind == RV_TY && (st[in->c].ty == TKT_TIR_DOUBLE || st[in->c].ty == TKT_TIR_INT)) ||
@@ -2531,7 +2675,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                             (!use_fast_params && st[in->a].kind == RV_ANY))) {
                     in->ty = tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
                     in->struct_id = (int16_t)st[in->b].id;
-                    if (tkt_packed_is_scalar(pa->local_arr_kind[in->b]) || key_is_append(p, blk->first_inst, gidx))
+                    if (tkt_packed_is_scalar(pa->local_arr_kind[in->b]) || aot_key_is_append(p, blk->first_inst, gidx))
                         in->flags |= TKT_TIR_F_GROW_SET;
                 } else {
                     mark_boxed_struct(pa, st[in->a], in->line, in->op);
@@ -3944,6 +4088,8 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
         case TKT_TIROP_JNNIL:
             if (is_scalar_ty(in->ty) && fast_reg_has_scalar(p, in->a, in->ty))
                 break;
+            if (i > 0 && in[-1].nil_read == TKT_TIR_NIL_BRANCH && in[-1].ty == TKT_TIR_STRUCT && in[-1].struct_id >= 0)
+                break;
             if (is_tkval_ty(in->ty) && fast_reg_has_ty(p, in->a, TKT_TIR_ANY, -1)) {
                 uses_tkval = 1;
                 break;
@@ -4248,6 +4394,8 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             }
         }
     }
+    for (pi = 0; pi < m->nprotos; pi++)
+        mark_nil_reads(m, &m->protos[pi], &all_pa[pi]);
     for (pi = 0; pi < m->nprotos; pi++)
         scan_local_packed_arrays(m, &m->protos[pi], &all_pa[pi]);
 

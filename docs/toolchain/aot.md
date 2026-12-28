@@ -167,6 +167,9 @@ Semantics and lowering:
   - A store past the end grows the array and fills the gap with zeros, where the
     VM keeps a sparse table. A gap of more than 16,777,216 elements, an index
     below 1, or one that is not a whole number is a runtime error.
+  - A read past the end gives nil, as in the VM, where the code tests the result:
+    `xs[i] == nil`, `if let v = xs[i]`, `xs[i] ?? 0`, `while xs[i] != nil`. Any
+    other read past the end is a runtime error, where the VM goes on with nil.
   - An array may grow while a loop or a path uses it, under any name: elements
     are looked up again after a call that may have moved them.
 
@@ -194,7 +197,11 @@ func stepAll(_ ps: [Particle], _ n: Double, _ dt: Double) {
 
 Both `tork check` (`E1179`) and `tork build --aot` verify that no table/array
 literal, boxed `class` allocation, string concatenation, closure capture, or
-allocating helper is reachable from a `@forbid(Alloc)` function.
+allocating helper is reachable from a `@forbid(Alloc)` function. AOT also rejects
+what always grows an array: `append` and `xs[#xs + 1] = v`. A store at another
+index is allowed, and still grows the array when the index is past its end. With
+`--no-specialize` structs are heap objects and calls are dynamic, so code that
+relies on their direct form is rejected.
 
 ---
 

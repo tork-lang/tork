@@ -96,6 +96,10 @@ void aot_analyze_loops(tkt_TirModule *m);
 /* Whether in writes R(r). */
 int aot_inst_writes_reg(const tkt_TirInst *in, uint8_t r);
 
+/* Whether the key of the TSET at gidx, in the block that starts at first, is
+   #array + 1. */
+int aot_key_is_append(const tkt_TirProto *p, uint32_t first, uint32_t gidx);
+
 /* Whether p can be tried with integers first (tir_intrec.c). */
 int aot_int_recursion(const tkt_TirProto *p);
 

@@ -39,6 +39,23 @@ static void write_stdout(void *ud, const char *s, size_t len)
         (void)fwrite(s, 1, len, stdout);
 }
 
+/* Checks @forbid(Alloc) in a module built with --no-specialize: a copy of it
+   gets the declarations from the source, which the module itself goes without. */
+static int verify_unspecialized(const char *chunk, const char *bc, size_t bclen, const char *src, size_t len,
+                                const char *extern_header, char *err, size_t cap)
+{
+    tkt_TirModule *m = NULL;
+    int ok = tkt_tir_decode(chunk, bc, bclen, &m, err, cap);
+    if (ok) {
+        aot_attach_checker_facts(m, src, len, chunk, extern_header);
+        ok = aot_verify_noalloc(m, err, cap);
+        if (!ok && strlen(err) + 32 < cap)
+            strcat(err, " (with --no-specialize)");
+    }
+    tkt_tir_free(m);
+    return ok;
+}
+
 int aot_disasm_tir_file(const char *file, int level, int no_specialize, const char *extern_header)
 {
     size_t len = 0, bclen = 0;
@@ -202,6 +219,13 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
         tkc_free(bc);
         return 1;
     }
+    if (opt->no_specialize && !verify_unspecialized(chunk, bc, bclen, src, len, opt->extern_header, err, sizeof err)) {
+        fprintf(stderr, "tork build --aot: %s: %s\n", file, err);
+        free(src);
+        tkt_tir_free(m);
+        tkc_free(bc);
+        return 1;
+    }
     tkc_free(bc);
     aot_analyze_coro(m);
     if (!opt->no_specialize) {
@@ -345,6 +369,18 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
                 fprintf(stderr, "tork build --aot: %s: %s\n", mpath, err);
                 tkt_tir_free(m);
                 goto cleanup;
+            }
+            if (opt->no_specialize && kind == 'f') {
+                size_t slen = 0;
+                char *fsrc = cli_readfile(mpath, &slen);
+                int ok = !fsrc || verify_unspecialized(chunkbuf, (const char *)p, clen, fsrc, slen, opt->extern_header,
+                                                       err, sizeof err);
+                free(fsrc);
+                if (!ok) {
+                    fprintf(stderr, "tork build --aot: %s: %s\n", mpath, err);
+                    tkt_tir_free(m);
+                    goto cleanup;
+                }
             }
             p += clen;
             aot_analyze_coro(m);

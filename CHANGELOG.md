@@ -35,6 +35,8 @@ upgraded coding-agent skills.
   - Error messages and `Debug.traceback` have the same `file:line` as in the VM.
   - A function that waits in a call (`Coroutine.yield`, `await`) keeps its
     unboxed locals, however deep the call.
+  - A read past the end of a packed array gives nil where the code tests it.
+  - `@forbid(Alloc)` rejects appends by index, also in functions it calls.
   - Packed arrays may grow while a loop or a path uses them, and a store far
     past the end is an error instead of a crash.
   - Direct C99 host bindings via `--extern-header <host.h>` (standard C

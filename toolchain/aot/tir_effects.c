@@ -34,7 +34,6 @@ void aot_refine_effects(tkt_TirModule *m, int interrupts_on)
     uint32_t pi, ii;
     uint8_t *may;
     int changed = 1;
-    int iter = 0;
 
     if (!m || m->nprotos == 0)
         return;
@@ -46,7 +45,7 @@ void aot_refine_effects(tkt_TirModule *m, int interrupts_on)
     if (!may)
         return;
 
-    while (changed && iter++ < 16) {
+    while (changed) { /* ends: may only grows */
         changed = 0;
         for (pi = 0; pi < m->nprotos; pi++) {
             const tkt_TirProto *p = &m->protos[pi];

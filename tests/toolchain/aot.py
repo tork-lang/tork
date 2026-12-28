@@ -405,6 +405,186 @@ int main(void) {
 """
 
 
+RUNTIME_PARITY = {
+    "optional": r"""
+struct In { var k: Double = 3.0 }
+struct P {
+    var x: Double = 1.0
+    var m: In = In()
+    mutating func move(_ d: Double) { self.x += d }
+}
+func fastSum(_ xs: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        if let v = xs[i] { s += v } else { s += 0.25 }
+    }
+    return s
+}
+func until(_ xs: [Double]) -> Double {
+    var i = 1.0
+    while xs[i] != nil { i += 1 }
+    return i
+}
+func later(_ xs: [Double], _ i: Double) -> String {
+    let v = xs[i]
+    let w = v
+    let k = i * 2
+    if w == nil { return "none \(k)" }
+    return "got \(w)"
+}
+func deflt(_ xs: [Double], _ i: Double) -> Double { return (xs[i] ?? 9.0) + 1 }
+func pick(_ ps: [P], _ i: Double) -> Double {
+    if let p = ps[i] { return p.x + p.m.k }
+    return -1.0
+}
+func chain(_ ps: [P], _ i: Double) -> Any { return ps[i]?.x }
+func copyp(_ ps: [P], _ i: Double) -> Double {
+    guard let q = ps[i] else { return -2.0 }
+    var p = q
+    p.x = 100.0
+    p.move(1.0)
+    return p.x + ps[i].x
+}
+func laterp(_ ps: [P], _ i: Double) -> Double {
+    let p = ps[i]
+    if p != nil { return p.x }
+    return -3.0
+}
+func swap(_ ps: [P], _ i: Double) -> Double {
+    var last = P(x: 50.0)
+    for k in 1...i { if let q = ps[k] { last = q } }
+    return last.x
+}
+func local() -> String {
+    var a = []
+    for i in 0...4 { a[i] = i * 2 }
+    let v = a[7]
+    if v == nil { return "nil \(a[0])" }
+    return "v"
+}
+func local2() -> Double {
+    var a = []
+    for i in 1...4 { a[i] = i * 2 }
+    var n = 0.0
+    var i = 1
+    while a[i] != nil { n += a[i]; i += 1 }
+    return n
+}
+func ints(_ xs: [Int], _ i: Double) -> String { if let v = xs[i] { return "\(v)" }; return "no int" }
+func neg(_ xs: [Double]) -> Double { return (xs[0] ?? 1.0) + (xs[-3] ?? 2.0) + (xs[1.5] ?? 4.0) + (xs[1e300] ?? 8.0) }
+func both(_ xs: [Double], _ i: Double, _ j: Double) -> Bool { return xs[i] != nil && xs[j] != nil }
+func neither(_ xs: [Double], _ i: Double) -> Bool { return !(xs[i] == nil) }
+var xs: [Double] = []
+for i in 1...5 { xs.append(i * 1.5) }
+var ps: [P] = []
+ps.append(P(x: 4.0))
+ps.append(P(x: 5.0))
+print(fastSum(xs, 8.0), until(xs), later(xs, 2.0), later(xs, 6.0), deflt(xs, 5.0), deflt(xs, 6.0))
+print(pick(ps, 1.0), pick(ps, 3.0), chain(ps, 2.0), chain(ps, 3.0), copyp(ps, 1.0), copyp(ps, 9.0), ps[1].x)
+print(laterp(ps, 2.0), laterp(ps, 3.0), swap(ps, 4.0), local(), local2())
+var ns: [Int] = []
+ns.append(7)
+print(ints(ns, 1.0), ints(ns, 2.0), neg(xs), both(xs, 1.0, 5.0), both(xs, 1.0, 6.0), neither(xs, 5.0), neither(xs, 6.0))
+""",
+    "loopend": r"""
+func sum(_ xs: [Double], _ from: Double, _ n: Double, _ log: [Double]) -> Double {
+    var s = 0.0
+    for i in from...n {
+        s += xs[i]
+        log[1] = i
+    }
+    return s
+}
+func two(_ a: [Double], _ b: [Double], _ c: [Double], _ n: Double) -> Double {
+    for i in 1...n { c[i] = a[i] + b[i] }
+    return n
+}
+func row(_ a: [Double], _ r: Double, _ w: Double, _ log: [Double]) -> Double {
+    var s = 0.0
+    for j in 1...w { s += a[r * w + j]; log[1] = j }
+    return s
+}
+func nine(_ a: [Double], _ b: [Double], _ c: [Double], _ d: [Double], _ e: [Double], _ f: [Double], _ g: [Double], _ h: [Double], _ k: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n { s += a[i] + b[i] + c[i] + d[i] + e[i] + f[i] + g[i] + h[i] + k[i] }
+    return s
+}
+func mk(_ n: Double) -> [Double] {
+    var xs: [Double] = []
+    for i in 1...n { xs.append(i) }
+    return xs
+}
+func say(_ ok: Any, _ e: Any) -> String { return ok ? "\(e)" : "error" }
+let log = mk(1.0)
+func t(_ f: Any, _ r: Any) { print(f, r, log[1]); log[1] = 0.0 }
+let xs = mk(5.0)
+t(pcall(sum, xs, 1.0, 5.0, log))
+t(select(1, pcall(sum, xs, 1.0, 8.0, log)), 0)
+t(select(1, pcall(sum, xs, 0.0, 3.0, log)), 0)
+t(select(1, pcall(sum, xs, 9.0, 12.0, log)), 0)
+t(select(1, pcall(sum, xs, 5.0, 6.0, log)), 0)
+t(select(1, pcall(row, xs, 0.0, 5.0, log)), 0)
+t(select(1, pcall(row, xs, 1.0, 3.0, log)), 0)
+let c = mk(9.0)
+t(select(1, pcall(two, xs, mk(3.0), c, 9.0)), c[4])
+print(c[1], c[3], c[4], c[5])
+let z = mk(9.0)
+print(select(1, pcall(nine, z, z, z, z, z, z, z, z, z, 9.0)), select(1, pcall(nine, mk(9.0), mk(9.0), mk(9.0), mk(9.0), mk(9.0), mk(9.0), mk(9.0), mk(9.0), mk(2.0), 9.0)))
+""",
+    "nanminmax": r"""
+import Math
+func f(_ x: Double) -> Double { let r = Math.max(0.0, x); return r }
+func g(_ x: Double) -> Double { let r = Math.min(0.0, x); return r }
+func h(_ x: Double) -> Double { let r = Math.max(x, 1.0); return r }
+func z(_ x: Double) -> Double { let r = Math.max(-0.0, x); return 1 / r }
+let q = 0.0
+print(f(q / q), g(q / q), h(q / q), f(3.0), g(-2.0), z(0.0))
+""",
+    "formats": r"""
+func f(_ n: Double) {
+    for i in 1...n {
+        let x = 123456789012.0 + i * 0.123457
+        print("\(x)", String.format("%.6f", x), String.format("%.3f|%.0f", x * 7, 0.5 + i), String.format("%.2f", 1.005 * i), String.format("%.1f", 0.25 * i))
+    }
+}
+f(12.0)
+""",
+    "strings": r"""
+func f(_ n: Double) -> String {
+    var names = [:]
+    for i in 1...100 { names[i] = "x" .. i }
+    for i in 1...n { names[i % 100 + 1] = "frame number " .. i }
+    names.sort()
+    return names.joined(",")
+}
+func g(_ n: Double) -> String {
+    var names = [:]
+    for i in 1...10 { names[i] = "a" .. i }
+    for i in 1...n { names[i % 10 + 1] = String.format("%d:%.2f", i, i * 0.5) }
+    return names.joined("")
+}
+print(f(60000.0))
+print(g(30000.0))
+""",
+}
+
+REJECTED_WRITE = """\
+func mk() -> [Double] { var xs: [Double] = []; xs.append(1.0); return xs }
+func dyn(_ a: Any) { a[#a + 1] = "oops" }
+let xs = mk()
+print(pcall(dyn, xs))
+print(#xs)
+"""
+
+FORBIDDEN_ALLOC = {
+    "append_by_index": "@forbid(Alloc)\nfunc f(_ xs: [Double]) { xs[#xs + 1] = 1.0 }\nvar a: [Double] = []\nf(a)\n",
+    "through_calls": "func grow(_ xs: [Double], _ v: Double) { xs[#xs + 1] = v }\n"
+                     "func mid(_ xs: [Double], _ v: Double) { grow(xs, v) }\n"
+                     "@forbid(Alloc)\nfunc f(_ xs: [Double]) { mid(xs, 1.0) }\nvar a: [Double] = []\nf(a)\n",
+    "filled": "@forbid(Alloc)\nfunc f(_ n: Double) -> Double { let xs = Array(repeating: 0.0, count: n); return xs[1] }\nprint(f(3.0))\n",
+}
+
+
 def run(cmd, cwd=None, env=None, check=True, timeout=120):
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
@@ -887,6 +1067,8 @@ print(#arr)
     val_c = open(os.path.join(p3_val_cdir, "mod_000.c")).read()
     assert "_Static_assert(sizeof(tork_s_" in val_c, "expected _Static_assert for struct"
     assert "tka_packed_new(" in val_c and ("tka_packed_idx(" in val_c or "tka_packed_at(" in val_c), "expected packed array lowering"
+    assert re.search(r"static void p\d+_fast\(.*tka_PackedArr \* pa_r0, double d_r1, double d_r2\)", val_c), \
+        "stepAll, which tests a field and not an element, must have a direct form"
     p3_val_bin = os.path.join(p3_dir, "value_struct_bin")
     run([tork, "build", "--aot", "-O", "2", p3_val_src, "-o", p3_val_bin], cwd=repo, env=san_env)
     aot_p3v = run([p3_val_bin], cwd=repo, env=san_env)
@@ -2154,6 +2336,38 @@ print(ssum, del_cnt, rem_cnt, rem_sum, sm_miss, sm_nil_err, zero_val, nm_miss, n
     assert any(b.get("name") == "c" and b.get("alias") == "tork2c" for b in doc_j["data"].get("backends", [])), \
         f"expected c/tork2c backend in tork doctor --json, got {doc_j}"
     print("  [PASS] AOT backend selection (--backend=c, --backend=tork2c) + doctor --json", flush=True)
+
+    # 13b. Runtime results that must match the VM, and @forbid(Alloc) through calls.
+    rt_dir = os.path.join(out_dir, "runtime_parity")
+    os.makedirs(rt_dir, exist_ok=True)
+    for name, src in RUNTIME_PARITY.items():
+        path = os.path.join(rt_dir, name + ".tork")
+        with open(path, "w") as fh:
+            fh.write(src)
+        vm = run([tork, "run", path], cwd=repo, env=env)
+        for level in ("1", "2"):
+            exe = os.path.join(rt_dir, name + level)
+            run([tork, "build", "--aot", "-O", level, path, "-o", exe], cwd=repo, env=env)
+            got = run([exe], cwd=repo, env=env)
+            assert got.stdout == vm.stdout, f"{name} -O {level}:\nVM:  {vm.stdout!r}\nAOT: {got.stdout!r}"
+
+    # A packed array rejects a value of another type and keeps its length.
+    path = os.path.join(rt_dir, "rejected.tork")
+    with open(path, "w") as fh:
+        fh.write(REJECTED_WRITE)
+    run([tork, "build", "--aot", path, "-o", os.path.join(rt_dir, "rejected")], cwd=repo, env=env)
+    got = run([os.path.join(rt_dir, "rejected")], cwd=repo, env=env)
+    assert got.stdout.split("\n")[1] == "1" and got.stdout.startswith("false"), got.stdout
+
+    for name, src in FORBIDDEN_ALLOC.items():
+        path = os.path.join(rt_dir, name + ".tork")
+        with open(path, "w") as fh:
+            fh.write(src)
+        for extra in ([], ["--no-specialize"]):
+            bad = run([tork, "build", "--aot", *extra, path, "-o", os.path.join(rt_dir, name)], cwd=repo, env=env, check=False)
+            assert bad.returncode != 0 and "@forbid(Alloc) violated in 'f'" in bad.stderr, \
+                f"{name} {extra}: rc={bad.returncode} stderr={bad.stderr!r}"
+    print("  [PASS] runtime parity (NaN, number formats, string arrays, loop ends) + transitive @forbid(Alloc)", flush=True)
 
     # 14. Incompatible flag rejection check.
     bad_be_noaot = run(

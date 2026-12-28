@@ -281,20 +281,14 @@ int aot_verify_module(tkt_TirModule *m, char *err, size_t errcap)
     return 1;
 }
 
-/* Hard AOT zero-GC invariant verification for @forbid(Alloc) prototypes.
-   Runs AFTER specialization so stack-allocated structs and packed-array ops
-   have already been lowered; fails compilation if any GC heap allocation survives. */
-int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
+/* The first instruction of p that may allocate, or ninsts. allocs: the
+   functions known to allocate, for calls. */
+static uint32_t first_alloc(const tkt_TirModule *m, const tkt_TirProto *p, const uint8_t *allocs)
 {
-    uint32_t pi, ii;
-    if (!m)
-        return 1;
-    for (pi = 0; pi < m->nprotos; pi++) {
-        const tkt_TirProto *p = &m->protos[pi];
-        const char *pnm = p->name_str ? m->strings[p->name_str - 1].data : "<anon>";
-        if (!p->forbid_alloc)
-            continue;
-        for (ii = 0; ii < p->ninsts; ii++) {
+    uint32_t bi, ii;
+    for (bi = 0; bi < p->nblocks; bi++) {
+        const tkt_TirBlock *blk = &p->blocks[bi];
+        for (ii = blk->first_inst; ii < blk->first_inst + blk->ninsts; ii++) {
             const tkt_TirInst *in = &p->insts[ii];
             int allocates = 0;
             switch (in->op) {
@@ -309,29 +303,25 @@ int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
                 break;
             case TKT_TIROP_TOBJ:
                 /* Stack-lowered struct construction allocates 0 bytes. */
-                if (!(in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
-                      (uint32_t)in->struct_id < m->nstructs && m->structs[in->struct_id].is_value))
-                    allocates = 1;
+                allocates = !(in->ty == TKT_TIR_STRUCT && in->struct_id >= 0 &&
+                              (uint32_t)in->struct_id < m->nstructs && m->structs[in->struct_id].is_value);
+                break;
+            case TKT_TIROP_TSET:
+                allocates = aot_key_is_append(p, blk->first_inst, ii);
                 break;
             case TKT_TIROP_CALL:
-                if (in->packed_op == TKT_PACKED_APPEND) {
-                    allocates = 1;
-                } else if (in->packed_op != TKT_PACKED_NONE) {
+                if (in->packed_op != TKT_PACKED_NONE)
+                    allocates = in->packed_op == TKT_PACKED_NEW || in->packed_op == TKT_PACKED_APPEND ||
+                                in->packed_op == TKT_PACKED_FILLED || in->packed_op == TKT_PACKED_STR_JOINED;
+                else if (in->math_op != TKT_MATH_NONE)
                     allocates = 0;
-                } else if (in->math_op != TKT_MATH_NONE) {
+                else if (in->direct_proto >= 0 && (uint32_t)in->direct_proto < m->nprotos)
+                    allocates = allocs[in->direct_proto];
+                else if (in->extern_id >= 0 && (uint32_t)in->extern_id < m->nexterns)
                     allocates = 0;
-                } else if (in->direct_proto >= 0 && (uint32_t)in->direct_proto < m->nprotos) {
-                    const tkt_TirProto *tp = &m->protos[in->direct_proto];
-                    if (!tp->has_fast_abi && !tp->forbid_alloc)
-                        allocates = 1;
-                } else if (in->extern_id >= 0 && (uint32_t)in->extern_id < m->nexterns) {
-                    allocates = 0;
-                } else if (ii > 0 && p->insts[ii - 1].op == TKT_TIROP_BUILTIN &&
-                           p->insts[ii - 1].ty == TKT_TIR_VECTOR && p->insts[ii - 1].a == in->a) {
-                    allocates = 0;
-                } else {
-                    allocates = 1;
-                }
+                else
+                    allocates = !(ii > 0 && in[-1].op == TKT_TIROP_BUILTIN && in[-1].ty == TKT_TIR_VECTOR &&
+                                  in[-1].a == in->a);
                 break;
             default:
                 break;
@@ -340,17 +330,62 @@ int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
             if (in->copy && in->copy_kind == TKT_TIR_COPY_FLAT && in->copy_sid < 64 &&
                 (p->boxed_struct_sids & (1ULL << in->copy_sid)))
                 allocates = 1;
-            if (allocates) {
-                verr(err, errcap,
-                     "@forbid(Alloc) violated in '%s' at line %u: '%s' requires GC/heap allocation",
-                     pnm, (unsigned)in->line, tkt_tir_opname(in->op));
-                return 0;
-            }
+            if (allocates)
+                return ii;
         }
     }
-    return 1;
+    return p->ninsts;
 }
 
+/* Hard AOT zero-GC invariant verification for @forbid(Alloc) prototypes.
+   Runs AFTER specialization so stack-allocated structs and packed-array ops
+   have already been lowered; fails compilation if any GC heap allocation
+   survives, in the function or in one it calls. */
+int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
+{
+    uint32_t pi, ii;
+    int changed = 1, ok = 1;
+    uint8_t *allocs;
+    if (!m)
+        return 1;
+    allocs = (uint8_t *)calloc(m->nprotos ? m->nprotos : 1u, 1);
+    if (!allocs) {
+        verr(err, errcap, "not enough memory");
+        return 0;
+    }
+    /* A function without a direct form is called with boxed values; one with
+       its own @forbid(Alloc) is checked for itself. */
+    for (pi = 0; pi < m->nprotos; pi++)
+        allocs[pi] = !m->protos[pi].has_fast_abi && !m->protos[pi].forbid_alloc;
+    while (changed) {
+        changed = 0;
+        for (pi = 0; pi < m->nprotos; pi++) {
+            const tkt_TirProto *p = &m->protos[pi];
+            if (!allocs[pi] && !p->forbid_alloc && first_alloc(m, p, allocs) < p->ninsts)
+                allocs[pi] = changed = 1;
+        }
+    }
+    for (pi = 0; pi < m->nprotos && ok; pi++) {
+        const tkt_TirProto *p = &m->protos[pi];
+        const tkt_TirInst *in;
+        if (!p->forbid_alloc || (ii = first_alloc(m, p, allocs)) == p->ninsts)
+            continue;
+        in = &p->insts[ii];
+        ok = 0;
+        if (in->op == TKT_TIROP_CALL && in->direct_proto >= 0 && m->protos[in->direct_proto].name_str) {
+            verr(err, errcap,
+                 "@forbid(Alloc) violated in '%s' at line %u: '%s', which it calls, requires GC/heap allocation",
+                 p->name_str ? m->strings[p->name_str - 1].data : "<anon>", (unsigned)in->line,
+                 m->strings[m->protos[in->direct_proto].name_str - 1].data);
+        } else {
+            verr(err, errcap,
+                 "@forbid(Alloc) violated in '%s' at line %u: '%s' requires GC/heap allocation",
+                 p->name_str ? m->strings[p->name_str - 1].data : "<anon>", (unsigned)in->line, tkt_tir_opname(in->op));
+        }
+    }
+    free(allocs);
+    return ok;
+}
 
 static int16_t match_class_tmpl(const tkt_TirModule *m, const tkt_TirConst *kc)
 {
