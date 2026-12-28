@@ -356,7 +356,7 @@ int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
     /* A function without a direct form is called with boxed values; one with
        its own @forbid(Alloc) is checked for itself. */
     for (pi = 0; pi < m->nprotos; pi++)
-        allocs[pi] = !m->protos[pi].has_fast_abi && !m->protos[pi].forbid_alloc;
+        allocs[pi] = (uint8_t)(!m->protos[pi].has_fast_abi && !m->protos[pi].forbid_alloc);
     while (changed) {
         changed = 0;
         for (pi = 0; pi < m->nprotos; pi++) {

@@ -155,9 +155,9 @@ static int package_c_project(const TorkPackagerInput *in)
     int has_main = 0;
 
     snprintf(outdir, sizeof outdir, "%s", in->out_path);
-    snprintf(srcdir, sizeof srcdir, "%s/src", outdir);
-    snprintf(ltdir, sizeof ltdir, "%s/src/libtork", outdir);
-    snprintf(incdir, sizeof incdir, "%s/include", outdir);
+    cli_path(srcdir, sizeof srcdir, "%s/src", outdir);
+    cli_path(ltdir, sizeof ltdir, "%s/src/libtork", outdir);
+    cli_path(incdir, sizeof incdir, "%s/include", outdir);
     if (!cli_mkdirs(srcdir) || !cli_mkdirs(ltdir) || !cli_mkdirs(incdir)) {
         fprintf(stderr, "tork build --aot: cannot create c-project directory %s\n", outdir);
         return 2;
@@ -176,19 +176,19 @@ static int package_c_project(const TorkPackagerInput *in)
         snprintf(sp, sizeof sp, "%s/libtork/src/compiler", in->root);
         copy_dir_ext(sp, incdir, ".h", NULL, NULL, "include");
         snprintf(sp, sizeof sp, "%s/libtork/src/compiler/tools", in->root);
-        snprintf(dp, sizeof dp, "%s/tools", incdir);
+        cli_path(dp, sizeof dp, "%s/tools", incdir);
         if (!cli_mkdirs(dp))
             return 2;
         copy_dir_ext(sp, dp, ".def", NULL, NULL, "include/tools");
     }
     snprintf(sp, sizeof sp, "%s/toolchain/aot/runtime/tork_aot.h", in->root);
-    snprintf(dp, sizeof dp, "%s/tork_aot.h", incdir);
+    cli_path(dp, sizeof dp, "%s/tork_aot.h", incdir);
     (void)pkg_copy_file(sp, dp);
     snprintf(sp, sizeof sp, "%s/hosts/torkhost/include/tork_host.h", in->root);
-    snprintf(dp, sizeof dp, "%s/tork_host.h", incdir);
+    cli_path(dp, sizeof dp, "%s/tork_host.h", incdir);
     (void)pkg_copy_file(sp, dp);
     if (in->header_path && cli_isfile(in->header_path)) {
-        snprintf(dp, sizeof dp, "%s/%s", incdir, path_basename(in->header_path));
+        cli_path(dp, sizeof dp, "%s/%s", incdir, path_basename(in->header_path));
         (void)pkg_copy_file(in->header_path, dp);
     }
 
@@ -202,7 +202,7 @@ static int package_c_project(const TorkPackagerInput *in)
         copy_dir_ext(sp, ltdir, ".c", &jsrc, &csrc, "src/libtork");
     }
     snprintf(sp, sizeof sp, "%s/build/make/libtork/stdlib_table.c", in->root);
-    snprintf(dp, sizeof dp, "%s/stdlib_table.c", ltdir);
+    cli_path(dp, sizeof dp, "%s/stdlib_table.c", ltdir);
     if (pkg_copy_file(sp, dp)) {
         const char *r = "src/libtork/stdlib_table.c";
         if (jsrc.n > 0) buf_add(&jsrc, ",\n    ", 6); else buf_add(&jsrc, "    ", 4);
@@ -212,14 +212,14 @@ static int package_c_project(const TorkPackagerInput *in)
 
     /* Copy AOT runtime & standard hybrid host. */
     snprintf(sp, sizeof sp, "%s/toolchain/aot/runtime/tork_aot_rt.c", in->root);
-    snprintf(dp, sizeof dp, "%s/tork_aot_rt.c", srcdir);
+    cli_path(dp, sizeof dp, "%s/tork_aot_rt.c", srcdir);
     if (pkg_copy_file(sp, dp)) {
         const char *r = "src/tork_aot_rt.c";
         buf_add(&jsrc, ",\n    ", 6); json_quote(&jsrc, r, strlen(r));
         buf_add(&csrc, "  ", 2); buf_add(&csrc, r, strlen(r)); buf_add(&csrc, "\n", 1);
     }
     snprintf(sp, sizeof sp, "%s/hosts/torkhost/src/tork_host.c", in->root);
-    snprintf(dp, sizeof dp, "%s/tork_host.c", srcdir);
+    cli_path(dp, sizeof dp, "%s/tork_host.c", srcdir);
     if (pkg_copy_file(sp, dp)) {
         const char *r = "src/tork_host.c";
         buf_add(&jsrc, ",\n    ", 6); json_quote(&jsrc, r, strlen(r));
@@ -229,7 +229,7 @@ static int package_c_project(const TorkPackagerInput *in)
     /* Copy emitted AOT module C files (and main harness if present). */
     for (i = 0; i < in->ncfiles; i++) {
         const char *bn = path_basename(in->cfiles[i]);
-        snprintf(dp, sizeof dp, "%s/%s", srcdir, bn);
+        cli_path(dp, sizeof dp, "%s/%s", srcdir, bn);
         if (!pkg_copy_file(in->cfiles[i], dp)) {
             fprintf(stderr, "tork build --aot: cannot copy %s into c-project\n", in->cfiles[i]);
             goto fail;
@@ -257,7 +257,7 @@ static int package_c_project(const TorkPackagerInput *in)
     if (has_main)
         buf_add(&json, ",\n  \"entrySource\": \"src/tork_aot_main.c\"", 40);
     buf_add(&json, "\n}\n", 3);
-    snprintf(dp, sizeof dp, "%s/sources.json", outdir);
+    cli_path(dp, sizeof dp, "%s/sources.json", outdir);
     if (!cli_writefile(dp, json.p, json.n))
         goto fail;
 
@@ -291,7 +291,7 @@ static int package_c_project(const TorkPackagerInput *in)
             buf_add(&cmake, hdr, strlen(hdr));
         }
     }
-    snprintf(dp, sizeof dp, "%s/CMakeLists.txt", outdir);
+    cli_path(dp, sizeof dp, "%s/CMakeLists.txt", outdir);
     if (!cli_writefile(dp, cmake.p, cmake.n))
         goto fail;
 
@@ -371,7 +371,7 @@ static int build_single_target(const TorkPackagerInput *in, const TorkTargetProf
             pav_push(&av, kit.libhost);
             for (i = 0; i < sizeof(PKG_BATTERIES) / sizeof(PKG_BATTERIES[0]); i++) {
                 char blib[CLI_MAXPATH];
-                snprintf(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
+                cli_path(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
                 if (cli_isfile(blib))
                     pav_push(&av, blib);
             }
@@ -413,7 +413,7 @@ static int build_single_target(const TorkPackagerInput *in, const TorkTargetProf
         pav_push(&av, kit.libhost);
         for (i = 0; i < sizeof(PKG_BATTERIES) / sizeof(PKG_BATTERIES[0]); i++) {
             char blib[CLI_MAXPATH];
-            snprintf(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
+            cli_path(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
             if (cli_isfile(blib))
                 pav_push(&av, blib);
         }
@@ -447,7 +447,7 @@ static int build_single_target(const TorkPackagerInput *in, const TorkTargetProf
         pav_push(&av, kit.libhost);
         for (i = 0; i < sizeof(PKG_BATTERIES) / sizeof(PKG_BATTERIES[0]); i++) {
             char blib[CLI_MAXPATH];
-            snprintf(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
+            cli_path(blib, sizeof blib, "%s/libtork_%s.a", kit.libdir, PKG_BATTERIES[i]);
             if (cli_isfile(blib))
                 pav_push(&av, blib);
         }
@@ -500,22 +500,22 @@ static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProf
     }
 
     snprintf(stage, sizeof stage, "%s/xcf_stage", in->cdir);
-    snprintf(hdrdir, sizeof hdrdir, "%s/include", stage);
+    cli_path(hdrdir, sizeof hdrdir, "%s/include", stage);
     if (!cli_mkdirs(hdrdir))
         return 2;
 
     /* Copy umbrella headers + module.modulemap */
     snprintf(src, sizeof src, "%s/libtork/include/tork.h", in->root);
-    snprintf(dst, sizeof dst, "%s/tork.h", hdrdir);
+    cli_path(dst, sizeof dst, "%s/tork.h", hdrdir);
     (void)pkg_copy_file(src, dst);
     snprintf(src, sizeof src, "%s/libtork/include/tork_lib.h", in->root);
-    snprintf(dst, sizeof dst, "%s/tork_lib.h", hdrdir);
+    cli_path(dst, sizeof dst, "%s/tork_lib.h", hdrdir);
     (void)pkg_copy_file(src, dst);
     snprintf(src, sizeof src, "%s/hosts/torkhost/include/tork_host.h", in->root);
-    snprintf(dst, sizeof dst, "%s/tork_host.h", hdrdir);
+    cli_path(dst, sizeof dst, "%s/tork_host.h", hdrdir);
     (void)pkg_copy_file(src, dst);
     if (in->header_path && cli_isfile(in->header_path)) {
-        snprintf(dst, sizeof dst, "%s/%s", hdrdir, path_basename(in->header_path));
+        cli_path(dst, sizeof dst, "%s/%s", hdrdir, path_basename(in->header_path));
         (void)pkg_copy_file(in->header_path, dst);
     }
 
@@ -529,7 +529,7 @@ static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProf
         }
         snprintf(line, sizeof line, "    header \"tork.h\"\n    header \"tork_host.h\"\n    export *\n}\n");
         buf_add(&mm, line, strlen(line));
-        snprintf(mm_path, sizeof mm_path, "%s/module.modulemap", hdrdir);
+        cli_path(mm_path, sizeof mm_path, "%s/module.modulemap", hdrdir);
         if (!cli_writefile(mm_path, mm.p, mm.n)) {
             buf_free(&mm);
             return 2;
@@ -540,10 +540,10 @@ static int package_xcframework(const TorkPackagerInput *in, const TorkTargetProf
     /* Build bundled static archive per slice. */
     for (s = 0; s < nslices; s++) {
         char sdir[CLI_MAXPATH];
-        snprintf(sdir, sizeof sdir, "%s/%s", stage, slices[s]->id);
+        cli_path(sdir, sizeof sdir, "%s/%s", stage, slices[s]->id);
         if (!cli_mkdirs(sdir))
             return 2;
-        snprintf(slice_lib[s], sizeof slice_lib[s], "%s/lib%s.a", sdir, in->product);
+        cli_path(slice_lib[s], sizeof slice_lib[s], "%s/lib%s.a", sdir, in->product);
         if (build_single_target(in, slices[s], TORK_KIND_LIB, slice_lib[s], 1) != 0)
             return 2;
     }
@@ -669,7 +669,7 @@ int tork_packager_build(const TorkPackagerInput *in)
             snprintf(sdir, sizeof sdir, "%s/%s", in->out_path, sp->id);
             if (!cli_mkdirs(sdir))
                 return 2;
-            snprintf(sout, sizeof sout, "%s/%s%s%s", sdir,
+            cli_path(sout, sizeof sout, "%s/%s%s%s", sdir,
                      kind == TORK_KIND_SHARED ? sp->shared_prefix : sp->lib_prefix,
                      in->product,
                      kind == TORK_KIND_SHARED ? sp->shared_ext : sp->lib_ext);

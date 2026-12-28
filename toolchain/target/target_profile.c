@@ -233,7 +233,7 @@ void tork_home_dir(char *out, size_t cap)
 static int is_source_tree(const char *dir)
 {
     char probe[CLI_MAXPATH];
-    snprintf(probe, sizeof probe, "%s/build/make/libtork/stdlib_table.c", dir);
+    cli_path(probe, sizeof probe, "%s/build/make/libtork/stdlib_table.c", dir);
     return cli_isfile(probe);
 }
 
@@ -267,7 +267,7 @@ static int unpack_sources(char *root, size_t cap)
         return 1;
     snprintf(tmp, sizeof tmp, "%s.tmp%d", root, cli_pid());
     for (f = tork_src_files; f->path; f++) {
-        snprintf(path, sizeof path, "%s/%s", tmp, f->path);
+        cli_path(path, sizeof path, "%s/%s", tmp, f->path);
         sl = strrchr(path, '/');
         *sl = '\0';
         if (!cli_mkdirs(path))
@@ -294,14 +294,14 @@ void tork_clean_sources(void)
     int n = 0, i;
     char **names;
     tork_home_dir(home, sizeof home);
-    snprintf(dir, sizeof dir, "%s/src", home);
+    cli_path(dir, sizeof dir, "%s/src", home);
     names = cli_isdir(dir) ? cli_listdir(dir, &n) : NULL;
     for (i = 0; names && i < n; i++) {
         const char *hash = strrchr(names[i], '-');
         size_t len = hash ? strspn(hash + 1, "0123456789abcdef") : 0;
         if (len != 16 || (hash[17] != '\0' && strncmp(hash + 17, ".tmp", 4) != 0))
             continue;
-        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        cli_path(path, sizeof path, "%s/%s", dir, names[i]);
         if (cli_isdir(path))
             tork_rm_tree(path);
     }

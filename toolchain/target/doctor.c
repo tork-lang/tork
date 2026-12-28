@@ -449,7 +449,7 @@ int cmd_doctor(int argc, char **argv)
     }
 
     tork_home_dir(home, sizeof home);
-    snprintf(cfg_path, sizeof cfg_path, "%s/toolchains.json", home);
+    cli_path(cfg_path, sizeof cfg_path, "%s/toolchains.json", home);
 
     buf_add(&jb, "{\"type\":\"doctor.response\",\"data\":{\"version\":", 44);
     json_quote(&jb, TORK_VERSION, strlen(TORK_VERSION));

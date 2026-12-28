@@ -204,7 +204,7 @@ static int match_affine_row_idx_plus1(const tkt_TirProto *p, const uint8_t *in_l
     uint32_t k;
     int64_t cv = 0;
     const tkt_TirInst *addk = NULL, *add = NULL;
-    uint8_t tmp_reg, row_reg;
+    uint8_t tmp_reg = 0, row_reg;
 
     /* Walk backward in the current block to find the def of key_reg. */
     for (k = inst_idx; k > bb_first; k--) {

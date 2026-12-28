@@ -474,7 +474,7 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
     }
 
     get_cache_root(cache_root, sizeof cache_root);
-    snprintf(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
+    cli_path(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
     if (!opt->no_cache && !cli_mkdirs(shard_dir)) {
         fprintf(stderr, "tork build --aot: cannot create cache directory %s\n", shard_dir);
         av_free(&base_flags);
@@ -497,8 +497,8 @@ int aot_compile_shards_for_target(const char *root, const char *cdir,
         aot_sha256_final(&ctx, digest);
         aot_sha256_hex(digest, hex);
         if (!opt->no_cache) {
-            snprintf(jobs[i].objpath, sizeof jobs[i].objpath, "%s/s_%s.o", shard_dir, hex);
-            snprintf(jobs[i].tmppath, sizeof jobs[i].tmppath, "%s/s_%s.o.%d.%u.tmp",
+            cli_path(jobs[i].objpath, sizeof jobs[i].objpath, "%s/s_%s.o", shard_dir, hex);
+            cli_path(jobs[i].tmppath, sizeof jobs[i].tmppath, "%s/s_%s.o.%d.%u.tmp",
                      shard_dir, hex, cli_pid(), (unsigned)i);
             if (cli_isfile(jobs[i].objpath)) {
                 jobs[i].cache_hit = 1;
@@ -767,7 +767,7 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
     }
 
     get_cache_root(cache_root, sizeof cache_root);
-    snprintf(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
+    cli_path(shard_dir, sizeof shard_dir, "%s/shards", cache_root);
     if (!opt->no_cache) {
         if (!cli_mkdirs(shard_dir)) {
             fprintf(stderr, "tork build --aot: cannot create cache directory %s\n", shard_dir);
@@ -793,8 +793,8 @@ int aot_compile_and_link_cached(const char *root, const char *cdir,
         aot_sha256_final(&ctx, digest);
         aot_sha256_hex(digest, hex);
         if (!opt->no_cache) {
-            snprintf(jobs[i].objpath, sizeof jobs[i].objpath, "%s/s_%s.o", shard_dir, hex);
-            snprintf(jobs[i].tmppath, sizeof jobs[i].tmppath, "%s/s_%s.o.%d.%u.tmp",
+            cli_path(jobs[i].objpath, sizeof jobs[i].objpath, "%s/s_%s.o", shard_dir, hex);
+            cli_path(jobs[i].tmppath, sizeof jobs[i].tmppath, "%s/s_%s.o.%d.%u.tmp",
                      shard_dir, hex, cli_pid(), (unsigned)i);
             if (cli_isfile(jobs[i].objpath)) {
                 jobs[i].cache_hit = 1;

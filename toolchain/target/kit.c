@@ -377,7 +377,7 @@ static int kit_is_complete(const char *dir)
     char path[CLI_MAXPATH];
     size_t i;
     for (i = 0; i < sizeof files / sizeof files[0]; i++) {
-        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        cli_path(path, sizeof path, "%s/%s", dir, files[i]);
         if (!cli_isfile(path))
             return 0;
     }
@@ -429,19 +429,19 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
 
     compute_kit_hash(root, p, &tool, cfg, hex);
     tork_home_dir(home, sizeof home);
-    snprintf(kit_dir, sizeof kit_dir, "%s/kits/%s/%s/%s-%.16s",
+    cli_path(kit_dir, sizeof kit_dir, "%s/kits/%s/%s/%s-%.16s",
              home, TORK_VERSION, p->id, tork_kit_config_name(cfg), hex);
-    snprintf(inc_dir, sizeof inc_dir, "%s/include", kit_dir);
-    snprintf(lib_dir, sizeof lib_dir, "%s/lib", kit_dir);
+    cli_path(inc_dir, sizeof inc_dir, "%s/include", kit_dir);
+    cli_path(lib_dir, sizeof lib_dir, "%s/lib", kit_dir);
 
     if (out) {
         memset(out, 0, sizeof *out);
         snprintf(out->dir, sizeof out->dir, "%s", kit_dir);
         snprintf(out->incdir, sizeof out->incdir, "%s", inc_dir);
         snprintf(out->libdir, sizeof out->libdir, "%s", lib_dir);
-        snprintf(out->libtork, sizeof out->libtork, "%s/libtork.a", lib_dir);
-        snprintf(out->libaot, sizeof out->libaot, "%s/libtork_aot.a", lib_dir);
-        snprintf(out->libhost, sizeof out->libhost, "%s/libtorkhost.a", lib_dir);
+        cli_path(out->libtork, sizeof out->libtork, "%s/libtork.a", lib_dir);
+        cli_path(out->libaot, sizeof out->libaot, "%s/libtork_aot.a", lib_dir);
+        cli_path(out->libhost, sizeof out->libhost, "%s/libtorkhost.a", lib_dir);
         snprintf(out->hash, sizeof out->hash, "%s", hex);
     }
 
@@ -457,11 +457,11 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         return 2;
     }
 
-    snprintf(tmp_dir, sizeof tmp_dir, "%s.tmp%d", kit_dir, cli_pid());
-    snprintf(inc_dir, sizeof inc_dir, "%s/include", tmp_dir);
-    snprintf(lib_dir, sizeof lib_dir, "%s/lib", tmp_dir);
-    snprintf(obj_dir, sizeof obj_dir, "%s/obj", tmp_dir);
-    snprintf(marker, sizeof marker, "%s/kit.json", tmp_dir);
+    cli_path(tmp_dir, sizeof tmp_dir, "%s.tmp%d", kit_dir, cli_pid());
+    cli_path(inc_dir, sizeof inc_dir, "%s/include", tmp_dir);
+    cli_path(lib_dir, sizeof lib_dir, "%s/lib", tmp_dir);
+    cli_path(obj_dir, sizeof obj_dir, "%s/obj", tmp_dir);
+    cli_path(marker, sizeof marker, "%s/kit.json", tmp_dir);
     if (!cli_mkdirs(inc_dir) || !cli_mkdirs(lib_dir) || !cli_mkdirs(obj_dir)) {
         fprintf(stderr, "tork kit: cannot create %s\n", tmp_dir);
         tork_rm_tree(tmp_dir);
@@ -480,7 +480,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
             snprintf(d, sizeof d, "%s/libtork/src/compiler", root);
             add_dir_units(d, obj_dir, "cmp", NULL, &units, &nunits, &capunits);
         }
-        snprintf(o, sizeof o, "%s/stdlib_table.o", obj_dir);
+        cli_path(o, sizeof o, "%s/stdlib_table.o", obj_dir);
         add_one_unit(stdlib_c, o, NULL, &units, &nunits, &capunits);
     }
     libtork_count = nunits - libtork_start;
@@ -490,7 +490,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     {
         char s[CLI_MAXPATH], o[CLI_MAXPATH];
         snprintf(s, sizeof s, "%s/toolchain/aot/runtime/tork_aot_rt.c", root);
-        snprintf(o, sizeof o, "%s/tork_aot_rt.o", obj_dir);
+        cli_path(o, sizeof o, "%s/tork_aot_rt.o", obj_dir);
         add_one_unit(s, o, NULL, &units, &nunits, &capunits);
     }
     aot_count = nunits - aot_start;
@@ -500,7 +500,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     {
         char s[CLI_MAXPATH], o[CLI_MAXPATH];
         snprintf(s, sizeof s, "%s/hosts/torkhost/src/tork_host.c", root);
-        snprintf(o, sizeof o, "%s/tork_host.o", obj_dir);
+        cli_path(o, sizeof o, "%s/tork_host.o", obj_dir);
         add_one_unit(s, o, NULL, &units, &nunits, &capunits);
     }
     host_count = nunits - host_start;
@@ -524,7 +524,7 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         else
             snprintf(binc, sizeof binc, "-I%s/batteries/%s/include", root, b);
         add_dir_units(ndir, obj_dir, b, binc, &units, &nunits, &capunits);
-        snprintf(eobj, sizeof eobj, "%s/%s_embedded.o", obj_dir, b);
+        cli_path(eobj, sizeof eobj, "%s/%s_embedded.o", obj_dir, b);
         add_one_unit(emb, eobj, binc, &units, &nunits, &capunits);
         bat_counts[bi] = nunits - bat_starts[bi];
     }
@@ -541,19 +541,19 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
     /* Archive static libraries. */
     {
         char a[CLI_MAXPATH];
-        snprintf(a, sizeof a, "%s/libtork.a", lib_dir);
+        cli_path(a, sizeof a, "%s/libtork.a", lib_dir);
         if (kit_archive(&tool, a, units, libtork_start, libtork_count) != 0)
             goto cleanup;
-        snprintf(a, sizeof a, "%s/libtork_aot.a", lib_dir);
+        cli_path(a, sizeof a, "%s/libtork_aot.a", lib_dir);
         if (kit_archive(&tool, a, units, aot_start, aot_count) != 0)
             goto cleanup;
-        snprintf(a, sizeof a, "%s/libtorkhost.a", lib_dir);
+        cli_path(a, sizeof a, "%s/libtorkhost.a", lib_dir);
         if (kit_archive(&tool, a, units, host_start, host_count) != 0)
             goto cleanup;
         for (bi = 0; bi < sizeof(KIT_BATTERIES) / sizeof(KIT_BATTERIES[0]); bi++) {
             if (bat_counts[bi] == 0)
                 continue;
-            snprintf(a, sizeof a, "%s/libtork_%s.a", lib_dir, KIT_BATTERIES[bi]);
+            cli_path(a, sizeof a, "%s/libtork_%s.a", lib_dir, KIT_BATTERIES[bi]);
             if (kit_archive(&tool, a, units, bat_starts[bi], bat_counts[bi]) != 0)
                 goto cleanup;
         }
@@ -566,10 +566,10 @@ static int ensure_single_kit(const char *root, const TorkTargetProfile *p, TorkK
         snprintf(src, sizeof src, "%s/libtork/src/vm", root); copy_dir_headers(src, inc_dir);
         snprintf(src, sizeof src, "%s/libtork/src/bytecode", root); copy_dir_headers(src, inc_dir);
         snprintf(src, sizeof src, "%s/toolchain/aot/runtime/tork_aot.h", root);
-        snprintf(dst, sizeof dst, "%s/tork_aot.h", inc_dir);
+        cli_path(dst, sizeof dst, "%s/tork_aot.h", inc_dir);
         (void)copy_file_bytes(src, dst);
         snprintf(src, sizeof src, "%s/hosts/torkhost/include/tork_host.h", root);
-        snprintf(dst, sizeof dst, "%s/tork_host.h", inc_dir);
+        cli_path(dst, sizeof dst, "%s/tork_host.h", inc_dir);
         (void)copy_file_bytes(src, dst);
         for (bi = 0; bi < sizeof(KIT_BATTERIES) / sizeof(KIT_BATTERIES[0]); bi++) {
             snprintf(src, sizeof src, "%s/batteries/%s/include", root, KIT_BATTERIES[bi]);
@@ -642,7 +642,7 @@ int cmd_kit(int argc, char **argv)
 {
     char home[CLI_MAXPATH], kits_root[CLI_MAXPATH], root[CLI_MAXPATH];
     tork_home_dir(home, sizeof home);
-    snprintf(kits_root, sizeof kits_root, "%s/kits", home);
+    cli_path(kits_root, sizeof kits_root, "%s/kits", home);
 
     if (argc >= 1 && strcmp(argv[0], "clean") == 0) {
         if (cli_isdir(kits_root))
@@ -658,7 +658,7 @@ int cmd_kit(int argc, char **argv)
         char **targets;
         Buf jb = {0};
         int first = 1;
-        snprintf(ver_dir, sizeof ver_dir, "%s/%s", kits_root, TORK_VERSION);
+        cli_path(ver_dir, sizeof ver_dir, "%s/%s", kits_root, TORK_VERSION);
         targets = cli_isdir(ver_dir) ? cli_listdir(ver_dir, &nt) : NULL;
         if (json) {
             buf_add(&jb, "{\"type\":\"kit.list\",\"data\":{\"kitsRoot\":", 38);
@@ -669,11 +669,11 @@ int cmd_kit(int argc, char **argv)
             char tdir[CLI_MAXPATH];
             int nc = 0, j;
             char **cfgs;
-            snprintf(tdir, sizeof tdir, "%s/%s", ver_dir, targets[i]);
+            cli_path(tdir, sizeof tdir, "%s/%s", ver_dir, targets[i]);
             cfgs = cli_isdir(tdir) ? cli_listdir(tdir, &nc) : NULL;
             for (j = 0; cfgs && j < nc; j++) {
                 char mpath[CLI_MAXPATH];
-                snprintf(mpath, sizeof mpath, "%s/%s/kit.json", tdir, cfgs[j]);
+                cli_path(mpath, sizeof mpath, "%s/%s/kit.json", tdir, cfgs[j]);
                 if (!cli_isfile(mpath))
                     continue;
                 if (json) {

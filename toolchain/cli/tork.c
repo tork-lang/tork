@@ -7,6 +7,7 @@
 ** packages), os.clock on a monotonic clock (docs/library/README.md), and every
 ** battery. A script's arguments are its varargs.
 */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,6 +170,19 @@ int cli_validname(const char *s, size_t len)
             return 0;
     }
     return 1;
+}
+
+void cli_path(char *out, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= cap) {
+        fprintf(stderr, "tork: path too long: %s...\n", out);
+        exit(1);
+    }
 }
 
 int cli_pathwithin(const char *dir, const char *real)

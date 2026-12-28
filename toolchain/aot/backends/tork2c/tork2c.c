@@ -22,7 +22,7 @@ static int copy_aot_header(const char *root, const char *dir)
     hdr = cli_readfile(srcpath, &len);
     if (!hdr)
         return 0;
-    snprintf(dstpath, sizeof dstpath, "%s/tork_aot.h", dir);
+    cli_path(dstpath, sizeof dstpath, "%s/tork_aot.h", dir);
     if (!cli_writefile(dstpath, hdr, len)) {
         free(hdr);
         return 0;
@@ -220,7 +220,7 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
     if (!unit->is_single_file && unit->nmods > 0) {
         Buf inl = {0};
         char inlpath[CLI_MAXPATH];
-        snprintf(inlpath, sizeof inlpath, "%s/tork_inlines.h", cdir);
+        cli_path(inlpath, sizeof inlpath, "%s/tork_inlines.h", cdir);
         if (!aot_emit_inlines_h(unit->mods, mod_syms, unit->nmods, &inl) ||
             !cli_writefile(inlpath, inl.p, inl.n)) {
             buf_free(&inl);
@@ -236,7 +236,7 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         const char *export_alias = NULL;
         if (omit_main || opt->emit_header)
             export_alias = aliases[i];
-        snprintf(cpath, sizeof cpath, "%s/mod_%03u.c", cdir, (unsigned)i);
+        cli_path(cpath, sizeof cpath, "%s/mod_%03u.c", cdir, (unsigned)i);
         if (!aot_emit_module_c99(unit->mods[i], mod_syms[i], opt->strip, include, 0, export_alias, &modc) ||
             !cli_writefile(cpath, modc.p, modc.n)) {
             buf_free(&modc);
@@ -327,7 +327,7 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
         rc = tork_packager_build(&pin);
         if (rc == 0 && include && ekind == TORK_KIND_CPROJECT) {
             char incdir[CLI_MAXPATH];
-            snprintf(incdir, sizeof incdir, "%s/include", outpath);
+            cli_path(incdir, sizeof incdir, "%s/include", outpath);
             if (!aot_copy_extern_header(unit->root, opt->extern_header, opt, incdir))
                 rc = 2;
         }
@@ -343,10 +343,10 @@ static int tork2c_build(const AotBuildUnit *unit, const AotBuildOpt *opt)
                 (void)remove(cfiles[i]);
             {
                 char hpath[CLI_MAXPATH];
-                snprintf(hpath, sizeof hpath, "%s/tork_aot.h", cdir);
+                cli_path(hpath, sizeof hpath, "%s/tork_aot.h", cdir);
                 (void)remove(hpath);
                 if (!unit->is_single_file) {
-                    snprintf(hpath, sizeof hpath, "%s/tork_inlines.h", cdir);
+                    cli_path(hpath, sizeof hpath, "%s/tork_inlines.h", cdir);
                     (void)remove(hpath);
                 }
             }

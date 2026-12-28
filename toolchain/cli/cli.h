@@ -81,6 +81,12 @@ typedef struct ManifestGuard {
 tk_State *cli_manifeststate(tk_CFunction packagefn, ManifestGuard *guard);
 int cli_validname(const char *s, size_t len);
 int cli_pathwithin(const char *dir, const char *real);
+/* Formats a path into out; one that does not fit ends the command with a
+   message, so that no cut path is ever read, written or removed. */
+#if defined(__GNUC__)
+__attribute__((format(printf, 3, 4)))
+#endif
+void cli_path(char *out, size_t cap, const char *fmt, ...);
 
 /* ---- posix.c ---- */
 

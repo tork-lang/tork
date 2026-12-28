@@ -44,9 +44,9 @@ static void emitf(Buf *b, const char *fmt, ...)
     }
 }
 
-static void emit_c_string_lit(Buf *b, const char *s, uint32_t len)
+static void emit_c_string_lit(Buf *b, const char *s, size_t len)
 {
-    uint32_t i;
+    size_t i;
     buf_add(b, "\"", 1);
     for (i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
