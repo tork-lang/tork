@@ -1,0 +1,8 @@
+// Exported library module for CliPkg.
+
+/// Formats a greeting for `name`.
+@pure
+@bounded
+public func formatGreeting(_ name: String) -> String {
+    return "Hello, \(name)!"
+}

@@ -1,0 +1,30 @@
+// 0-based Buffer binary I/O, Bit32/Int bit operations, and Vector (float3) math.
+
+// 0-based Buffer reads and writes.
+let buf = Buffer(count: 12)
+buf.writeUInt32(0x12345678, at: 0)
+buf.writeFloat32(3.5, at: 4)
+buf.writeInt32(-42, at: 8)
+assert(buf.count() == 12)
+assert(buf.readUInt32(at: 0) == 0x12345678)
+assert(buf.readFloat32(at: 4) == 3.5)
+assert(buf.readInt32(at: 8) == -42)
+
+// Binary packing/unpacking.
+let packed = Buffer(packing: "<I2i4", 512, -9)
+let (u16, i32) = packed.unpacked(format: "<I2i4")
+assert(u16 == 512 && i32 == -9)
+
+// 0-based Bit32 operations.
+let flags = Bit32.bitOr(Bit32.shiftedLeft(1, by: 3), Bit32.shiftedLeft(1, by: 0))
+assert(flags == 9)
+assert(Bit32.bits(of: flags, at: 3, count: 1) == 1)
+assert(Bit32.nonzeroBitCount(flags) == 2)
+
+// Float3 Vector math (value type, static functions on Vector, @pure @bounded).
+let a = Vector(3, 4, 0)
+let b = Vector(0, 1, 0)
+assert(Vector.magnitude(a) == 5)
+assert(Vector.dot(a, b) == 4)
+assert(Vector.cross(a, b).z == 3)
+assert(Vector.lerp(Vector.zero, Vector(10, 0, 0), 0.25).x == 2.5)

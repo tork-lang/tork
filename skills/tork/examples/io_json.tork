@@ -1,0 +1,37 @@
+// In-memory IO streams, BufferedReader/Writer, Foundation.JSON, Path, and Date.
+
+import Foundation
+import IO
+
+let JSON = Foundation.JSON
+let Path = Foundation.Path
+
+// JSON round trip with deterministic sorted keys.
+let payload = [app: "tork", version: 1, tags: ["aot", "vm"]]
+let encoded = try JSON.encode(payload, [sortedKeys: true])
+assert(encoded == "{\"app\":\"tork\",\"tags\":[\"aot\",\"vm\"],\"version\":1}")
+let decoded = try JSON.decode(encoded)
+assert(decoded.app == "tork" && #decoded.tags == 2)
+
+// Pure Path manipulation (@pure @bounded).
+let configPath = Path("/etc/tork").appending("config.json")
+assert(configPath.lastComponent() == "config.json")
+assert(configPath.pathExtension() == "json")
+
+// Pure Date construction from Unix epoch.
+let epoch = Foundation.Date(0)
+assert(epoch.timeIntervalSince1970 == 0)
+
+// In-memory stream + BufferedReader + BufferedWriter (0-based offsets).
+let sink = IO.MemoryStream()
+let writer = IO.BufferedWriter(sink, capacity: 16)
+try writer.writeLine("alpha,1")
+try writer.writeLine("beta,2")
+try writer.flush()
+
+let reader = IO.BufferedReader(IO.MemoryStream(sink.toString()), bufferSize: 4)
+var lines: [String] = []
+for line in reader.lines() {
+    lines.append(line)
+}
+assert(#lines == 2 && lines[1] == "alpha,1" && lines[2] == "beta,2")

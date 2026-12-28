@@ -30,6 +30,7 @@ test:
 	python3 tests/toolchain/docref.py build/make/toolchain/tork
 	python3 tests/toolchain/docexamples.py build/make/toolchain/tork
 	python3 tests/toolchain/samples.py build/make/toolchain/tork build/make/tests/samples > /dev/null
+	python3 tests/toolchain/skill_examples.py build/make/toolchain/tork
 	(build/make/toolchain/tork lint tests/toolchain/lint; echo "exit $$?") | diff -u tests/toolchain/lint/lint.out -
 	python3 tests/toolchain/check.py build/make/toolchain/tork
 	$(MAKE) -C toolchain test-check

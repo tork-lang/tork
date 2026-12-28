@@ -1,0 +1,14 @@
+// Minimal multi-module Tork package example.
+let package = Package(
+    name: "CliPkg",
+    products: [
+        .executable(name: "app", targets: ["App"]),
+        .library(name: "Core", targets: ["Core"]),
+    ],
+    dependencies: [],
+    targets: [
+        .executable(name: "App", dependencies: ["Core"]),
+        .library(name: "Core"),
+        .test(name: "CoreTests", dependencies: ["Core"]),
+    ]
+)

@@ -1,0 +1,6 @@
+// Executable entry point for CliPkg.
+import Core
+
+let msg = Core.formatGreeting("Tork")
+assert(msg == "Hello, Tork!")
+print(msg)

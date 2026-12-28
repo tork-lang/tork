@@ -1,6 +1,6 @@
 # Contracts, Safety Attributes & Host Effects Reference
 
-All safety attributes, host effect tags, and contracts are checked statically by `tork check` and erased to zero bytes in bytecode. In `tork build --aot`, `@forbid(Alloc)` is additionally enforced as a hard post-specialization zero-GC compilation check.
+All safety attributes, host effect tags, and contracts are checked statically by `tork check` and erased to zero bytes in bytecode. In `tork build --aot`, `@forbid(Alloc)` is additionally enforced as a hard post-specialization zero-GC compilation check. See [`../examples/contracts_effects.tork`](../examples/contracts_effects.tork) for a complete runnable example, and [`errors.md`](errors.md#effects-safety-attributes--contracts) for every diagnostic code (`E1158`–`E1182`).
 
 ## Built-in Structural Safety Attributes
 
@@ -10,7 +10,7 @@ All safety attributes, host effect tags, and contracts are checked statically by
 - `@bounded` — verifies (`E1178`) no `while`/`repeat` loops, no direct or mutual recursion, and only calls `@bounded` functions. Finite `for ... in` and range loops are allowed.
 - `@forbid(Alloc)` — verifies (`E1179` in `tork check`, and hard AOT compile error in `tork build --aot`) that the function and all callees perform zero GC heap allocations: no table/array literals, no `class` construction, no string concatenation (`..`, `..=`) or interpolation, no closures, no varargs, and no boxed `struct` escapes. Local `struct` construction, scalar arithmetic, and in-place `[MyStruct]` reads/writes allocate 0 bytes and are allowed.
 
-```swift
+```tork
 struct Particle {
     var x: Double = 0.0
     var vx: Double = 1.0
@@ -42,7 +42,7 @@ Built-in global effects usable in `@forbid(...)` without any `import`:
 
 Hosts declare domain-specific capabilities with contextual `effect Name`, attach `@effect(...)` to C APIs, and restrict callbacks with `@forbid(...)`:
 
-```swift
+```tork
 // Engine/types.tork
 effect AssetLoad
 effect WorldWrite
@@ -68,7 +68,7 @@ Decidable expressions supported:
 - Implication (in `@ensures`): `result == true => x != nil`, `result == true => x is T`
 - Conjunction: `P && Q` or multiple stacked `@requires(...)` / `@ensures(...)` lines
 
-```swift
+```tork
 @requires(dt > 0)
 @ensures(result >= 0)
 func stepTimer(_ remaining: Double, dt: Double) -> Double {

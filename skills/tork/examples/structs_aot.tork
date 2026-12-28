@@ -1,0 +1,41 @@
+// AOT-friendly zero-GC simulation: compact struct, packed [Particle] array,
+// @forbid(Alloc) hot loop, and flat closed class (verified in both VM and --aot).
+
+struct Particle {
+    var x: Double = 0.0
+    var y: Double = 0.0
+    var vx: Double = 0.0
+    var vy: Double = 0.0
+}
+
+class SimConfig {
+    var dt: Double = 0.25
+    var drag: Double = 0.99
+}
+
+@forbid(Alloc)
+func stepAll(_ ps: [Particle], _ n: Double, dt: Double, drag: Double) -> Double {
+    var checksum = 0.0
+    for i in 1...n {
+        ps[i].vx *= drag
+        ps[i].vy *= drag
+        ps[i].x += ps[i].vx * dt
+        ps[i].y += ps[i].vy * dt
+        checksum += ps[i].x + ps[i].y
+    }
+    return checksum
+}
+
+var particles: [Particle] = []
+for i in 1...64 {
+    particles.append(Particle(x: i, y: i * 0.5, vx: 1.0, vy: -0.5))
+}
+
+let cfg = SimConfig()
+var total = 0.0
+for _ in 1...10 {
+    total = stepAll(particles, #particles, dt: cfg.dt, drag: cfg.drag)
+}
+
+assert(total > 3100.0 && total < 3200.0)
+print(String(format: "checksum=%.2f", total))

@@ -1,0 +1,90 @@
+// Language tour: struct, class, enum, protocol, extension, optionals,
+// closures, and error handling (throws/try/catch).
+
+protocol Measurable {
+    func size() -> Double
+}
+
+struct Point: Measurable {
+    var x: Double = 0.0
+    var y: Double = 0.0
+
+    func moved(dx: Double, dy: Double) -> Point {
+        return Point(x: x + dx, y: y + dy)
+    }
+
+    func size() -> Double { x * x + y * y }
+}
+
+class Ledger {
+    private var total: Double = 0.0
+
+    func add(_ amount: Double) {
+        total += amount
+    }
+
+    func balance() -> Double { total }
+}
+
+extension Point {
+    func manhattan() -> Double { x + y }
+}
+
+enum Shape {
+    case circle(Double)
+    case rect(Double, Double)
+    case empty
+}
+
+func shapeArea(_ s: Shape) -> Double {
+    var result = 0.0
+    switch s {
+    case .circle(let r):
+        result = 3.141592653589793 * r * r
+    case .rect(let w, let h):
+        result = w * h
+    case .empty:
+        result = 0.0
+    }
+    return result
+}
+
+func parsePositive(_ n: Double) throws -> Double {
+    if n <= 0.0 {
+        throw "must be positive"
+    }
+    return n * 2.0
+}
+
+func firstOrDefault(_ xs: [Double], fallback: Double) -> Double {
+    guard let first = xs.first() else { return fallback }
+    return first
+}
+
+// Value semantics on struct vs reference semantics on class.
+var a = Point(x: 1.0, y: 2.0)
+let b = a.moved(dx: 3.0, dy: 2.0)
+a.x = 99.0
+assert(b.x == 4.0 && b.y == 4.0 && b.size() == 32.0 && b.manhattan() == 8.0)
+
+let ledger = Ledger()
+ledger.add(10.0)
+ledger.add(5.5)
+assert(ledger.balance() == 15.5)
+
+assert(shapeArea(Shape.rect(3.0, 4.0)) == 12.0)
+assert(shapeArea(Shape.empty) == 0.0)
+
+func safeDouble(_ n: Double) -> Double {
+    do {
+        return try parsePositive(n)
+    } catch let _ {
+        return 0.0
+    }
+}
+
+assert(safeDouble(-1.0) == 0.0)
+let doubled = (try? parsePositive(6.0)) ?? 0.0
+assert(doubled == 12.0)
+assert(firstOrDefault([], fallback: 7.0) == 7.0)
+assert(firstOrDefault([9.0, 2.0], fallback: 7.0) == 9.0)

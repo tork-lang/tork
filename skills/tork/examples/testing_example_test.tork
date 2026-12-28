@@ -1,0 +1,30 @@
+// Testing battery example: suite, beforeEach, test, expectEqual,
+// expectApproximatelyEqual, and expectThrows. Run with `tork test`.
+
+import Math
+import Testing
+
+func invert(_ x: Double) throws -> Double {
+    if x == 0.0 {
+        throw "cannot invert zero"
+    }
+    return 1.0 / x
+}
+
+Testing.suite("math helpers") {
+    var scale = 1.0
+
+    Testing.beforeEach {
+        scale = 2.0
+    }
+
+    Testing.test("scales and inverts") {
+        Testing.expectEqual(scale * 3.0, 6.0)
+        Testing.expectApproximatelyEqual(try invert(4.0), 0.25, 1e-9)
+        Testing.expectApproximatelyEqual(Math.sqrt(9.0), 3.0, 1e-9)
+    }
+
+    Testing.test("throws on zero") {
+        let _ = Testing.expectThrows({ try invert(0.0) })
+    }
+}

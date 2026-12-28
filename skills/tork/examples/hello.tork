@@ -1,0 +1,9 @@
+// Minimal runnable Tork script: typed function, interpolation, and assert.
+
+func greet(_ name: String) -> String {
+    return "Hello, \(name)!"
+}
+
+let msg = greet("Tork")
+assert(msg == "Hello, Tork!")
+print(msg)

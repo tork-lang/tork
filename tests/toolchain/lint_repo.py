@@ -11,9 +11,10 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 STANDARD_SOURCES = sorted(glob.glob(os.path.join("libtork", "src", "lib", "*", "*.tork")))
-LINTED = STANDARD_SOURCES + ["batteries", "examples", os.path.join("toolchain", "check", "types.tork")]
+SKILL_EXAMPLE_SOURCES = sorted(glob.glob(os.path.join("skills", "tork", "examples", "*.tork")))
+LINTED = STANDARD_SOURCES + ["batteries", "examples", os.path.join("toolchain", "check", "types.tork")] + SKILL_EXAMPLE_SOURCES
 # The checker-backed rules (RedundantConversion, UnusedResult, ...) need tork check.
-CHECKED = STANDARD_SOURCES + ["batteries", "examples"]
+CHECKED = STANDARD_SOURCES + ["batteries", "examples"] + SKILL_EXAMPLE_SOURCES
 SKILL_SAMPLES = os.path.join(ROOT, "build", "make", "tests", "skill-samples")
 
 

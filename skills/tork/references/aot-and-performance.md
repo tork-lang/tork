@@ -1,22 +1,29 @@
-# AOT Compiler, `struct` Layouts, C Interop & Allocation Visibility Reference
+# AOT Compiler (`--aot` / `tork2c`), `struct` Layouts, C Interop & Allocation Visibility
 
-`tork build --aot` lowers canonical Tork chunks through TIR into portable ISO C99 (`Tork -> TIR -> C99`) linked against `libtork` and `libtork_aot.a`. There are **zero AOT-only annotations**: specialization, finite-loop fast paths, packed `struct` arrays, and direct C host calls happen automatically from ordinary Tork types and C headers.
+`tork build --aot` compiles Tork programs ahead of time into native binaries, libraries, WebAssembly, or portable C99 projects. `--aot` is the umbrella ahead-of-time mode; code generation is pluggable via `--backend`:
+
+- **Default backend (`--backend c` / `--backend tork2c`):** The `tork2c` backend (`toolchain/aot/backends/tork2c/`) lowers canonical Tork chunks through TIR into portable ISO C99 (`Tork -> TIR -> C99`), linked against `libtork` and `libtork_aot.a` (`toolchain/aot/`).
+- **C compiler selection (`--cc`):** Defaults to the platform C99 compiler (`cc`/`clang`/`gcc`). Pass `--cc ftlc` for whole-program native executables (`--kind exe`) using the FTLC C compiler when available (`tork doctor` lists installed backends and C compilers).
+
+There are **zero AOT-only annotations**: scalar unboxing, flat closed classes, packed arrays, loop string builders, specialized local maps, bounded-loop fast paths, and direct C host calls happen automatically from ordinary Tork types and C headers.
 
 ---
 
-## 1. Automatic Specialization & Dual-ABI
+## 1. Automatic AOT Optimizations (No Special Annotations)
 
-- **Scalar unboxing:** Concrete `Double` -> `double`, `Int` -> `int64_t` (wrapping arithmetic preserved), `Bool` -> `int`, `Vector` -> 12-byte `tka_Vec3`.
-- **Dual-ABI gradual typing:** Eligible functions emit both a typed C fast path (`pN_fast`, `static inline` for small leaves) and a boxed VM fallback (`pN_boxed(tk_State *L)`). Dynamic `Any` / VM callers enter a tag-guard thunk that runs `pN_fast` when runtime tags match and falls back to `pN_boxed` otherwise.
-- **Direct `<math.h>`:** Unshadowed `Math.sin`, `cos`, `tan`, `sqrt`, `abs`, `floor`, `ceil`, `round`, `min`, `max`, `clamped`, `atan2`, `exp`, `log`, `pow`, `sign` lower to `<math.h>` guarded by `TKI_TF_SAFEENV`.
-- **Automatic bounded-loop fast paths:** Finite numeric `for` loops (`for i in 1...n`, `for i in 1..<n`) in non-recursive functions automatically elide loop interrupt polls and compile as flat fast-ABI C99 functions. Unbounded `while`/`repeat` loops poll `g->interruptreq` unless `--interrupts=off` is passed.
+- **Scalar unboxing & Dual-ABI:** Concrete `Double` -> `double`, `Int` -> `int64_t` (wrapping arithmetic preserved), `Bool` -> `int`, `Vector` -> 12-byte `tka_Vec3`. Eligible functions emit both a typed C fast path (`pN_fast`, `static inline` for small leaves) and a boxed VM fallback (`pN_boxed(tk_State *L)`), with a tag-guard thunk for dynamic `Any`/VM callers.
+- **Flat closed classes:** Closed `class` types without dynamic metamethods lower to fixed C structs with direct typed field slots (`double`/`int64_t`/`int`/`tk_Value`) instead of hash-table lookups.
+- **Packed arrays & synthesized records:** Typed `[Double]`, `[Int]`, `[String]`, `[MyStruct]`, and homogeneous local record arrays compile to contiguous typed storage with direct indexing, `append`, `#arr`, and specialized in-place `.sort(by:)`.
+- **String & formatting fast paths:** Compile-time `String(format:)` lowering emits direct C formatting without runtime format-string parsing; string concatenation in loops (`s ..= ...`) lowers to a reusable `StrBuf` accumulator to avoid quadratic copies.
+- **Specialized local maps & guarded accumulators:** Local `[Double: V]` / `[Int: V]` / `[String: V]` tables can specialize to unboxed `NumMap` / `StrMap` hash tables; integer-valued `Double` loop accumulators use guarded 53-bit integer fast paths.
+- **Direct `<math.h>` & bounded-loop fast paths:** Unshadowed `Math.*` scalar ops lower to `<math.h>` (guarded by `TKI_TF_SAFEENV`). Finite numeric `for` loops (`for i in 1...n`, `for i in 1..<n`) in non-recursive functions automatically elide loop interrupt polls; unbounded `while`/`repeat` loops poll `g->interruptreq` unless `--interrupts=off` is passed.
 - **Coroutines:** Non-yielding functions compile as plain C99 functions; yielding functions emit resumable continuation state machines (`pN_cont`).
 
 ---
 
 ## 2. Value Types (`struct`) & Packed Arrays (`[MyStruct]`)
 
-```swift
+```tork
 struct Vec2 {
     var x: Double = 0.0
     var y: Double = 0.0
@@ -37,7 +44,7 @@ struct Bullet {
 - **Disallowed on `struct`:** superclass inheritance (`E1130`), `deinit` (`E1125`), `subscript`, and `override` (`E1175`).
 - **Semantics:** Value-copy on assignment (`var b = a`), argument pass, return, and `var item = arr[i]` in **both** VM and AOT. Indexed field updates (`arr[i].pos.x += dt`) mutate in place without copying.
 - **AOT lowering:** Local `struct`s compile to C99 stack structs (0 B GC); typed `[Bullet]` arrays compile to contiguous `tka_PackedArr` buffers with direct `append`, `#arr`, `removeLast`, `removeAll`, and transparent `Any` boundary metamethods.
-- **Size rule of thumb:** Keep hot-path structs `<= 64 B` (<= 8 `Double`s). Structs over 64 B are flagged in `tork lsp` hover and `tork build --aot --report=alloc` when copied or passed by value inside loops; prefer updating elements in place inside `[MyStruct]` or using `class` for large mutable objects.
+- **Size rule of thumb:** Keep hot-path structs `<= 64 B` (<= 8 `Double`s). Structs over 64 B are flagged in `tork lsp` hover and `tork build --aot --report=alloc` when copied or passed by value inside loops; prefer in-place updates inside `[MyStruct]` or a closed `class` for large objects. See [`../examples/structs_aot.tork`](../examples/structs_aot.tork).
 
 ---
 
@@ -84,7 +91,7 @@ Emits a self-contained C99/C11 header with:
 
 ## 5. Spotting Allocations, Boxed Escapes & Large Struct Copies
 
-Use Tork's four zero-annotation visibility layers together:
+Use Tork's four zero-annotation visibility layers together (see also [`traps.md`](traps.md)):
 
 1. **Editor (`tork lsp`):**
    - `struct` emits semantic token `"struct"` and `SymbolKind.Struct` (`23`).
@@ -121,10 +128,10 @@ tkh_frame_profiler_detach(L, &prof);
 
 ```sh
 tork targets [--json]                         # 15 canonical target profiles
-tork doctor [--json] [--write]                # probe clang, Xcode/iOS SDK, Android NDK, emcc
+tork doctor [--json] [--write]                # probe backends (c/tork2c), cc, ftlc, Xcode/iOS, NDK, emcc
 tork kit build <target> [--debug|--release|--modding]
 tork kit list [--json] | clean
-tork cache clean                              # clear .build/aot-cache/ SHA-256 shard cache
+tork cache clean                              # clear .build/aot-cache/ (auto-invalidated by header hashes)
 ```
 
 | Target ID | Output kinds (`--kind`) | Notes |
@@ -140,3 +147,4 @@ Build configurations:
 - **`--debug` (default):** Keeps line info and `mode: .hybrid` VM modules for live reload via `tkh_reload_module` (preserving AOT core state across reloads with transactional rollback on error).
 - **`--release`:** Compiles all targets (including `.hybrid`) to AOT C99, links the `TORK_NO_COMPILER` kit, embeds 0 `.tkb` bytecode, and omits `loadString`.
 - **`--release --modding`:** Same locked AOT release for app code, while keeping sandboxed `loadString` for user mods.
+- **Shard cache:** Generated C shards in `.build/aot-cache/` are keyed by SHA-256 of shard C source plus the contents of the AOT runtime headers (`tork_aot.h`, `tork.h`), so runtime header changes invalidate stale objects automatically.

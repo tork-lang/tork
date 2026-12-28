@@ -1,0 +1,44 @@
+// Static safety attributes (@pure, @bounded, @nothrow, @forbid(Alloc)),
+// erased contracts (@requires / @ensures), and custom host effects.
+
+effect Telemetry
+
+@effect(Telemetry)
+func recordMetric(_ label: String, _ value: Double) {
+    let _ = "\(label)=\(value)"
+}
+
+@pure
+@bounded
+@forbid(Alloc)
+@requires(dt > 0)
+@ensures(result >= 0)
+func stepCooldown(_ remaining: Double, dt: Double) -> Double {
+    let next = remaining - dt
+    return next > 0 ? next : 0
+}
+
+@pure
+@bounded
+@forbid(Alloc)
+func sumValues(_ xs: [Double]) -> Double {
+    var acc = 0.0
+    for x in xs {
+        acc += x
+    }
+    return acc
+}
+
+@nothrow
+@forbid(Alloc, Telemetry)
+func updateBudget(_ remaining: Double, dt: Double) -> Double {
+    if dt > 0 {
+        return stepCooldown(remaining, dt: dt)
+    }
+    return remaining
+}
+
+let left = updateBudget(5.0, dt: 1.5)
+assert(left == 3.5)
+assert(sumValues([1.0, 2.5, 4.5]) == 8.0)
+recordMetric("cooldown", left)

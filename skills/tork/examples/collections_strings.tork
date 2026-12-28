@@ -1,0 +1,44 @@
+// 1-based arrays, mutable var vs read-only let, optional dictionary reads,
+// UTF-8 strings (#s bytes vs s.count() chars), and Foundation collections.
+
+import Foundation
+
+// Mutable array (var) vs read-only array (let).
+let readonly = [10, 20, 30]
+var mutable = readonly.copy()
+mutable.append(40)
+mutable.insert(15, 2)
+assert(#mutable == 5 && mutable[1] == 10 && mutable[2] == 15)
+
+// Dictionary reads are optional (V?): unwrap with if let or ??.
+var scores: [String: Double] = [alice: 12, bob: 8]
+scores["carol"] = 20
+let bonus = (scores["dave"] ?? 0) + 5
+if let alice = scores["alice"] {
+    scores["alice"] = alice + bonus
+}
+assert((scores["alice"] ?? 0) == 17)
+
+// UTF-8 strings: #s is UTF-8 byte length; s.count() is character count.
+let word = "café"
+assert(#word == 5 && word.count() == 4)
+assert(word.uppercased().substring(from: 1, to: 3) == "CAF")
+assert("a,b,c".split(separator: ",").joined("-") == "a-b-c")
+
+// Pattern matching & replacement.
+let masked = "id=42, id=99".replacingMatches(of: "%d+", with: "#")
+assert(masked == "id=#, id=#")
+
+// Foundation.Set, 1-based Deque, and OrderedDictionary.
+let tags = Foundation.Set(["core", "aot", "core"])
+assert(#tags == 2 && tags.contains("aot"))
+
+let dq = Foundation.Deque([2, 3])
+dq.prepend(1)
+dq.append(4)
+assert(dq.toArray().joined(",") == "1,2,3,4")
+
+let ordered = Foundation.OrderedDictionary()
+ordered["first"] = 1
+ordered["second"] = 2
+assert(ordered.contains(key: "first") && ordered["second"] == 2)
