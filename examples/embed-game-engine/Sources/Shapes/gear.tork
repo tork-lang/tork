@@ -1,0 +1,39 @@
+// The Tork gear, with a small one inside.
+import Engine
+import Math
+
+Engine.paint(
+    cube: Vector(1, 0.32, 0.04),
+    glow: Vector(1, 0.86, 0.45),
+    sky: Vector(0.075, 0.062, 0.056)
+)
+
+// Where is cube i of n, at time t?
+public func place(
+    _ i: Double, n: Double, t: Double
+) -> Vector {
+    // Try 6 teeth, or 20.
+    let teeth = 10
+    let turn = t * 0.35
+    let a = i * 2.39996
+    let out = Math.sqrt(i / n)
+    let depth = Math.sin(i * 78.2) * 0.36
+
+    // One cube in four turns the other way.
+    if i % 4 == 0 {
+        let tooth = Math.cos(a * 6) > 0 ? 0.18 : 0
+        let r = out * 0.72 + tooth
+        let b = a - turn * 2
+        let x = Math.cos(b) * r
+        let y = Math.sin(b) * r + 0.35
+        let spot = Vector(x, y, depth)
+        return spot
+    }
+
+    let tooth = Math.cos(a * teeth) > 0 ? 0.45 : 0
+    let r = 1.35 + out * (0.75 + tooth)
+    let x = Math.cos(a + turn) * r
+    let y = Math.sin(a + turn) * r + 0.35
+    let spot = Vector(x, y, depth)
+    return spot
+}

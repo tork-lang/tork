@@ -1,6 +1,6 @@
 let package = Package(
     name: "EmbedGameEngine",
-    types: [
-        Engine: ["Engine/types.tork"],
-    ],
+    types: [Engine: ["Engine/types.tork"]],
+    products: [.library(name: "Shapes", targets: ["Shapes"])],
+    targets: [.library(name: "Shapes")]
 )

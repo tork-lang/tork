@@ -1,535 +1,361 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
-** embed-game-engine entry point:
-**   - Interactive SDL3 window (real-time 3D viewport + in-game live Tork editor + file hot-reload)
-**   - Headless verification mode (--headless [frames], or compiled with -DENGINE_HEADLESS)
-**   - WebAssembly browser module (compiled with Emscripten: __EMSCRIPTEN__)
+** The desktop program: an SDL3 window with the scene and a live editor beside
+** it, and --headless, which loads, draws and edits every shape it is given.
 */
-#include <math.h>
+#ifndef __EMSCRIPTEN__
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
-
-#if !defined(__EMSCRIPTEN__) && !defined(ENGINE_HEADLESS)
+#ifndef ENGINE_HEADLESS
 #include <stdbool.h>
 #include <SDL3/SDL.h>
 #include "sdl_editor.h"
 #endif
 
 #include "engine.h"
+#include "live_editor.h"
 
-void editor_append_spawn(Editor *ed, const char *kind)
+static World world;
+static Host host;
+
+/* "Sources/Shapes/gear.tork" is the shape "gear". */
+static void shape_name(const char *path, char *out, size_t cap)
 {
-    char snippet[256];
-    float angle, r, x, y, z, cr, cg, cb;
-    const char *anchor;
-    size_t pos;
-    ed->spawn_seq++;
-    angle = (float)ed->spawn_seq * 1.15f;
-    r = 1.6f + (float)(ed->spawn_seq % 4) * 0.65f;
-    x = cosf(angle) * r;
-    z = sinf(angle) * r;
-    y = 0.6f + (float)(ed->spawn_seq % 3) * 0.7f;
-    cr = 0.35f + 0.60f * fabsf(sinf(angle * 1.3f));
-    cg = 0.35f + 0.60f * fabsf(cosf(angle * 0.9f));
-    cb = 0.35f + 0.60f * fabsf(sinf(angle * 0.7f + 1.1f));
-    snprintf(snippet, sizeof snippet,
-             "Engine.spawn(kind: \"%s\", position: Vector(%.1f, %.1f, %.1f), color: Vector(%.2f, %.2f, %.2f))\n",
-             kind, x, y, z, cr, cg, cb);
-    anchor = strstr(ed->buf, "/// Animates");
-    if (!anchor) anchor = strstr(ed->buf, "public func update");
-    pos = anchor ? (size_t)(anchor - ed->buf) : ed->len;
-    ed->cursor = ed->sel_anchor = pos;
-    if (pos > 0 && ed->buf[pos - 1] != '\n') {
-        editor_insert_text(ed, "\n", 1);
-        pos++;
-    }
-    ed->cursor = ed->sel_anchor = pos;
-    editor_insert_text(ed, snippet, strlen(snippet));
+    const char *slash = strrchr(path, '/');
+    size_t n;
+    snprintf(out, cap, "%s", slash ? slash + 1 : path);
+    n = strlen(out);
+    if (n > 5 && strcmp(out + n - 5, ".tork") == 0)
+        out[n - 5] = '\0';
 }
 
-#ifdef __EMSCRIPTEN__
+static int load_text(const char *src, size_t len) { return host_reload(&host, src, len, "=scene.tork"); }
 
-static Scene g_scene;
-static Host g_host;
-static Framebuffer g_fb;
-static Editor g_ed;
-static int g_inited = 0;
-
-static void clamp_dims(int *w, int *h)
+/* Loads a script, lets it run for a second and draws it. A typo and an endless
+   loop must both leave the picture alone. */
+static int check_shape(const char *path, Framebuffer *fb)
 {
-    if (*w < 160) *w = 160;
-    if (*w > 1920) *w = 1920;
-    if (*h < 120) *h = 120;
-    if (*h > 1200) *h = 1200;
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_init(int w, int h)
-{
-    clamp_dims(&w, &h);
-    if (g_inited) {
-        fb_free(&g_fb);
-        editor_free(&g_ed);
-        host_shutdown(&g_host);
-    }
-    scene_init(&g_scene);
-    host_init(&g_host, &g_scene);
-    editor_init(&g_ed);
-    fb_init(&g_fb, w, h);
-    g_inited = 1;
-    return g_fb.pixels != NULL ? 1 : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE void wasm_resize(int w, int h)
-{
-    if (!g_inited) {
-        wasm_init(w, h);
-        return;
-    }
-    clamp_dims(&w, &h);
-    if (w == g_fb.w && h == g_fb.h) return;
-    fb_free(&g_fb);
-    fb_init(&g_fb, w, h);
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_reload(const char *src)
-{
-    int ok;
-    if (!g_inited) return 0;
-    ok = host_reload(&g_host, src ? src : "", src ? strlen(src) : 0, "=scene.tork");
-    fflush(stdout);
-    fflush(stderr);
-    return ok;
-}
-
-EMSCRIPTEN_KEEPALIVE const char *wasm_error(void)
-{
-    return g_inited ? g_host.error : "";
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_step(double dt)
-{
-    int ok;
-    if (!g_inited) return 0;
-    if (dt < 0.0) dt = 0.0;
-    if (dt > 0.05) dt = 0.05;
-    ok = host_step(&g_host, dt);
-    fflush(stdout);
-    fflush(stderr);
-    return ok;
-}
-
-/* Renders the 3D scene and converts ARGB8888 to Canvas RGBA8888 (little-endian 0xAABBGGRR). */
-EMSCRIPTEN_KEEPALIVE uint32_t wasm_render(double fps, int show_hud)
-{
-    uint32_t lit;
-    size_t i, n;
-    if (!g_inited || !g_fb.pixels) return 0;
-    lit = render_scene(&g_fb, &g_scene, g_fb.w, g_fb.h);
-    if (show_hud)
-        render_hud(&g_fb, &g_scene, &g_host, &g_ed, g_fb.w, g_fb.h, fps);
-    n = (size_t)g_fb.w * (size_t)g_fb.h;
-    for (i = 0; i < n; i++) {
-        uint32_t c = g_fb.pixels[i];
-        g_fb.pixels[i] = (c & 0xFF00FF00u) | ((c & 0x000000FFu) << 16) | ((c & 0x00FF0000u) >> 16);
-    }
-    return lit;
-}
-
-EMSCRIPTEN_KEEPALIVE uint8_t *wasm_pixels(void)
-{
-    return g_inited ? (uint8_t *)g_fb.pixels : NULL;
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_width(void) { return g_inited ? g_fb.w : 0; }
-EMSCRIPTEN_KEEPALIVE int wasm_height(void) { return g_inited ? g_fb.h : 0; }
-
-EMSCRIPTEN_KEEPALIVE void wasm_orbit(float dyaw, float dpitch)
-{
-    if (!g_inited) return;
-    g_scene.cam.yaw += dyaw;
-    g_scene.cam.pitch += dpitch;
-    if (g_scene.cam.pitch < -1.3f) g_scene.cam.pitch = -1.3f;
-    if (g_scene.cam.pitch > 1.3f) g_scene.cam.pitch = 1.3f;
-}
-
-EMSCRIPTEN_KEEPALIVE void wasm_zoom(float delta)
-{
-    if (!g_inited) return;
-    g_scene.cam.distance += delta;
-    if (g_scene.cam.distance < 2.2f) g_scene.cam.distance = 2.2f;
-    if (g_scene.cam.distance > 30.0f) g_scene.cam.distance = 30.0f;
-}
-
-EMSCRIPTEN_KEEPALIVE void wasm_pan(float forward, float right, float up)
-{
-    float fx, fz, rx, rz;
-    if (!g_inited) return;
-    fx = -sinf(g_scene.cam.yaw);
-    fz = -cosf(g_scene.cam.yaw);
-    rx = cosf(g_scene.cam.yaw);
-    rz = -sinf(g_scene.cam.yaw);
-    g_scene.cam.target.x += fx * forward + rx * right;
-    g_scene.cam.target.z += fz * forward + rz * right;
-    g_scene.cam.target.y += up;
-}
-
-EMSCRIPTEN_KEEPALIVE void wasm_reset_camera(void)
-{
-    if (!g_inited) return;
-    g_scene.cam.target = (Vec3){0.0f, 0.8f, 0.0f};
-    g_scene.cam.yaw = 0.65f;
-    g_scene.cam.pitch = 0.42f;
-    g_scene.cam.distance = 8.5f;
-}
-
-EMSCRIPTEN_KEEPALIVE void wasm_set_paused(int paused)
-{
-    if (g_inited) g_scene.paused = paused ? 1 : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_is_paused(void)
-{
-    return g_inited ? g_scene.paused : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_object_count(void)
-{
-    return g_inited ? g_scene.active_count : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE int wasm_reload_count(void)
-{
-    return g_inited ? g_host.reload_count : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE double wasm_sim_time(void)
-{
-    return g_inited ? g_scene.sim_time : 0.0;
-}
-
-EMSCRIPTEN_KEEPALIVE const char *wasm_append_spawn(const char *src, const char *kind)
-{
-    if (!g_inited) return src ? src : "";
-    editor_set_text(&g_ed, src ? src : "", src ? strlen(src) : 0);
-    editor_append_spawn(&g_ed, kind ? kind : "cube");
-    return g_ed.buf;
-}
-
-#else /* Native desktop (SDL3) or headless CLI */
-
-static int run_headless(const char *path, int frames)
-{
+    static const char endless[] =
+        "public func place(_ i: Double, n: Double, t: Double) -> Vector {\n    while true {}\n}\n";
+    char name[64];
     size_t len = 0;
     char *src = ex_read_file(path, &len);
-    Scene scene;
-    Host host;
-    Editor ed;
-    Framebuffer fb;
-    int i, before_count;
-    uint32_t lit1, lit2;
-    if (!src) {
-        fprintf(stderr, "embed-game-engine: cannot read %s\n", path);
-        return 1;
-    }
-    scene_init(&scene);
-    host_init(&host, &scene);
-    editor_init(&ed);
-    editor_set_text(&ed, src, len);
+    int i, ok, has_native;
+    uint32_t drawn;
+    shape_name(path, name, sizeof name);
+    ok = src != NULL && load_text(src, len);
     free(src);
-    if (!host_reload(&host, ed.buf, ed.len, path)) {
-        fprintf(stderr, "embed-game-engine: %s\n", host.error);
-        editor_free(&ed);
-        host_shutdown(&host);
-        return 1;
+    if (!ok) {
+        fprintf(stderr, "%s: %s\n", name, src ? host.error : "cannot read it");
+        return 0;
     }
-    fb_init(&fb, 640, 360);
-    for (i = 0; i < frames; i++) {
-        if (!host_step(&host, 1.0 / 60.0)) {
-            fprintf(stderr, "embed-game-engine: %s\n", host.error);
-            fb_free(&fb); editor_free(&ed); host_shutdown(&host);
-            return 1;
+    for (i = 0; i < 60; i++) {
+        world.time += 1.0 / 60.0;
+        if (!host_place(&host)) {
+            fprintf(stderr, "%s: %s\n", name, host.error);
+            return 0;
+        }
+        world_step(&world, 1.0 / 60.0);
+    }
+    has_native = host_use_native(&host, name);
+    if (has_native) {
+        /* The compiled shape must put every cube where the VM puts it. */
+        static float vm[ENGINE_MAX_CUBES * 3];
+        memcpy(vm, world.goal, sizeof vm);
+        host_place(&host);
+        if (memcmp(vm, world.goal, sizeof vm) != 0) {
+            fprintf(stderr, "%s: native code and the VM disagree\n", name);
+            return 0;
         }
     }
-    lit1 = render_scene(&fb, &scene, 640, 360);
-    before_count = scene.active_count;
-    /* Simulate an in-game editor live edit (+Cube) and hot-reload. */
-    editor_append_spawn(&ed, "cube");
-    if (!host_reload(&host, ed.buf, ed.len, path) || !host_step(&host, 1.0 / 60.0)) {
-        fprintf(stderr, "embed-game-engine: hot-reload failed: %s\n", host.error);
-        fb_free(&fb); editor_free(&ed); host_shutdown(&host);
-        return 1;
+    host_use_native(&host, NULL);
+    world_look(&world, 640, 360);
+    drawn = render_world(fb, &world, 640, 360);
+    if (load_text("let =", 5) || load_text(endless, sizeof endless - 1) || !host_place(&host)) {
+        fprintf(stderr, "%s: a broken edit replaced the running script\n", name);
+        return 0;
     }
-    lit2 = render_scene(&fb, &scene, 640, 360);
-    printf("scene loaded: %d objects, %u shaded pixels\n", before_count, (unsigned)(lit1 > 0));
-    printf("live edit reload #%d: %d objects, %u shaded pixels\n",
-           host.reload_count, scene.active_count, (unsigned)(lit2 > 0));
+    printf("%s: %d cubes, %s%s\n", name, world.count, drawn > 2000 ? "drawn" : "NOT DRAWN",
+           has_native ? ", native agrees" : "");
+    return drawn > 2000;
+}
+
+static int run_headless(char **paths, int n)
+{
+    Framebuffer fb;
+    int i, ok = n > 0;
+    world_init(&world, ENGINE_MAX_CUBES);
+    host_init(&host, &world);
+    fb_init(&fb, 640, 360);
+    for (i = 0; i < n && ok; i++)
+        ok = check_shape(paths[i], &fb);
+    if (ok)
+        printf("live edits: %d loaded, broken ones ignored\n", host.reloads);
     fb_free(&fb);
-    editor_free(&ed);
-    host_shutdown(&host);
-    return (lit1 > 0 && lit2 > 0 && scene.active_count == before_count + 1) ? 0 : 1;
+    host_close(&host);
+    return ok ? 0 : 1;
 }
 
 #ifndef ENGINE_HEADLESS
 
-static void do_reload(Host *host, Editor *ed, const char *path)
+static const char *const shapes[] = {"gear", "galaxy", "knot", "ocean", "planet", "storm"};
+enum { NSHAPES = 6, ACT_NEXT = ED_ACT_USER, ACT_NATIVE };
+
+typedef struct App {
+    Editor ed;
+    char path[512];
+    time_t mtime;
+    int native;
+} App;
+
+/* Native code belongs to the shape on disk: an edited script runs in the VM. */
+static void choose_code(App *app)
 {
-    if (host_reload(host, ed->buf, ed->len, path)) {
-        char msg[128];
-        snprintf(msg, sizeof msg, "Reloaded #%d (%d objects)", host->reload_count, host->scene->active_count);
-        editor_set_status(ed, 0, msg);
+    char name[64];
+    shape_name(app->path, name, sizeof name);
+    if (app->native && !app->ed.dirty && host_use_native(&host, name))
+        return;
+    host_use_native(&host, NULL);
+}
+
+static void reload(App *app)
+{
+    if (load_text(app->ed.buf, app->ed.len)) {
+        choose_code(app);
+        editor_set_status(&app->ed, 0, host.native >= 0 ? "Running native code" : "Running in the Tork VM");
     } else {
-        editor_set_status(ed, 1, host->error);
+        editor_set_status(&app->ed, 1, host.error);
     }
 }
 
-static void handle_action(int act, Host *host, Editor *ed, const char *path, time_t *last_mtime)
+static void open_file(App *app, const char *path)
 {
-    if (act == ED_ACT_RUN) {
-        do_reload(host, ed, path);
-    } else if (act == ED_ACT_SAVE) {
-        if (ex_write_file(path, ed->buf, ed->len)) {
-            ed->dirty = 0;
-            *last_mtime = ex_file_mtime(path);
-            do_reload(host, ed, path);
+    size_t len = 0;
+    char *src = ex_read_file(path, &len);
+    if (!src) {
+        editor_set_status(&app->ed, 1, "Cannot read the script");
+        return;
+    }
+    if (path != app->path)
+        snprintf(app->path, sizeof app->path, "%s", path);
+    app->mtime = ex_file_mtime(path);
+    editor_set_text(&app->ed, src, len);
+    app->ed.dirty = 0;
+    free(src);
+    reload(app);
+}
+
+static void next_shape(App *app)
+{
+    char name[64], path[512];
+    const char *slash = strrchr(app->path, '/');
+    int i, at = 0, folder = slash ? (int)(slash - app->path) + 1 : 0;
+    if (app->ed.dirty) {
+        editor_set_status(&app->ed, 1, "Save or reset your changes first");
+        return;
+    }
+    shape_name(app->path, name, sizeof name);
+    for (i = 0; i < NSHAPES; i++)
+        if (strcmp(shapes[i], name) == 0)
+            at = i + 1;
+    snprintf(path, sizeof path, "%.*s%s.tork", folder, app->path, shapes[at % NSHAPES]);
+    open_file(app, path);
+}
+
+static void act(App *app, int action)
+{
+    if (action == ED_ACT_RUN) {
+        reload(app);
+    } else if (action == ED_ACT_SAVE) {
+        if (ex_write_file(app->path, app->ed.buf, app->ed.len)) {
+            app->mtime = ex_file_mtime(app->path);
+            reload(app);
         } else {
-            editor_set_status(ed, 1, "Failed to write script file");
+            editor_set_status(&app->ed, 1, "Cannot write the script");
         }
-    } else if (act == ED_ACT_ADD_CUBE) {
-        editor_append_spawn(ed, "cube");
-        do_reload(host, ed, path);
-    } else if (act == ED_ACT_ADD_PYRAMID) {
-        editor_append_spawn(ed, "pyramid");
-        do_reload(host, ed, path);
-    } else if (act == ED_ACT_ADD_SPHERE) {
-        editor_append_spawn(ed, "sphere");
-        do_reload(host, ed, path);
-    } else if (act == ED_ACT_RESET) {
-        size_t len = 0;
-        char *src = ex_read_file(path, &len);
-        if (src) {
-            editor_set_text(ed, src, len);
-            free(src);
-            *last_mtime = ex_file_mtime(path);
-            do_reload(host, ed, path);
-        }
+    } else if (action == ED_ACT_RESET) {
+        open_file(app, app->path);
+    } else if (action == ACT_NEXT) {
+        next_shape(app);
+    } else if (action == ACT_NATIVE) {
+        app->native = !app->native;
+        choose_code(app);
+        if (app->native && host.native < 0)
+            editor_set_status(&app->ed, 1, app->ed.dirty ? "An edited script runs in the VM until it is compiled"
+                                                         : "Start with ./run.sh --aot to compile the shapes");
+        else
+            editor_set_status(&app->ed, 0, host.native >= 0 ? "Running native code" : "Running in the Tork VM");
     }
 }
 
-static int run_interactive(const char *path)
+static void draw_hud(Framebuffer *fb, int width, int height, double fps)
 {
+    char line[160];
+    snprintf(line, sizeof line, "%.1f ms", host.cost);
+    fb_draw_text(fb, 20, 20, line, 0xFFFF8A4Du, 3);
+    snprintf(line, sizeof line, "to run place() %d times, every frame, %s", world.count,
+             host.native >= 0 ? "as native code" : "in the Tork VM");
+    fb_draw_text_clipped(fb, 20, 52, line, strlen(line), 0xFFF3EEE8u, width - 20);
+    snprintf(line, sizeof line, "%d fps   Drag: turn   Click: burst   Wheel: zoom   Space: pause   F1: editor", (int)(fps + 0.5));
+    fb_draw_text_clipped(fb, 20, height - 24, line, strlen(line), 0xFFB0A59Bu, width - 20);
+}
+
+static int run_window(const char *path)
+{
+    static const EditorButtonSpec buttons[5] = {
+        {"Run ^R", 64, ED_ACT_RUN}, {"Save ^S", 70, ED_ACT_SAVE}, {"Reset", 54, ED_ACT_RESET},
+        {"Next", 48, ACT_NEXT},     {"Native", 62, ACT_NATIVE}};
+    static App app;
     SDL_Window *win;
     SDL_Renderer *ren;
     SDL_Texture *tex;
-    Scene scene;
-    Host host;
-    Editor ed;
     Framebuffer fb;
-    static const EditorButtonSpec buttons[6] = {
-        {"Run ^R", 64, ED_ACT_RUN},
-        {"Save ^S", 70, ED_ACT_SAVE},
-        {"+Cube", 56, ED_ACT_ADD_CUBE},
-        {"+Pyr", 48, ED_ACT_ADD_PYRAMID},
-        {"+Sphere", 72, ED_ACT_ADD_SPHERE},
-        {"Reset", 54, ED_ACT_RESET}
-    };
-    size_t len = 0;
-    char *src = ex_read_file(path, &len);
-    time_t last_mtime = ex_file_mtime(path);
-    int running = 1, dragging = 0;
-    uint64_t last_ns, freq_check_ns;
+    int running = 1, paused = 0;
+    float moved = 0.0f;
+    uint64_t last, checked;
     double fps = 60.0;
 
-    if (!src) {
-        fprintf(stderr, "embed-game-engine: cannot read %s\n", path);
-        return 1;
-    }
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
-        free(src);
         return 1;
     }
-    win = SDL_CreateWindow("Tork 3D Live Game Engine", ENGINE_WIN_W, ENGINE_WIN_H, 0);
+    win = SDL_CreateWindow("Tork: every cube asks a script", EX_WIN_W, EX_WIN_H, 0);
     ren = win ? SDL_CreateRenderer(win, NULL) : NULL;
-    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                  ENGINE_WIN_W, ENGINE_WIN_H) : NULL;
-    if (!win || !ren || !tex) {
-        fprintf(stderr, "SDL window/renderer failed: %s\n", SDL_GetError());
-        free(src);
+    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, EX_WIN_W, EX_WIN_H) : NULL;
+    if (!tex) {
+        fprintf(stderr, "SDL window failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
     SDL_SetRenderVSync(ren, 1);
     SDL_StartTextInput(win);
 
-    scene_init(&scene);
-    host_init(&host, &scene);
-    editor_init(&ed);
-    ed.focused = 1;
-    editor_set_buttons(&ed, buttons, 6);
-    editor_set_text(&ed, src, len);
-    free(src);
-    do_reload(&host, &ed, path);
-    fb_init(&fb, ENGINE_WIN_W, ENGINE_WIN_H);
+    world_init(&world, ENGINE_MAX_CUBES);
+    host_init(&host, &world);
+    editor_init(&app.ed);
+    editor_set_buttons(&app.ed, buttons, 5);
+    app.ed.focused = 1;
+    snprintf(app.path, sizeof app.path, "%s", path);
+    open_file(&app, app.path);
+    fb_init(&fb, EX_WIN_W, EX_WIN_H);
 
-    last_ns = freq_check_ns = SDL_GetTicksNS();
+    last = checked = SDL_GetTicksNS();
     while (running) {
         SDL_Event ev;
-        uint64_t now_ns = SDL_GetTicksNS();
-        double dt = (double)(now_ns - last_ns) * 1e-9;
-        int vp_w = ed.visible ? (ENGINE_WIN_W - ENGINE_EDITOR_W) : ENGINE_WIN_W;
-        last_ns = now_ns;
-        if (dt > 0.05) dt = 0.05;
-        if (dt > 1e-5) fps = fps * 0.92 + (1.0 / dt) * 0.08;
-        ed.blink += dt;
+        uint64_t now = SDL_GetTicksNS();
+        double dt = (double)(now - last) * 1e-9;
+        int width = app.ed.visible ? EX_WIN_W - EX_EDITOR_W : EX_WIN_W;
+        last = now;
+        if (dt > 1e-5)
+            fps = fps * 0.95 + 0.05 / dt;
+        if (dt > 0.04)
+            dt = 0.04;
+        app.ed.blink += dt;
 
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
                 running = 0;
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
-                int mx = (int)ev.button.x, my = (int)ev.button.y;
-                if (ed.visible && mx >= vp_w) {
+                if (app.ed.visible && (int)ev.button.x >= width) {
                     int shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
-                    int act = editor_click(&ed, mx, my, vp_w, 0, ENGINE_EDITOR_W, ENGINE_WIN_H, shift);
-                    if (act != ED_ACT_NONE) handle_action(act, &host, &ed, path, &last_mtime);
+                    act(&app, editor_click(&app.ed, (int)ev.button.x, (int)ev.button.y, width, 0, EX_EDITOR_W, EX_WIN_H, shift));
                 } else {
-                    ed.focused = 0;
-                    editor_release(&ed);
-                    dragging = 1;
+                    app.ed.focused = 0;
+                    world.held = 1;
+                    moved = 0.0f;
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) {
-                dragging = 0;
-                editor_release(&ed);
+                if (world.held && moved < 5.0f)
+                    world_shock(&world, world_ray(&world, ev.button.x / (float)width * 2.0f - 1.0f,
+                                                  1.0f - ev.button.y / (float)EX_WIN_H * 2.0f));
+                world.held = 0;
+                editor_release(&app.ed);
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
-                if (dragging) {
-                    scene.cam.yaw -= ev.motion.xrel * 0.008f;
-                    scene.cam.pitch += ev.motion.yrel * 0.008f;
-                    if (scene.cam.pitch < -1.3f) scene.cam.pitch = -1.3f;
-                    if (scene.cam.pitch > 1.3f) scene.cam.pitch = 1.3f;
-                } else if (ed.dragging_sel || ed.dragging_vbar || ed.dragging_hbar) {
-                    editor_drag(&ed, (int)ev.motion.x, (int)ev.motion.y, vp_w, 0, ENGINE_EDITOR_W, ENGINE_WIN_H);
+                Editor *ed = &app.ed;
+                world.pointing = !world.held && ev.motion.x < (float)width;
+                if (world.pointing)
+                    world.pointer = world_ray(&world, ev.motion.x / (float)width * 2.0f - 1.0f,
+                                              1.0f - ev.motion.y / (float)EX_WIN_H * 2.0f);
+                if (world.held) {
+                    moved += SDL_fabsf(ev.motion.xrel) + SDL_fabsf(ev.motion.yrel);
+                    world_drag(&world, ev.motion.xrel * 0.008f, ev.motion.yrel * 0.008f);
+                } else if (ed->dragging_sel || ed->dragging_vbar || ed->dragging_hbar) {
+                    editor_drag(ed, (int)ev.motion.x, (int)ev.motion.y, width, 0, EX_EDITOR_W, EX_WIN_H);
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
-                float mx = 0, my = 0;
+                float mx = 0.0f, my = 0.0f;
                 SDL_GetMouseState(&mx, &my);
-                if (ed.visible && (int)mx >= vp_w) {
-                    int shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
-                    int dy = ev.wheel.y != 0 ? (ev.wheel.y > 0 ? -3 : 3) : 0;
-                    int dx = ev.wheel.x != 0 ? (ev.wheel.x > 0 ? 4 : -4) : 0;
-                    if (shift && dy != 0 && dx == 0) { dx = dy * 2; dy = 0; }
-                    editor_scroll(&ed, dy, dx);
-                } else {
-                    scene.cam.distance -= ev.wheel.y * 0.6f;
-                    if (scene.cam.distance < 2.2f) scene.cam.distance = 2.2f;
-                    if (scene.cam.distance > 30.0f) scene.cam.distance = 30.0f;
-                }
-            } else if (ev.type == SDL_EVENT_TEXT_INPUT && ed.visible && ed.focused) {
-                editor_insert_text(&ed, ev.text.text, strlen(ev.text.text));
+                if (app.ed.visible && (int)mx >= width)
+                    editor_scroll(&app.ed, ev.wheel.y > 0 ? -3 : ev.wheel.y < 0 ? 3 : 0,
+                                  ev.wheel.x > 0 ? 4 : ev.wheel.x < 0 ? -4 : 0);
+                else
+                    world.zoom *= 1.0f - ev.wheel.y * 0.06f;
+            } else if (ev.type == SDL_EVENT_TEXT_INPUT && app.ed.visible && app.ed.focused) {
+                editor_insert_text(&app.ed, ev.text.text, strlen(ev.text.text));
             } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode key = ev.key.key;
-                SDL_Keymod mod = ev.key.mod;
-                int cmd = (mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
-                if (key == SDLK_ESCAPE) {
+                int cmd = (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
+                if (key == SDLK_ESCAPE)
                     running = 0;
-                } else if (key == SDLK_F1) {
-                    ed.visible = !ed.visible;
-                    ed.focused = ed.visible;
-                } else if (cmd && (key == SDLK_R || key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
-                    handle_action(ED_ACT_RUN, &host, &ed, path, &last_mtime);
-                } else if (cmd && key == SDLK_S) {
-                    handle_action(ED_ACT_SAVE, &host, &ed, path, &last_mtime);
-                } else if (editor_handle_sdl_key(&ed, key, mod)) {
-                    /* handled by shared live editor */
-                } else if (key == SDLK_SPACE) {
-                    scene.paused = !scene.paused;
-                }
+                else if (key == SDLK_F1)
+                    app.ed.visible = app.ed.focused = !app.ed.visible;
+                else if (cmd && (key == SDLK_R || key == SDLK_RETURN))
+                    act(&app, ED_ACT_RUN);
+                else if (cmd && key == SDLK_S)
+                    act(&app, ED_ACT_SAVE);
+                else if (!editor_handle_sdl_key(&app.ed, key, ev.key.mod) && key == SDLK_SPACE)
+                    paused = !paused;
             }
         }
 
-        /* Viewport WASD/QE camera translation when editor is not focused. */
-        if (!ed.focused) {
-            const bool *ks = SDL_GetKeyboardState(NULL);
-            float spd = (float)(dt * 4.5);
-            float fx = -sinf(scene.cam.yaw), fz = -cosf(scene.cam.yaw);
-            float rx = cosf(scene.cam.yaw), rz = -sinf(scene.cam.yaw);
-            if (ks[SDL_SCANCODE_W]) { scene.cam.target.x += fx * spd; scene.cam.target.z += fz * spd; }
-            if (ks[SDL_SCANCODE_S]) { scene.cam.target.x -= fx * spd; scene.cam.target.z -= fz * spd; }
-            if (ks[SDL_SCANCODE_D]) { scene.cam.target.x += rx * spd; scene.cam.target.z += rz * spd; }
-            if (ks[SDL_SCANCODE_A]) { scene.cam.target.x -= rx * spd; scene.cam.target.z -= rz * spd; }
-            if (ks[SDL_SCANCODE_E]) scene.cam.target.y += spd;
-            if (ks[SDL_SCANCODE_Q]) scene.cam.target.y -= spd;
+        /* Another editor saved the file. */
+        if (now - checked > 250000000ULL) {
+            checked = now;
+            if (!app.ed.dirty && ex_file_mtime(app.path) != app.mtime)
+                open_file(&app, app.path);
         }
 
-        /* Auto hot-reload if scene.tork was modified externally on disk. */
-        if (now_ns - freq_check_ns > 250000000ULL) {
-            time_t mt = ex_file_mtime(path);
-            freq_check_ns = now_ns;
-            if (mt != 0 && mt != last_mtime) {
-                char *nsrc = ex_read_file(path, &len);
-                last_mtime = mt;
-                if (nsrc) {
-                    editor_set_text(&ed, nsrc, len);
-                    free(nsrc);
-                    do_reload(&host, &ed, path);
-                }
-            }
+        width = app.ed.visible ? EX_WIN_W - EX_EDITOR_W : EX_WIN_W;
+        if (!paused) {
+            world.time += dt;
+            if (!host_place(&host) && host.error[0])
+                editor_set_status(&app.ed, 1, host.error);
+            world_step(&world, dt);
         }
-
-        if (!host_step(&host, dt) && host.error[0])
-            editor_set_status(&ed, 1, host.error);
-
-        vp_w = ed.visible ? (ENGINE_WIN_W - ENGINE_EDITOR_W) : ENGINE_WIN_W;
-        render_scene(&fb, &scene, vp_w, ENGINE_WIN_H);
-        render_hud(&fb, &scene, &host, &ed, vp_w, ENGINE_WIN_H, fps);
-        if (ed.visible)
-            editor_render(&fb, &ed, vp_w, 0, ENGINE_EDITOR_W, ENGINE_WIN_H);
-
+        world_look(&world, width, EX_WIN_H);
+        render_world(&fb, &world, width, EX_WIN_H);
+        draw_hud(&fb, width, EX_WIN_H, fps);
+        if (app.ed.visible)
+            editor_render(&fb, &app.ed, width, 0, EX_EDITOR_W, EX_WIN_H);
         SDL_UpdateTexture(tex, NULL, fb.pixels, fb.w * (int)sizeof(uint32_t));
         SDL_RenderTexture(ren, tex, NULL, NULL);
         SDL_RenderPresent(ren);
     }
 
     fb_free(&fb);
-    editor_free(&ed);
-    host_shutdown(&host);
-    SDL_StopTextInput(win);
+    editor_free(&app.ed);
+    host_close(&host);
     SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();
     return 0;
 }
-
 #endif
 
 int main(int argc, char **argv)
 {
-    int headless = 0, frames = 15, i;
-    const char *path = NULL;
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--headless") == 0) {
-            headless = 1;
-            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
-                frames = atoi(argv[++i]);
-        } else {
-            path = argv[i];
-        }
-    }
-    if (!path) {
-        fprintf(stderr, "usage: embed-game-engine [--headless [frames]] <scene.tork>\n");
-        return 2;
-    }
-#ifdef ENGINE_HEADLESS
-    (void)headless;
-    return run_headless(path, frames);
-#else
-    if (headless) return run_headless(path, frames);
-    return run_interactive(path);
+    if (argc > 2 && strcmp(argv[1], "--headless") == 0)
+        return run_headless(argv + 2, argc - 2);
+#ifndef ENGINE_HEADLESS
+    if (argc == 2)
+        return run_window(argv[1]);
 #endif
+    fprintf(stderr, "usage: embed-game-engine <shape.tork> | --headless <shape.tork>...\n");
+    return 2;
 }
+#endif
 
-#endif /* __EMSCRIPTEN__ */
+typedef int engine_main_unit; /* ISO C needs something here in the web build */

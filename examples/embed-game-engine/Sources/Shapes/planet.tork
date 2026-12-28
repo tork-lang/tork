@@ -1,0 +1,36 @@
+// A planet with land, sea and a ring.
+import Engine
+import Math
+
+Engine.paint(
+    cube: Vector(0.12, 0.72, 0.42),
+    glow: Vector(1, 0.8, 0.36),
+    sky: Vector(0.03, 0.055, 0.07)
+)
+
+// Where is cube i of n, at time t?
+public func place(
+    _ i: Double, n: Double, t: Double
+) -> Vector {
+    let a = i * 2.39996
+    let b = a + t * 0.2
+
+    // One cube in four goes to the ring.
+    if i % 4 == 0 {
+        let r = 2.7 + Math.sin(i * 7.7) * 0.5
+        let x = r * Math.cos(b)
+        let spot = Vector(x, x * 0.35, r * Math.sin(b))
+        return spot
+    }
+
+    let y = 1 - (i + 0.5) / n * 2
+    let r = Math.sqrt(1 - y * y)
+    let shore = Math.sin(a * 3) * Math.sin(y * 7)
+    let size = shore > 0.3 ? 1.9 : 1.75
+    let spot = Vector(
+        r * Math.cos(b) * size,
+        y * size,
+        r * Math.sin(b) * size
+    )
+    return spot
+}

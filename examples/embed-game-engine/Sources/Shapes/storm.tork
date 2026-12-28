@@ -1,0 +1,31 @@
+// A tornado, bending as it walks.
+import Engine
+import Math
+
+Engine.paint(
+    cube: Vector(0.62, 0.68, 0.76),
+    glow: Vector(1, 0.42, 0.1),
+    sky: Vector(0.07, 0.075, 0.085)
+)
+
+// Where is cube i of n, at time t?
+public func place(
+    _ i: Double, n: Double, t: Double
+) -> Vector {
+    // Raise 4 to make it angrier.
+    let speed = 4
+    let h = i / n
+    let a = i * 2.39996 + t * speed / (0.35 + h)
+    let r = 0.12 + h * h * 2.4
+    let wide = r + Math.sin(i * 12.9) * 0.16
+
+    let bend = Math.sin(t * 0.6 + h * 3) * 0.55
+    let lean = Math.cos(t * 0.45 + h * 2) * 0.3
+
+    let spot = Vector(
+        wide * Math.cos(a) + bend * (1 - h * 0.5),
+        h * 4.2 - 2,
+        wide * Math.sin(a) + lean
+    )
+    return spot
+}

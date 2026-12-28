@@ -1,0 +1,31 @@
+// One rope, tied to itself.
+import Engine
+import Math
+
+Engine.paint(
+    cube: Vector(1, 0.14, 0.5),
+    glow: Vector(0.3, 0.92, 1),
+    sky: Vector(0.07, 0.045, 0.16)
+)
+
+// Where is cube i of n, at time t?
+public func place(
+    _ i: Double, n: Double, t: Double
+) -> Vector {
+    // Change 3 to 5 for another knot.
+    let turns = 3
+    let tube = 0.42
+    let a = i / n * 6.28319 + t * 0.1
+    let b = i * 2.4 + t
+
+    let r = 2 + Math.cos(a * turns) * 0.9
+    let out = r + Math.cos(b) * tube
+    let y = Math.sin(a * turns) * 1.1
+
+    let spot = Vector(
+        out * Math.cos(a * 2),
+        y + Math.sin(b) * tube,
+        out * Math.sin(a * 2)
+    )
+    return spot
+}

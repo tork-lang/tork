@@ -100,6 +100,9 @@ upgraded coding-agent skills.
 
 ### Coding-agent skill & examples
 
+- **New `examples/embed-game-engine`**: 12,000 cubes ask a Tork `place(i, n, t)`
+  where to go, every frame. Edit the script while it runs, switch six shapes to
+  native code, and build it for SDL3, for the web or without a window.
 - **Upgraded `skills/tork/`**: scannable "Write This, Not That" reference,
   complete stdlib/batteries signature sheet, dedicated `language.md`,
   `errors.md` (`E1001`–`E1185`, `W1001`–`W1032`), `traps.md`, and refreshed
