@@ -31,6 +31,11 @@ upgraded coding-agent skills.
     coalescing, specialized local `NumMap`/`StrMap` hash tables, guarded 53-bit
     integer loop accumulators, direct `<math.h>` lowering, and automatic
     interrupt-poll elision for finite numeric `for` loops.
+  - Error messages and `Debug.traceback` have the same `file:line` as in the VM.
+  - A function that waits in a call (`Coroutine.yield`, `await`) keeps its
+    unboxed locals, however deep the call.
+  - Packed arrays may grow while a loop or a path uses them, and a store far
+    past the end is an error instead of a crash.
   - Direct C99 host bindings via `--extern-header <host.h>` (standard C
     `snake_case` -> `Module.camelCase` auto-discovery plus optional `TORK_HOST`
     / `TORK_HOST_GLOBAL` macros) and C/C++/Swift/Rust FFI header emission via

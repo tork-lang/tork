@@ -525,10 +525,66 @@ static void mark_boxed_struct(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16
     }
 }
 
-static void check_not_stale(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16_t op)
+#define SRC_PARAM (-3)   /* RV_STRUCT_PTR.src: an argument, which the caller copied */
+#define SRC_RESIZED (-4) /* RV_STALE_PTR.src: a packed array's element, and the array may have moved */
+
+/* Instruction gidx uses R(r) as a struct: a stale pointer is fetched again
+   when it can be (the backend repeats aot_ptr_chain), else its type is boxed. */
+static void check_not_stale(const tkt_TirModule *m, const tkt_TirProto *p, ProtoAnalysis *pa, RegVal *st,
+                            uint32_t gidx, uint32_t r)
 {
-    if (v.kind == RV_STALE_PTR)
-        mark_boxed_struct(pa, v, line, op);
+    uint32_t chain[AOT_MAXCHAIN];
+    int resized;
+    if (st[r].kind != RV_STALE_PTR)
+        return;
+    if (st[r].src == SRC_RESIZED && aot_ptr_chain(m, p, gidx, (uint8_t)r, chain, &resized) > 0)
+        st[r] = rv_struct_ptr(st[r].id);
+    else
+        mark_boxed_struct(pa, st[r], p->insts[gidx].line, p->insts[gidx].op);
+}
+
+/* Pointers to elements that instruction `in` may have moved become stale. */
+static void stale_after_resize(const tkt_TirModule *m, const tkt_TirInst *in, RegVal *st, uint8_t maxregs)
+{
+    uint32_t k;
+    for (k = 0; k < maxregs; k++) {
+        if (st[k].kind == RV_STRUCT_PTR && st[k].src == -1 && st[k].id >= 0 && (uint32_t)st[k].id < m->nstructs &&
+            (m->structs[st[k].id].is_value || m->structs[st[k].id].is_synth_record) &&
+            aot_inst_resizes_sid(m, in, (int16_t)st[k].id)) {
+            st[k].kind = RV_STALE_PTR;
+            st[k].src = SRC_RESIZED;
+        }
+    }
+}
+
+/* Whether proto pid is a method, whose self may be an element of an array. */
+static int is_struct_method(const tkt_TirModule *m, uint32_t pid)
+{
+    uint32_t si, k;
+    for (si = 0; si < m->nstructs; si++)
+        for (k = 0; k < m->structs[si].nmethods; k++)
+            if (m->structs[si].method_protos[k] == (int32_t)pid)
+                return 1;
+    return 0;
+}
+
+/* Whether TSET's key is #array + 1, computed just before it in this block. */
+static int key_is_append(const tkt_TirProto *p, uint32_t first, uint32_t gidx)
+{
+    const tkt_TirInst *in = &p->insts[gidx];
+    uint32_t k;
+    int plus1 = 0;
+    for (k = gidx; k > first; k--) {
+        const tkt_TirInst *pr = &p->insts[k - 1u];
+        if (!aot_inst_writes_reg(pr, in->c))
+            continue;
+        if (!plus1 && pr->op == TKT_TIROP_ADDK && pr->b == in->c && p->consts[pr->c].kind == TKT_TIR_KNUMBER &&
+            p->consts[pr->c].u.num == 1.0)
+            plus1 = 1;
+        else
+            return plus1 && pr->op == TKT_TIROP_LEN && pr->b == in->b;
+    }
+    return 0;
 }
 
 static void invalidate_ptrs_to(const tkt_TirModule *m, RegVal st[256], uint8_t maxregs, uint8_t overwritten, int32_t sid)
@@ -1973,7 +2029,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 if (is_scalar_ty(p->param_ty[r]))
                     in_st[0][r] = rv_ty(p->param_ty[r]);
                 else if (p->param_ty[r] == TKT_TIR_STRUCT && p->param_struct[r] >= 0)
-                    in_st[0][r] = rv_struct_ptr(p->param_struct[r]);
+                    in_st[0][r] = rv_struct_ptr_from(p->param_struct[r], r == 0 && is_struct_method(m, p->id) ? -1 : SRC_PARAM);
                 else if (p->param_ty[r] == TKT_TIR_PACKED_ARRAY && tkt_packed_is_valid(p->param_struct[r]))
                     in_st[0][r] = rv_packed_arr(p->param_struct[r]);
                 else
@@ -2019,7 +2075,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
 
             switch (in->op) {
             case TKT_TIROP_MOV:
-                check_not_stale(pa, st[in->b], in->line, in->op);
+                check_not_stale(m, p, pa, st, gidx, in->b);
                 res = st[in->b];
                 if (res.kind == RV_TY && is_scalar_ty(res.ty)) {
                     in->ty = res.ty;
@@ -2465,7 +2521,8 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                     in->ty = TKT_TIR_STRUCT;
                     in->struct_id = (int16_t)st[in->b].id;
                     in->struct_is_ptr = (st[in->a].kind == RV_STRUCT_PTR) ? 1 : 0;
-                    if (find_synth_tset_by_reg(pa, in->b) >= 0)
+                    if (find_synth_tset_by_reg(pa, in->b) >= 0 || in->b >= p->nparams ||
+                        key_is_append(p, blk->first_inst, gidx))
                         in->flags |= TKT_TIR_F_GROW_SET;
                 } else if (st[in->b].kind == RV_PACKED_ARR && tkt_packed_is_scalar(st[in->b].id) &&
                            ((st[in->c].kind == RV_TY && (st[in->c].ty == TKT_TIR_DOUBLE || st[in->c].ty == TKT_TIR_INT)) ||
@@ -2474,7 +2531,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                             (!use_fast_params && st[in->a].kind == RV_ANY))) {
                     in->ty = tkt_packed_is_int(st[in->b].id) ? TKT_TIR_INT : TKT_TIR_DOUBLE;
                     in->struct_id = (int16_t)st[in->b].id;
-                    if (tkt_packed_is_scalar(pa->local_arr_kind[in->b]))
+                    if (tkt_packed_is_scalar(pa->local_arr_kind[in->b]) || key_is_append(p, blk->first_inst, gidx))
                         in->flags |= TKT_TIR_F_GROW_SET;
                 } else {
                     mark_boxed_struct(pa, st[in->a], in->line, in->op);
@@ -2518,7 +2575,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 mark_boxed_struct(pa, st[in->a], in->line, in->op);
                 break;
             case TKT_TIROP_TGETF: {
-                check_not_stale(pa, st[in->b], in->line, in->op);
+                check_not_stale(m, p, pa, st, gidx, in->b);
                 res = rv_any();
                 if ((st[in->b].kind == RV_STRUCT || st[in->b].kind == RV_STRUCT_PTR) &&
                     st[in->b].id >= 0 && (uint32_t)st[in->b].id < m->nstructs &&
@@ -2607,8 +2664,8 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                         !pa->upref_reg[in->b])
                         st[in->b] = rv_type_table(in->copy_sid);
                 }
-                check_not_stale(pa, st[in->b], in->line, in->op);
-                check_not_stale(pa, st[in->a], in->line, in->op);
+                check_not_stale(m, p, pa, st, gidx, in->b);
+                check_not_stale(m, p, pa, st, gidx, in->a);
                 if (st[in->b].kind == RV_CLASS_TABLE && st[in->b].id >= 0 &&
                     (uint32_t)st[in->b].id < m->nstructs &&
                     p->consts[in->imm].kind == TKT_TIR_KSTRING) {
@@ -2665,7 +2722,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 }
                 break;
             case TKT_TIROP_SELF:
-                check_not_stale(pa, st[in->b], in->line, in->op);
+                check_not_stale(m, p, pa, st, gidx, in->b);
                 if (st[in->b].kind == RV_PACKED_ARR &&
                     (tkt_packed_is_valid(st[in->b].id) || tkt_packed_is_strarr(st[in->b].id)) &&
                     p->consts[in->imm].kind == TKT_TIR_KSTRING) {
@@ -2958,7 +3015,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                 }
                 if (has_eff_nargs) {
                     for (r = (uint32_t)a + 1u; r <= (uint32_t)a + (uint32_t)eff_nargs && r < p->maxregs; r++)
-                        check_not_stale(pa, st[r], in->line, in->op);
+                        check_not_stale(m, p, pa, st, gidx, r);
                 }
 
                 if (!resolved && has_eff_nargs) {
@@ -3289,7 +3346,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
             }
             case TKT_TIROP_RET:
                 if (in->b == 2) {
-                    check_not_stale(pa, st[in->a], in->line, in->op);
+                    check_not_stale(m, p, pa, st, gidx, in->a);
                     ret_st_join = rv_join(ret_st_join, st[in->a]);
                     if ((st[in->a].kind == RV_STRUCT || st[in->a].kind == RV_STRUCT_PTR) && st[in->a].id >= 0) {
                         if (st[in->a].kind == RV_STRUCT_PTR && (uint32_t)st[in->a].id < m->nstructs &&
@@ -3343,6 +3400,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                     st[a] = res;
                 record_def(pa, a, st[a]);
             }
+            stale_after_resize(m, in, st, p->maxregs);
         }
 
         /* Propagate state to CFG successors (including JTABLE multi-way targets and TRY handler). */
@@ -4260,6 +4318,9 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             }
         }
 
+        if (aot_summarize_resizes(m, 1))
+            changed = 1;
+
         /* Re-run effect pruning so functions calling only non-yielding fast callees lose may_yield. */
         aot_refine_effects(m, interrupts_on);
 
@@ -4327,6 +4388,8 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
                 grown = 1;
             }
         }
+        if (aot_summarize_resizes(m, 0))
+            grown = 1;
         if (!grown)
             break;
     }

@@ -17,6 +17,21 @@
 
 /* ---- Disassemble TIR (`tork disasm --tir`) ---- */
 
+/* --strip: no positions in messages and traces. */
+static void strip_lines(tkt_TirModule *m)
+{
+    uint32_t pi, i, k;
+    for (pi = 0; pi < m->nprotos; pi++) {
+        tkt_TirProto *p = &m->protos[pi];
+        p->linedefined = 0;
+        for (i = 0; i < p->ninsts; i++)
+            p->insts[i].line = 0;
+        for (i = 0; i < p->nloops; i++)
+            for (k = 0; k < p->loops[i].nbce; k++)
+                p->loops[i].bce[k].line = 0;
+    }
+}
+
 static void write_stdout(void *ud, const char *s, size_t len)
 {
     (void)ud;
@@ -223,6 +238,8 @@ int aot_build_file(const char *file, const char *out, const AotBuildOpt *opt)
     unit.mod_meta = mods;
     unit.nmods = 1U;
 
+    if (opt->strip)
+        strip_lines(m);
     rc = be->build(&unit, opt);
     tkt_tir_free(m);
     return rc;
@@ -446,6 +463,8 @@ int aot_build_bundle(const char *product, const char *bundle, size_t bundle_len,
     unit.aliases = aliases;
     unit.naliases = naliases;
 
+    for (i = 0; opt->strip && i < nmods; i++)
+        strip_lines(tir_mods[i]);
     rc = be->build(&unit, opt);
 
 cleanup:

@@ -13,6 +13,10 @@ C99 projects for consoles and custom game engines. Future direct compilers
 (such as `--backend=llvm` or `--backend=native`) slot beneath the same `--aot`
 umbrella and TIR pipeline without naming collisions.
 
+Error messages and `Debug.traceback` give the same `file:line` as `tork run`
+(`--strip` leaves them out). A function compiled to a direct C call has no frame
+of its own, so a traceback shows its line under its caller.
+
 Compiled code runs with the **exact same semantics** as `tork run` — tables,
 closures, metatables, coroutines, `async`/`await`, `do`/`catch`, `deinit`,
 sandboxes, and labeled calls — while automatically specializing typed hot paths
@@ -156,6 +160,11 @@ Semantics and lowering:
   `Any` boundary works transparently through the packed buffer's metamethods:
   untyped code gets a boxed element, and what it writes through a path
   (`xs[i].x = 1`, `xs[i].move()`) is stored back in the buffer.
+  - A store past the end grows the array and fills the gap with zeros, where the
+    VM keeps a sparse table. A gap of more than 16,777,216 elements, an index
+    below 1, or one that is not a whole number is a runtime error.
+  - An array may grow while a loop or a path uses it, under any name: elements
+    are looked up again after a call that may have moved them.
 
 ---
 
@@ -451,7 +460,7 @@ across four layers without adding extra annotations to your code:
 | `--keep-c` | Retains intermediate generated C99 directory alongside the output |
 | `--emit-header <file.h>` | Generates C99/C11 host header for `public struct` and `public func` |
 | `--extern-header <file.h>` | `#include`s host C header and auto-binds matching C prototypes |
-| `--strip` | Omits source line updates in generated C99 |
+| `--strip` | Leaves out source lines: error messages and `Debug` have no `file:line` |
 | `--interrupts=on\|off` | Controls loop-back-edge interrupt polling (`on` default; auto-elided in bounded `for` loops) |
 | `--no-specialize` | Disables type/effect unboxing and fast-ABI specialization |
 | `--report=alloc` | Prints AOT loop heap allocation, boxed `struct` escape, and large (`> 64 B`) `struct` loop-copy remarks |

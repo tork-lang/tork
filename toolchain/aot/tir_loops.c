@@ -119,7 +119,7 @@ static int is_fast_uv_idx(const tkt_TirProto *p, uint8_t u)
 }
 
 static int loop_contains_arr_resize(const tkt_TirModule *m, const tkt_TirProto *p,
-                                    const uint8_t *in_loop, uint8_t arr_r)
+                                    const uint8_t *in_loop, uint8_t arr_r, int16_t arr_sid)
 {
     uint32_t bi, ii;
     int seen_fast_uv = -1;
@@ -146,21 +146,23 @@ static int loop_contains_arr_resize(const tkt_TirModule *m, const tkt_TirProto *
                     continue;
                 return 1;
             }
-            if (in->op == TKT_TIROP_TSET && (in->flags & TKT_TIR_F_GROW_SET) &&
-                (in->b == arr_r || seen_fast_uv >= 0))
+            if (aot_inst_resizes_array(p, blk->first_inst + ii, arr_r, arr_sid))
                 return 1;
             if (in->op == TKT_TIROP_CALL) {
                 if (in->packed_op == TKT_PACKED_APPEND || in->packed_op == TKT_PACKED_CLEAR ||
                     in->packed_op == TKT_PACKED_POPLAST) {
-                    if ((uint8_t)(in->a + 1u) == arr_r || seen_fast_uv >= 0)
-                        return 1;
+                    continue; /* another array */
                 } else if (in->packed_op == TKT_PACKED_COUNT || in->packed_op == TKT_PACKED_NOOP) {
                     continue;
                 } else if (in->math_op != TKT_MATH_NONE) {
                     continue;
                 } else if (in->direct_proto >= 0 && (uint32_t)in->direct_proto < m->nprotos) {
                     const tkt_TirProto *tp = &m->protos[in->direct_proto];
-                    if (tp->is_inline_leaf || tp->is_pure)
+                    uint32_t k;
+                    int clears = 0;
+                    for (k = 0; k < tp->ninsts && !clears; k++)
+                        clears = tp->insts[k].op == TKT_TIROP_CALL && tp->insts[k].packed_op == TKT_PACKED_CLEAR;
+                    if ((tp->is_inline_leaf && !clears) || tp->is_pure)
                         continue;
                     return 1;
                 } else if (in->extern_id >= 0 && (uint32_t)in->extern_id < m->nexterns) {
@@ -246,7 +248,8 @@ static int match_affine_row_idx_plus1(const tkt_TirProto *p, const uint8_t *in_l
     return 1;
 }
 
-static void add_loop_bce(tkt_TirLoop *lp, uint8_t arr_r, int16_t arr_sid, uint8_t kind, uint8_t row_reg)
+static void add_loop_bce(tkt_TirLoop *lp, uint8_t arr_r, int16_t arr_sid, uint8_t kind, uint8_t row_reg,
+                         uint32_t line)
 {
     uint8_t i;
     for (i = 0; i < lp->nbce; i++) {
@@ -258,6 +261,7 @@ static void add_loop_bce(tkt_TirLoop *lp, uint8_t arr_r, int16_t arr_sid, uint8_
         lp->bce[lp->nbce].arr_sid = arr_sid;
         lp->bce[lp->nbce].kind = kind;
         lp->bce[lp->nbce].row_reg = row_reg;
+        lp->bce[lp->nbce].line = line;
         lp->nbce++;
     }
 }
@@ -827,6 +831,8 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                     uint32_t bk;
                     for (bk = gidx; bk > b->first_inst; bk--) {
                         const tkt_TirInst *pr = &p->insts[bk - 1u];
+                        if (pr->op == TKT_TIROP_CALL && pr->math_op == TKT_MATH_NONE && !(pr->flags & TKT_TIR_F_FMT_LIT))
+                            break; /* may append before this does */
                         if (pr->a == in->c) {
                             if (!p1 && pr->op == TKT_TIROP_ADDK && pr->b == in->c &&
                                 is_int_const_val(&p->consts[pr->c], &cv) && cv == 1) {
@@ -870,7 +876,7 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                     int found = -1;
                     uint8_t k;
 
-                    if (loop_contains_arr_resize(m, p, in_loop, arr_r))
+                    if (loop_contains_arr_resize(m, p, in_loop, arr_r, arr_sid))
                         continue;
 
                     for (k = 0; k < lp.ninv; k++) {
@@ -894,14 +900,14 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                             uint8_t row_reg = 0;
                             if (in->c == lp.idx_reg) {
                                 uint8_t bkind = tkt_packed_is_zero_based(arr_sid) ? 3u : 1u;
-                                add_loop_bce(&lp, arr_r, arr_sid, bkind, 0);
+                                add_loop_bce(&lp, arr_r, arr_sid, bkind, 0, in->line);
                                 in->flags |= TKT_TIR_F_NO_BOUNDS;
                                 p->inst_bce[gidx].kind = bkind;
                                 p->inst_bce[gidx].idx_reg = lp.idx_reg;
                             } else if (!tkt_packed_is_zero_based(arr_sid) &&
                                        match_affine_row_idx_plus1(p, in_loop, b->first_inst, gidx,
                                                                   in->c, lp.idx_reg, &row_reg)) {
-                                add_loop_bce(&lp, arr_r, arr_sid, 2u, row_reg);
+                                add_loop_bce(&lp, arr_r, arr_sid, 2u, row_reg, in->line);
                                 in->flags |= TKT_TIR_F_NO_BOUNDS;
                                 p->inst_bce[gidx].kind = 2u;
                                 p->inst_bce[gidx].idx_reg = lp.idx_reg;

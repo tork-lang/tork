@@ -276,6 +276,7 @@ typedef struct tkt_TirLoopBce {
     int16_t arr_sid;     /* struct_id or TKT_PACKED_SID_* */
     uint8_t kind;        /* 1 = direct idx_reg (1..hi), 2 = row_reg + idx_reg + 1, 3 = direct 0-based (0..hi) */
     uint8_t row_reg;     /* invariant row offset reg when kind == 2 */
+    uint32_t line;       /* of the first access it checks */
 } tkt_TirLoopBce;
 
 typedef struct tkt_TirLoop {
@@ -343,6 +344,8 @@ typedef struct tkt_TirProto {
     uint8_t  has_fast_abi;
     uint8_t  fast_needs_L;
     uint8_t  is_inline_leaf;
+    uint8_t  resizes_any;        /* a call may resize any packed array ... */
+    uint64_t resizes;            /* ... or those of these struct_ids (tir_alias.c) */
     uint8_t  fast_uses_gc_roots; /* 1 if fast-ABI uses tk_Value locals anchored on L->stack */
     uint8_t  nfast_uvs;          /* immutable packed-array upvalues passed directly to p_fast */
     uint8_t  fast_uv_idx[4];     /* upvalue slot index */

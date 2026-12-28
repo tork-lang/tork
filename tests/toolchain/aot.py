@@ -9,21 +9,8 @@ import subprocess
 import sys
 import time
 
-# debug.tork explicitly asserts VM LClosure Debug.info/traceback line numbers;
-# async.tork, deinit.tork, and sandbox.tork require vm_test's host hooks (verified separately below).
-SKIP_DIRECT = {"debug.tork", "async.tork", "deinit.tork", "sandbox.tork"}
-
-# Suites containing assertions on VM-only "<file>:<line>: " error message prefixes
-# (AOT CClosure frames omit the prefix while libtork/src/vm/ stays unmodified).
-LINE_PREFIX_SUITES = {
-    "control.tork",
-    "coroutines.tork",
-    "errors.tork",
-    "metamethods.tork",
-    "sandbox.tork",
-    "tablelib.tork",
-    "tables.tork",
-}
+# These need vm_test's host hooks (verified separately below).
+SKIP_DIRECT = {"async.tork", "deinit.tork", "sandbox.tork"}
 
 VM_TEST_AOT_HOST_C = r"""
 #include <stdio.h>
@@ -418,7 +405,7 @@ int main(void) {
 """
 
 
-def run(cmd, cwd=None, env=None, check=True, timeout=30):
+def run(cmd, cwd=None, env=None, check=True, timeout=120):
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
@@ -488,30 +475,24 @@ def main():
         if f.endswith(".tork") and f not in SKIP_DIRECT
     )
     passed = 0
+    suite_dir = os.path.join(out_dir, "suites")
+    os.makedirs(suite_dir, exist_ok=True)
     for name in suites:
         src = os.path.join(conf_dir, name)
         stem = name[:-5]
         bin_path = os.path.join(out_dir, f"conf_{stem}")
         use_env = env if name == "functions.tork" else san_env
 
-        if name in LINE_PREFIX_SUITES:
-            # Verify 100% functional parity (only stripping "<file>:<line>: " prefix expectations).
-            raw = open(src).read()
-            patched = re.sub(re.escape(name) + r":\d+: ", "", raw)
-            patched_path = os.path.join(out_dir, f"patched_{name}")
-            with open(patched_path, "w") as fh:
-                fh.write(patched)
-            run([tork, "build", "--aot", "-O", "2", patched_path, "-o", bin_path], cwd=repo, env=use_env)
-            run([bin_path], cwd=repo, env=use_env)
-        else:
-            vm = run([tork, "run", src], cwd=repo, env=env)
-            run([tork, "build", "--aot", "-O", "2", src, "-o", bin_path], cwd=repo, env=use_env)
-            aot = run([bin_path], cwd=repo, env=use_env)
-            if aot.stdout != vm.stdout or aot.stderr != vm.stderr:
-                sys.stderr.write(
-                    f"PARITY MISMATCH in {name}:\nVM:  {vm.stdout!r}\nAOT: {aot.stdout!r}\n"
-                )
-                sys.exit(1)
+        # Built where the script is, as its messages name the file.
+        shutil.copy(src, suite_dir)
+        vm = run([tork, "run", name], cwd=suite_dir, env=env)
+        run([tork, "build", "--aot", "-O", "2", name, "-o", bin_path], cwd=suite_dir, env=use_env)
+        aot = run([bin_path], cwd=suite_dir, env=use_env)
+        if aot.stdout != vm.stdout or aot.stderr != vm.stderr:
+            sys.stderr.write(
+                f"PARITY MISMATCH in {name}:\nVM:  {vm.stdout!r}\nAOT: {aot.stdout!r}\n"
+            )
+            sys.exit(1)
         passed += 1
         print(f"  [PASS] conformance/{name}", flush=True)
 
@@ -524,13 +505,8 @@ def main():
         src = os.path.join(conf_dir, name)
         hdir = os.path.join(out_dir, f"host_{stem}")
         os.makedirs(hdir, exist_ok=True)
-        if name in LINE_PREFIX_SUITES:
-            raw = open(src).read()
-            patched = re.sub(re.escape(name) + r":\d+: ", "", raw)
-            src = os.path.join(hdir, name)
-            with open(src, "w") as fh:
-                fh.write(patched)
-        run([tork, "build", "--aot", "-O", "2", "--emit-c", hdir, src], cwd=repo, env=env)
+        shutil.copy(src, hdir)
+        run([tork, "build", "--aot", "-O", "2", "--emit-c", hdir, name], cwd=hdir, env=env)
         hbin = os.path.join(hdir, f"run_{stem}")
         run([
             "cc", "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", "-O2",
@@ -1552,6 +1528,37 @@ print(s)
     oob_r = run([oob_bin], cwd=repo, env=san_env, check=False)
     assert oob_r.returncode != 0 and "out of bounds" in (oob_r.stdout + oob_r.stderr), \
         f"expected out-of-bounds error on BCE OOB loop, got rc={oob_r.returncode}: {oob_r.stdout + oob_r.stderr}"
+    # A packed array is contiguous: a store far past its end, or at a key no
+    # array has, is an error; one a little further fills the gap with zeros.
+    far_src = os.path.join(out_dir, "far_index.tork")
+    with open(far_src, "w") as fh:
+        fh.write("""\
+struct P { var x: Double = 1.0 }
+func far(_ k: Double) -> Double {
+    var xs: [P] = []
+    xs.append(P())
+    xs[k] = P(x: 7.0)
+    return #xs
+}
+func num() -> Double {
+    var xs: [Double] = []
+    xs.append(1.0)
+    xs[4294967297] = 1.0
+    return xs[1]
+}
+for k in [1.0, 2.0, 1000.0, 4294967297.0, 1e300, 0.0, 2.5] { print(select(2, pcall(far, k))) }
+print(pcall(num))
+""")
+    far_bin = os.path.join(out_dir, "far_index")
+    run([tork, "build", "--aot", "-O", "2", "far_index.tork", "-o", far_bin], cwd=out_dir, env=san_env)
+    far_out = run([far_bin], cwd=repo, env=san_env).stdout.splitlines()
+    assert far_out[:3] == ["1", "2", "1000"], far_out
+    # Messages have the position the VM gives, in functions without a frame too.
+    assert all(re.match(r"far_index\.tork:\d+: ", x.split("\t")[-1]) for x in far_out[3:]), far_out
+    assert "far_index.tork:5: " in far_out[3] and "far_index.tork:11: " in far_out[-1], far_out
+    for line, want in zip(far_out[3:], ["4294967297 out of bounds", "not a whole number in range", "index 0 out of bounds",
+                                        "index 2.5 is not a whole number", "4294967297 out of bounds"]):
+        assert want in line, (want, far_out)
     print("  [PASS] scalar packed arrays, BCE (empty/break/OOB), param propagation, int modulo & recursion", flush=True)
 
     # 13b. Tier 3 optimizations: flat closed classes, synthesized record arrays + upvalues,

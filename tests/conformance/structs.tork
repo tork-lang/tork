@@ -293,3 +293,54 @@ func fillDots(_ d: Any) {
 }
 fillDots(Dot(x: 5.0))
 check(Spot().x, 2, "defaults of a type with the same fields")
+// 12. An array that grows between finding an element and using it.
+struct Mark {
+    var a: Double = 1.0
+    var b: Double = 2.0
+}
+struct Item {
+    var x: Double = 0.0
+    var m: Mark = Mark()
+    mutating func spread(_ xs: [Item], _ n: Double) {
+        for i in 1...n { xs.append(Item(x: i)) }
+        self.x += 1.0
+    }
+    mutating func move(_ d: Double) { self.x += d }
+}
+func addItems(_ xs: [Item], _ n: Double) -> Double {
+    for i in 1...n { xs.append(Item(x: i)) }
+    return 1.0
+}
+func keepItem(_ p: Item, _ xs: [Item]) -> Double {
+    for _ in 1...3000 { xs.append(p) }
+    return p.x + p.m.b
+}
+func growItems(_ f: Any) {
+    var xs: [Item] = []
+    xs.append(Item(x: 1.0))
+    for _ in 1...10 { xs[1].x += addItems(xs, 500) }
+    for i in 1...10 { xs[i].m.a += addItems(xs, 500) }
+    xs[1].m.b = addItems(xs, 9000) + 6.0
+    check(xs[1].x + xs[1].m.a + xs[10].m.a + xs[1].m.b, 22, "stores through a path while the array grows")
+    xs[2].move(addItems(xs, 40000))
+    check(xs[2].x, 2, "self of a method while the array grows")
+    check(keepItem(xs[1], xs), 18, "a parameter is a copy")
+    let n = #xs
+    for _ in 1...2000 { xs[#xs + 1] = xs[2] }
+    check(#xs - n + xs[#xs].x, 2002, "append by index")
+    var ys: [Item] = []
+    ys.append(Item(x: 1.0))
+    ys[2] = Item(x: 5.0)
+    for _ in 1...10 { ys[1].spread(ys, 500) }
+    check(ys[1].x + #ys, 5013, "a method that grows its own array")
+    let g = { () -> Double in ys.append(Item(x: 7.0)); return 1.0 }
+    for _ in 1...3000 { ys[1].x += g() }
+    ys[1].x += f(4.0)
+    ys[1].m.b += f(5.0)
+    check(ys[1].x + ys[1].m.b, 3031, "calls of closures")
+}
+growItems({ v in v * 2 })
+let growing = Coroutine.create({ growItems({ v in Coroutine.yield(v) }) })
+Coroutine.resume(growing)
+Coroutine.resume(growing, 8.0)
+check(select("#", Coroutine.resume(growing, 10.0)), 1, "and yields")

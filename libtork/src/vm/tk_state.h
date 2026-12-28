@@ -96,6 +96,7 @@ typedef struct tki_Frame {
     union {
         const uint32_t *pc;  /* Tork: the next instruction, saved before calls and errors */
         uint32_t errfunc;    /* TKI_FR_HANDLE: stack slot of the message handler + 1, or 0 */
+        uint32_t line;       /* TKI_AOT without the slot for it: where an error was, or 0 */
     } u;
 } tki_Frame;
 
@@ -280,6 +281,10 @@ typedef struct tki_Global {
     tki_String *typenames[TKI_TTHREAD + 1]; /* type()'s results, made fixed on first use */
     uint8_t bckey[32];                      /* optional tk_Config.bytecode_key */
     uint8_t hasbckey;
+
+    /* Fills in the source, line and parameters of an ahead-of-time compiled
+       function (TKI_AOT). Its frames keep their current line at func + 2. */
+    void (*aotinfo)(const struct tki_CClosure *cl, tk_Debug *ar);
 } tki_Global;
 
 #define tki_white(g) ((uint8_t)(g)->currentwhite)
@@ -429,5 +434,8 @@ void tki_calldirect(tk_State *L, tk_Value *func, int nargs, int nresults, int (*
 /* tk_api.c */
 const char *tki_pushvfstring(tk_State *L, const char *fmt, va_list ap);
 void tki_chunkid(char *out, const struct tki_String *source);
+void tki_chunkidz(char *out, const char *s, size_t len);
+/* The current line of an ahead-of-time compiled function's frame, or 0. */
+int tki_aotline(const tk_State *L, const tki_Frame *ci);
 
 #endif

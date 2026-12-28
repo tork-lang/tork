@@ -133,3 +133,41 @@ func fields(_ a: [String: Any], _ b: [String: Any]) -> String {
 let same = [x: 0, y: 0]
 check(fields(same, same), "2 43 40", "a store through another name")
 check(fields([x: 0, y: 0], [x: 0]), "1 43 40", "stores to two tables")
+
+// Arrays that grow while a loop reads them, under any name.
+func sumGrowing(_ xs: [Double], _ ys: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        s += xs[i]
+        ys[#ys + 1] = 2.0
+        ys.append(2.0)
+    }
+    return s
+}
+func pushTwo(_ xs: [Double]) { xs.append(2.0); xs.append(2.0) }
+func sumLocal(_ n: Double) -> Double {
+    let xs = Array(repeating: 1.0, count: 1)
+    let alias = xs
+    var s = 0.0
+    for i in 1...n {
+        s += xs[i]
+        alias.append(2.0)
+        pushTwo(xs)
+    }
+    return s
+}
+func twoMore(_ xs: [Double]) -> Double {
+    pushTwo(xs)
+    return 9.0
+}
+var grown: [Double] = []
+grown.append(1.0)
+check(sumGrowing(grown, grown, 5000), 9999, "two names of a growing array")
+check(sumLocal(5000), 9999, "a growing local array")
+func lateStores() -> Double {
+    var late: [Double] = []
+    late.append(1.0)
+    for _ in 1...3 { late[#late + 1] = twoMore(late) }
+    return #late
+}
+check(lateStores(), 7, "a length read before the value grows the array")

@@ -299,6 +299,20 @@ static tka_ModState *get_or_init_modstate(tk_State *L, const tka_ModuleDesc *des
     return ms;
 }
 
+static void aot_info(const tki_CClosure *cl, tk_Debug *ar)
+{
+    const tka_ModuleDesc *d = ((const tka_ModState *)cl->up[cl->nupvals - 1].u.ptr)->desc;
+    uint32_t i;
+    ar->source = d->chunkname ? d->chunkname : "?";
+    for (i = 0; i < d->nprotos; i++) {
+        if (d->protos[i].entry == cl->f) {
+            ar->linedefined = (int)d->protos[i].linedefined;
+            ar->nparams = d->protos[i].nparams;
+            ar->isvararg = (d->protos[i].flags & TK_PF_VARARG) != 0;
+        }
+    }
+}
+
 int tka_init_module_env(tk_State *L, const tka_ModuleDesc *desc, int env_idx)
 {
     tka_ModState *ms = get_or_init_modstate(L, desc);
@@ -310,7 +324,9 @@ int tka_init_module_env(tk_State *L, const tka_ModuleDesc *desc, int env_idx)
         if (tk_istable(L, abs_idx))
             env = tki_tabv(L->stack + L->ci->base + abs_idx - 1);
     }
+    L->g->aotinfo = aot_info;
     cl = tki_newcclosure(L, mp->entry, mp->name, 1);
+    cl->isc = TKI_AOT;
     cl->cont = mp->cont;
     cl->env = env;
     tki_setlud(&cl->up[0], ms, 0);
@@ -478,6 +494,7 @@ void tka_closure(tk_State *L, tka_ProtoState *ps, uint32_t child_idx, uint8_t a)
     uint8_t j;
 
     ncl = tki_newcclosure(L, cd->entry, cd->name, (int)cd->nupvals + 1);
+    ncl->isc = TKI_AOT;
     ncl->cont = cd->cont;
     ncl->env = parent->env;
     /* Store closure first so self-recursive local functions capture themselves. */
@@ -1514,8 +1531,20 @@ int tka_interrupt_slow(tk_State *L)
     return tki_suspended(L) ? -1 : 0;
 }
 
-TKI_COLD void tka_stack_overflow(tk_State *L)
+static void err_line(tk_State *L, uint32_t line)
 {
+    tki_Frame *ci = L->ci;
+    if (line == 0 || ci == L->frames || tki_clv(L->stack + ci->func)->isc != TKI_AOT)
+        return;
+    if (ci->base <= ci->func + 2)
+        ci->u.line = line;
+    else if (tki_aotline(L, ci) > 0)
+        tka_set_line(L, line);
+}
+
+TKI_COLD void tka_stack_overflow(tk_State *L, uint32_t line)
+{
+    err_line(L, line);
     tki_runerror(L, "stack overflow");
 }
 
@@ -1664,32 +1693,56 @@ static void packed_dtor(void *payload)
     }
 }
 
-void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint32_t need)
+/* The most elements a packed array holds, and the most it skips at once: a
+   packed array is contiguous, so a far index is an error, not a sparse entry. */
+#define MAXPACKED 0x7FFFFFFFu
+#define MAXPACKEDGAP 0x1000000
+
+void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint64_t need)
 {
-    uint32_t ncap = pa->cap ? pa->cap * 2u : 16u;
+    uint64_t ncap = pa->cap ? (uint64_t)pa->cap * 2u : 16u;
     void *nd;
-    while (ncap < need) {
-        if (ncap > 0x3FFFFFFFu) {
-            ncap = need;
-            break;
-        }
-        ncap *= 2u;
-    }
+    if (need > MAXPACKED)
+        tki_runerror(L, "array too large");
+    if (ncap < need)
+        ncap = need < 16u ? 16u : need + need / 2u;
+    if (ncap > MAXPACKED)
+        ncap = MAXPACKED;
     nd = realloc(pa->data, (size_t)ncap * (size_t)pa->elem_size);
     if (!nd)
         tki_runerror(L, "not enough memory");
     pa->data = nd;
-    pa->cap = ncap;
+    pa->cap = (uint32_t)ncap;
 }
 
-TKA_NORETURN void tka_packed_bounds_err(tk_State *L, double idx, uint32_t len)
+void tka_packed_extend(tk_State *L, tka_PackedArr *pa, int64_t idx, int zero_based, uint32_t line)
 {
+    int64_t len = zero_based ? idx + 1 : idx;
+    if (len < 1 || len - (int64_t)pa->len > MAXPACKEDGAP)
+        tka_packed_bounds_err(L, (double)idx, pa->len, line);
+    if (len > (int64_t)pa->cap)
+        tka_packed_grow(L, pa, (uint64_t)len);
+    memset((uint8_t *)pa->data + (size_t)pa->len * pa->elem_size, 0, (size_t)(len - pa->len) * pa->elem_size);
+    pa->len = (uint32_t)len;
+}
+
+TKA_NORETURN void tka_index_err(tk_State *L, double idx, uint32_t line)
+{
+    err_line(L, line);
+    tki_runerror(L, "array index %.14g is not a whole number in range", idx);
+    for (;;) {}
+}
+
+TKA_NORETURN void tka_packed_bounds_err(tk_State *L, double idx, uint32_t len, uint32_t line)
+{
+    err_line(L, line);
     tki_runerror(L, "packed array index %.0f out of bounds (len=%u)", idx, (unsigned)len);
     for (;;) {}
 }
 
-void tka_packed_poplast_err(tk_State *L)
+void tka_packed_poplast_err(tk_State *L, uint32_t line)
 {
+    err_line(L, line);
     tki_runerror(L, "cannot removeLast from an empty array");
 }
 
@@ -1810,10 +1863,10 @@ static int packed_mt_newindex(tk_State *L)
     double idx = tkL_checknumber(L, 2);
     uint32_t i = (uint32_t)((int64_t)idx - 1);
     if (idx < 1.0 || (double)(i + 1u) != idx || i > pa->len)
-        tka_packed_bounds_err(L, idx, pa->len);
+        tka_packed_bounds_err(L, idx, pa->len, 0);
     if (i == pa->len) {
         if (pa->len == pa->cap)
-            tka_packed_grow(L, pa, pa->len + 1u);
+            tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
         pa->len++;
     }
     if (!pa->ops || !pa->ops->unbox_elem ||
@@ -1932,9 +1985,10 @@ tka_PackedArr *tka_packed_new_filled_d_at(tk_State *L, size_t abs_slot, double v
     tka_PackedArr *pa = tka_packed_new_at(L, abs_slot, &tka_packed_double_ops);
     int64_t n = (int64_t)count;
     if (n > 0) {
-        uint32_t un = (uint32_t)n;
         double *p;
-        tka_packed_grow(L, pa, un);
+        uint32_t un;
+        tka_packed_grow(L, pa, (uint64_t)n);
+        un = (uint32_t)n;
         p = (double *)pa->data;
         if (val == 0.0) {
             memset(p, 0, (size_t)un * sizeof(double));
@@ -1958,9 +2012,10 @@ tka_PackedArr *tka_packed_new_filled_i_at(tk_State *L, size_t abs_slot, int64_t 
     tka_PackedArr *pa = tka_packed_new_at(L, abs_slot, &tka_packed_int_ops);
     int64_t n = (int64_t)count;
     if (n > 0) {
-        uint32_t un = (uint32_t)n;
         int64_t *p;
-        tka_packed_grow(L, pa, un);
+        uint32_t un;
+        tka_packed_grow(L, pa, (uint64_t)n);
+        un = (uint32_t)n;
         p = (int64_t *)pa->data;
         if (val == 0) {
             memset(p, 0, (size_t)un * sizeof(int64_t));
@@ -2235,7 +2290,7 @@ void tka_strarr_commit(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, uint32_t
 {
     tka_StrSpan *sp;
     if (tki_unlikely(idx1 < 1 || idx1 > 0x3FFFFFFFLL))
-        tka_packed_bounds_err(L, (double)idx1, sa->len);
+        tka_packed_bounds_err(L, (double)idx1, sa->len, 0);
     if (tki_likely((uint32_t)idx1 == sa->len + 1u)) {
         if (tki_unlikely(sa->len == sa->cap))
             strarr_grow_spans(L, sa, sa->len + 1u);
@@ -2282,7 +2337,7 @@ void tka_strarr_set_str(tk_State *L, tka_PackedStrArr *sa, int64_t idx1, const t
                 sa->len--;
         }
     } else {
-        tkL_error(L, "expected string for packed string array");
+        tki_runerror(L, "expected string for packed string array");
     }
 }
 
@@ -2374,7 +2429,7 @@ void tka_strarr_joined(tk_State *L, const tka_PackedStrArr *sa, const tk_Value *
 
     if (sepv && sepv->tag != TKI_TNIL) {
         if (tki_unlikely(sepv->tag != TKI_TSTRING))
-            tkL_error(L, "bad argument #2 to 'joined' (string expected)");
+            tki_runerror(L, "bad argument #2 to 'joined' (string expected)");
         sep = tki_strdata(tki_strv(sepv));
         lsep = tki_strv(sepv)->len;
     }

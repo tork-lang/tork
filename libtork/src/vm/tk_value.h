@@ -412,7 +412,7 @@ typedef struct tki_ProtoDebug {
    by reference holds a TKI_TUPVAL value pointing to its box. */
 #define TKI_CLOSUREHEAD \
     tki_Obj h; \
-    uint8_t isc; \
+    uint8_t isc;    /* a C function; TKI_AOT: one compiled from Tork */ \
     uint8_t nupvals; \
     uint16_t pad;   /* C: TKI_CL_*, set on the first call */ \
     struct tki_Table *env; \
@@ -437,6 +437,7 @@ typedef struct tki_CClosure {
 } tki_CClosure;
 
 #define TKI_NOLINES 0xFFFFFFFFu
+#define TKI_AOT 2
 
 /* A C closure's pad: whether its name lists labels (docs/embedding/c-api.md). */
 #define TKI_CL_INORDER 1

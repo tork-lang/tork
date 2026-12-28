@@ -96,6 +96,27 @@ void aot_analyze_loops(tkt_TirModule *m);
 /* Whether in writes R(r). */
 int aot_inst_writes_reg(const tkt_TirInst *in, uint8_t r);
 
+/* Packed arrays that may be resized, which moves their elements (tir_alias.c). */
+#define AOT_MAXCHAIN 8
+#define AOT_MAXPTRS 8
+
+/* Whether struct `inner` is `outer` or stored inside it. */
+int aot_struct_contains(const tkt_TirModule *m, int16_t outer, int16_t inner);
+/* Whether `in` may move a struct `inner` that is stored in a packed array. */
+int aot_inst_resizes_sid(const tkt_TirModule *m, const tkt_TirInst *in, int16_t inner);
+/* Whether instruction gidx itself may resize the array in R(arr_r). */
+int aot_inst_resizes_array(const tkt_TirProto *p, uint32_t gidx, uint8_t arr_r, int16_t arr_sid);
+/* Updates what a call of each function may resize; returns whether that changed.
+   `fresh` forgets the earlier answer. */
+int aot_summarize_resizes(tkt_TirModule *m, int fresh);
+/* The registers instruction `in` uses as struct pointers. */
+int aot_ptr_operands(const tkt_TirInst *in, uint8_t regs[AOT_MAXPTRS]);
+/* The instructions that made the element pointer R(r) used by instruction
+   gidx, last first, when they can be repeated there; else 0. *resized: the
+   array may have been resized since. */
+int aot_ptr_chain(const tkt_TirModule *m, const tkt_TirProto *p, uint32_t gidx, uint8_t r,
+                  uint32_t chain[AOT_MAXCHAIN], int *resized);
+
 /* Package module metadata passed from shared AOT frontend to backends. */
 typedef struct AotPkgMod {
     const char *name;      /* registered module name (without .tork) */

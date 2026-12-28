@@ -213,7 +213,7 @@ void tka_gforprep(tk_State *L, uint8_t a);
 int tka_gforloop(tk_State *L, uint8_t a, uint32_t frame_top);
 TKI_COLD void tka_throw(tk_State *L, uint8_t a, uint32_t frame_top);
 TKI_COLD int tka_interrupt_slow(tk_State *L);
-TKI_COLD void tka_stack_overflow(tk_State *L);
+TKI_COLD void tka_stack_overflow(tk_State *L, uint32_t line);
 TKI_COLD void tka_divzero_err(tk_State *L);
 TKI_COLD void tka_intoverflow_err(tk_State *L);
 
@@ -1009,12 +1009,17 @@ tka_PackedArr *tka_packed_new_filled_d(tk_State *L, uint8_t dst_reg, double val,
 tka_PackedArr *tka_packed_new_filled_i(tk_State *L, uint8_t dst_reg, int64_t val, double count);
 tka_PackedArr *tka_packed_new_filled_d_at(tk_State *L, size_t abs_slot, double val, double count);
 tka_PackedArr *tka_packed_new_filled_i_at(tk_State *L, size_t abs_slot, int64_t val, double count);
-void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint32_t need);
+void tka_packed_grow(tk_State *L, tka_PackedArr *pa, uint64_t need);
+/* Makes room for an element past the end, with zeroed elements before it. */
+TKI_COLD void tka_packed_extend(tk_State *L, tka_PackedArr *pa, int64_t idx, int zero_based, uint32_t line);
 void tka_reg_struct_mt(tk_State *L, const void *key, const tk_Value *mt);
 void tka_set_struct_mt(tk_State *L, const void *key);
-TKA_NORETURN void tka_packed_bounds_err(tk_State *L, double idx, uint32_t len);
+/* Errors on a cold path. A function without a frame of its own passes the
+   line, which goes to the frame it was called from; 0 leaves that line. */
+TKA_NORETURN void tka_index_err(tk_State *L, double idx, uint32_t line);
+TKA_NORETURN void tka_packed_bounds_err(tk_State *L, double idx, uint32_t len, uint32_t line);
 TKA_NORETURN void tka_sort_order_err(tk_State *L);
-void tka_packed_poplast_err(tk_State *L);
+void tka_packed_poplast_err(tk_State *L, uint32_t line);
 void tka_packed_sort_d(tk_State *L, tka_PackedArr *pa);
 void tka_packed_sort_i(tka_PackedArr *pa);
 
@@ -1034,7 +1039,7 @@ static inline tka_PackedArr *tka_packed_check(const tk_Value *v, uint32_t type_h
 static inline void tka_packed_append(tk_State *L, tka_PackedArr *pa, const void *elem)
 {
     if (tki_unlikely(pa->len == pa->cap))
-        tka_packed_grow(L, pa, pa->len + 1u);
+        tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
     memcpy((uint8_t *)pa->data + (size_t)pa->len * pa->elem_size, elem, pa->elem_size);
     pa->len++;
 }
@@ -1042,141 +1047,114 @@ static inline void tka_packed_append(tk_State *L, tka_PackedArr *pa, const void 
 static inline void tka_packed_append_d(tk_State *L, tka_PackedArr *pa, double val)
 {
     if (tki_unlikely(pa->len == pa->cap))
-        tka_packed_grow(L, pa, pa->len + 1u);
+        tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
     ((double *)pa->data)[pa->len++] = val;
 }
 
 static inline void tka_packed_append_i(tk_State *L, tka_PackedArr *pa, int64_t val)
 {
     if (tki_unlikely(pa->len == pa->cap))
-        tka_packed_grow(L, pa, pa->len + 1u);
+        tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
     ((int64_t *)pa->data)[pa->len++] = val;
 }
 
-static inline size_t tka_packed_idx(tk_State *L, const tka_PackedArr *pa, double idx)
+static inline size_t tka_packed_idx(tk_State *L, const tka_PackedArr *pa, double idx, uint32_t line)
 {
     int64_t ii = (int64_t)idx;
     if (tki_unlikely(idx < 1.0 || (double)ii != idx || (uint64_t)(ii - 1) >= (uint64_t)pa->len))
-        tka_packed_bounds_err(L, idx, pa->len);
+        tka_packed_bounds_err(L, idx, pa->len, line);
     return (size_t)(ii - 1);
 }
 
-static inline size_t tka_packed_idx_i64(tk_State *L, const tka_PackedArr *pa, int64_t idx1)
+static inline size_t tka_packed_idx_i64(tk_State *L, const tka_PackedArr *pa, int64_t idx1, uint32_t line)
 {
     if (tki_unlikely((uint64_t)(idx1 - 1) >= (uint64_t)pa->len))
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
+        tka_packed_bounds_err(L, (double)idx1, pa->len, line);
     return (size_t)(idx1 - 1);
 }
 
-static inline size_t tka_packed_idx0(tk_State *L, const tka_PackedArr *pa, double idx)
+static inline size_t tka_packed_idx0(tk_State *L, const tka_PackedArr *pa, double idx, uint32_t line)
 {
     int64_t ii = (int64_t)idx;
     if (tki_unlikely(idx < 0.0 || (double)ii != idx || (uint64_t)ii >= (uint64_t)pa->len))
-        tka_packed_bounds_err(L, idx, pa->len);
+        tka_packed_bounds_err(L, idx, pa->len, line);
     return (size_t)ii;
 }
 
-static inline size_t tka_packed_idx0_i64(tk_State *L, const tka_PackedArr *pa, int64_t idx0)
+static inline size_t tka_packed_idx0_i64(tk_State *L, const tka_PackedArr *pa, int64_t idx0, uint32_t line)
 {
     if (tki_unlikely((uint64_t)idx0 >= (uint64_t)pa->len))
-        tka_packed_bounds_err(L, (double)idx0, pa->len);
+        tka_packed_bounds_err(L, (double)idx0, pa->len, line);
     return (size_t)idx0;
 }
 
-static inline void tka_packed_set_grow_d(tk_State *L, tka_PackedArr *pa, int64_t idx1, double val)
+/* A key from a Double: a fraction or a number no array can hold is an error. */
+static inline int64_t tka_index(tk_State *L, double idx, uint32_t line)
 {
-    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len)) {
+    if (tki_unlikely(!(idx >= -9007199254740992.0 && idx <= 9007199254740992.0) || (double)(int64_t)idx != idx))
+        tka_index_err(L, idx, line);
+    return (int64_t)idx;
+}
+
+static inline void tka_packed_set_grow_d(tk_State *L, tka_PackedArr *pa, int64_t idx1, double val, uint32_t line)
+{
+    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len))
         ((double *)pa->data)[idx1 - 1] = val;
-        return;
-    }
-    if (tki_likely(idx1 == (int64_t)pa->len + 1)) {
+    else if (tki_likely(idx1 == (int64_t)pa->len + 1))
         tka_packed_append_d(L, pa, val);
-        return;
+    else {
+        tka_packed_extend(L, pa, idx1, 0, line);
+        ((double *)pa->data)[idx1 - 1] = val;
     }
-    if (idx1 < 1)
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
-    if ((uint64_t)idx1 > (uint64_t)pa->cap)
-        tka_packed_grow(L, pa, (uint32_t)idx1);
-    memset((double *)pa->data + pa->len, 0, ((size_t)idx1 - pa->len) * sizeof(double));
-    pa->len = (uint32_t)idx1;
-    ((double *)pa->data)[idx1 - 1] = val;
 }
 
-static inline void tka_packed_set_grow0_d(tk_State *L, tka_PackedArr *pa, int64_t idx0, double val)
+static inline void tka_packed_set_grow0_d(tk_State *L, tka_PackedArr *pa, int64_t idx0, double val, uint32_t line)
 {
-    if (tki_likely((uint64_t)idx0 < (uint64_t)pa->len)) {
+    if (tki_likely((uint64_t)(idx0) < (uint64_t)pa->len))
         ((double *)pa->data)[idx0] = val;
-        return;
-    }
-    if (tki_likely(idx0 == (int64_t)pa->len)) {
+    else if (tki_likely(idx0 == (int64_t)pa->len))
         tka_packed_append_d(L, pa, val);
-        return;
+    else {
+        tka_packed_extend(L, pa, idx0, 1, line);
+        ((double *)pa->data)[idx0] = val;
     }
-    if (idx0 < 0)
-        tka_packed_bounds_err(L, (double)idx0, pa->len);
-    if ((uint64_t)(idx0 + 1) > (uint64_t)pa->cap)
-        tka_packed_grow(L, pa, (uint32_t)(idx0 + 1));
-    memset((double *)pa->data + pa->len, 0, ((size_t)(idx0 + 1) - pa->len) * sizeof(double));
-    pa->len = (uint32_t)(idx0 + 1);
-    ((double *)pa->data)[idx0] = val;
 }
 
-static inline void tka_packed_set_grow_i(tk_State *L, tka_PackedArr *pa, int64_t idx1, int64_t val)
+static inline void tka_packed_set_grow_i(tk_State *L, tka_PackedArr *pa, int64_t idx1, int64_t val, uint32_t line)
 {
-    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len)) {
+    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len))
         ((int64_t *)pa->data)[idx1 - 1] = val;
-        return;
-    }
-    if (tki_likely(idx1 == (int64_t)pa->len + 1)) {
+    else if (tki_likely(idx1 == (int64_t)pa->len + 1))
         tka_packed_append_i(L, pa, val);
-        return;
+    else {
+        tka_packed_extend(L, pa, idx1, 0, line);
+        ((int64_t *)pa->data)[idx1 - 1] = val;
     }
-    if (idx1 < 1)
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
-    if ((uint64_t)idx1 > (uint64_t)pa->cap)
-        tka_packed_grow(L, pa, (uint32_t)idx1);
-    memset((int64_t *)pa->data + pa->len, 0, ((size_t)idx1 - pa->len) * sizeof(int64_t));
-    pa->len = (uint32_t)idx1;
-    ((int64_t *)pa->data)[idx1 - 1] = val;
 }
 
-static inline void tka_packed_set_grow0_i(tk_State *L, tka_PackedArr *pa, int64_t idx0, int64_t val)
+static inline void tka_packed_set_grow0_i(tk_State *L, tka_PackedArr *pa, int64_t idx0, int64_t val, uint32_t line)
 {
-    if (tki_likely((uint64_t)idx0 < (uint64_t)pa->len)) {
+    if (tki_likely((uint64_t)(idx0) < (uint64_t)pa->len))
         ((int64_t *)pa->data)[idx0] = val;
-        return;
-    }
-    if (tki_likely(idx0 == (int64_t)pa->len)) {
+    else if (tki_likely(idx0 == (int64_t)pa->len))
         tka_packed_append_i(L, pa, val);
-        return;
+    else {
+        tka_packed_extend(L, pa, idx0, 1, line);
+        ((int64_t *)pa->data)[idx0] = val;
     }
-    if (idx0 < 0)
-        tka_packed_bounds_err(L, (double)idx0, pa->len);
-    if ((uint64_t)(idx0 + 1) > (uint64_t)pa->cap)
-        tka_packed_grow(L, pa, (uint32_t)(idx0 + 1));
-    memset((int64_t *)pa->data + pa->len, 0, ((size_t)(idx0 + 1) - pa->len) * sizeof(int64_t));
-    pa->len = (uint32_t)(idx0 + 1);
-    ((int64_t *)pa->data)[idx0] = val;
 }
 
-static inline void tka_packed_set_grow_struct(tk_State *L, tka_PackedArr *pa, int64_t idx1, const void *elem)
+static inline void tka_packed_set_grow_struct(tk_State *L, tka_PackedArr *pa, int64_t idx1, const void *elem, uint32_t line)
 {
     size_t esz = pa->elem_size;
-    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len)) {
-        memcpy((uint8_t *)pa->data + (size_t)(idx1 - 1) * esz, elem, esz);
-        return;
-    }
-    if (tki_likely(idx1 == (int64_t)pa->len + 1)) {
+    if (tki_likely((uint64_t)(idx1 - 1) < (uint64_t)pa->len))
+        memmove((uint8_t *)pa->data + (size_t)(idx1 - 1) * esz, elem, esz);
+    else if (tki_likely(idx1 == (int64_t)pa->len + 1))
         tka_packed_append(L, pa, elem);
-        return;
+    else {
+        tka_packed_extend(L, pa, idx1, 0, line);
+        memcpy((uint8_t *)pa->data + (size_t)(idx1 - 1) * esz, elem, esz);
     }
-    if (idx1 < 1)
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
-    if ((uint64_t)idx1 > (uint64_t)pa->cap)
-        tka_packed_grow(L, pa, (uint32_t)idx1);
-    memset((uint8_t *)pa->data + (size_t)pa->len * esz, 0, ((size_t)idx1 - pa->len) * esz);
-    pa->len = (uint32_t)idx1;
-    memcpy((uint8_t *)pa->data + (size_t)(idx1 - 1) * esz, elem, esz);
 }
 
 static inline int64_t tka_imod_pos(int64_t x, int64_t y)
@@ -1185,10 +1163,10 @@ static inline int64_t tka_imod_pos(int64_t x, int64_t y)
     return r < 0 ? r + y : r;
 }
 
-static inline size_t tka_packed_idx_u(tk_State *L, const tka_PackedArr *pa, uint32_t idx1)
+static inline size_t tka_packed_idx_u(tk_State *L, const tka_PackedArr *pa, uint32_t idx1, uint32_t line)
 {
     if (tki_unlikely(idx1 == 0u || idx1 > pa->len))
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
+        tka_packed_bounds_err(L, (double)idx1, pa->len, line);
     return (size_t)(idx1 - 1u);
 }
 
@@ -1196,7 +1174,7 @@ static inline void *tka_packed_at(tk_State *L, tka_PackedArr *pa, double idx)
 {
     uint32_t i = (uint32_t)((int64_t)idx - 1);
     if (tki_unlikely(idx < 1.0 || i >= pa->len || (double)(i + 1u) != idx))
-        tka_packed_bounds_err(L, idx, pa->len);
+        tka_packed_bounds_err(L, idx, pa->len, 0);
     return (uint8_t *)pa->data + (size_t)i * pa->elem_size;
 }
 
@@ -1204,7 +1182,7 @@ static inline void *tka_packed_at_u(tk_State *L, tka_PackedArr *pa, uint32_t idx
 {
     uint32_t i = idx1 - 1u;
     if (tki_unlikely(idx1 == 0u || i >= pa->len))
-        tka_packed_bounds_err(L, (double)idx1, pa->len);
+        tka_packed_bounds_err(L, (double)idx1, pa->len, 0);
     return (uint8_t *)pa->data + (size_t)i * pa->elem_size;
 }
 
@@ -1213,12 +1191,17 @@ static inline void tka_packed_clear(tka_PackedArr *pa)
     pa->len = 0;
 }
 
-static inline void *tka_packed_poplast(tk_State *L, tka_PackedArr *pa)
+static inline void *tka_packed_poplast_at(tk_State *L, tka_PackedArr *pa, uint32_t line)
 {
     if (tki_unlikely(pa->len == 0))
-        tka_packed_poplast_err(L);
+        tka_packed_poplast_err(L, line);
     pa->len--;
     return (uint8_t *)pa->data + (size_t)pa->len * pa->elem_size;
+}
+
+static inline void *tka_packed_poplast(tk_State *L, tka_PackedArr *pa)
+{
+    return tka_packed_poplast_at(L, pa, 0);
 }
 
 /* ---- Non-escaping packed string array (tka_PackedStrArr) & loop StrBuf ---- */
