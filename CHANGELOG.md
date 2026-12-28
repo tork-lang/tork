@@ -53,6 +53,9 @@ upgraded coding-agent skills.
     iOS XCFramework, Android multi-ABI, Linux, WebAssembly (`emcc`), and
     zero-POSIX `portable-c99` projects for consoles/engines. The two Windows
     targets are listed but cannot be built yet.
+  - Fixed wrong results in typed functions: the value of a `Math` call such as
+    `let side = Math.floor(root)` could be dropped when its register had held
+    something else before.
   - An installed `tork` builds AOT programs with only a C compiler: it carries
     the runtime's sources and unpacks them to `$TORK_HOME/src` on first use.
   - Flags that only affect AOT builds, such as `--release`, are an error

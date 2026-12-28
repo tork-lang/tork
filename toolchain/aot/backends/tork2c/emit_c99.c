@@ -2221,7 +2221,7 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                     emit_extern_call_stmt(b, m, p, in, 1);
                 } else if (in->math_op != TKT_MATH_NONE) {
                     emitf(b, "    ");
-                    if (in->c == 2 && p->reg_is_unboxed[in->a])
+                    if (in->c != 1) /* compute_fast_abi checked that d_rA exists */
                         emitf(b, "d_r%u = ", (unsigned)in->a);
                     else
                         emitf(b, "(void)");

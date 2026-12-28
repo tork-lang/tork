@@ -574,6 +574,19 @@ func z(_ x: Double) -> Double { let r = Math.max(-0.0, x); return 1 / r }
 let q = 0.0
 print(f(q / q), g(q / q), h(q / q), f(3.0), g(-2.0), z(0.0))
 """,
+    # A result whose register held the Math table before was once dropped.
+    "mathreuse": r"""
+import Math
+func place(_ i: Double, _ n: Double) -> Vector {
+    let root = Math.sqrt(n)
+    let side = Math.floor(root)
+    let row = Math.floor(i / side)
+    let v = Vector(i % side, Math.sin(row) * side, row)
+    return v
+}
+func total(_ x: Double) -> Double { return Math.floor(Math.sqrt(x)) + Math.max(x, Math.abs(x)) }
+for i in 1...4 { print(place(i * 37, 200.0), total(i * 10)) }
+""",
     "formats": r"""
 func f(_ n: Double) {
     for i in 1...n {

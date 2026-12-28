@@ -4369,7 +4369,7 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
                     if (!fast_reg_has_scalar(p, (uint8_t)(in->a + 1u + k), TKT_TIR_DOUBLE))
                         return 0;
                 }
-                if (in->c == 2 && !fast_reg_has_scalar(p, in->a, TKT_TIR_DOUBLE))
+                if (in->c != 1 && !fast_reg_has_scalar(p, in->a, TKT_TIR_DOUBLE))
                     return 0;
             } else {
                 return 0; /* dynamic call stays in boxed path */
