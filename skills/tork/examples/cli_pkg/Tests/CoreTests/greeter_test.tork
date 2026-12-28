@@ -1,0 +1,6 @@
+// Unit test target for CliPkg.
+import Core
+
+test("formats greeting") {
+    expectEqual(Core.formatGreeting("World"), "Hello, World!")
+}

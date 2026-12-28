@@ -16,8 +16,21 @@
 
 void tki_chunkid(char *out, const tki_String *source)
 {
-    const char *s = source ? tki_strdata(source) : "?";
-    size_t len = source ? source->len : 1;
+    tki_chunkidz(out, source ? tki_strdata(source) : "?", source ? source->len : 1);
+}
+
+int tki_aotline(const tk_State *L, const tki_Frame *ci)
+{
+    const tk_Value *line = L->stack + ci->func + 2;
+    if (tki_clv(L->stack + ci->func)->isc != TKI_AOT)
+        return 0;
+    if (ci->base <= ci->func + 2)
+        return (int)ci->u.line;
+    return line->tag == TKI_TINTEGER ? (int)line->u.i64 : 0;
+}
+
+void tki_chunkidz(char *out, const char *s, size_t len)
+{
     if (*s == '=' || *s == '@') {
         s++;
         len--;
@@ -278,7 +291,7 @@ TKI_COLD static void disproto(tk_State *L, const tki_Proto *p, int depth)
             putf(L, " %d ", TK_A(i));
             putk(L, p, TK_KEY(w));
             break;
-        case TK_OP_TGETF: case TK_OP_TSETF: case TK_OP_SELF:
+        case TK_OP_TGETF: case TK_OP_TGETFC: case TK_OP_TSETF: case TK_OP_SELF:
             putf(L, " %d %d ", TK_A(i), TK_B(i));
             putk(L, p, TK_KEY(w));
             break;
@@ -311,7 +324,7 @@ TKI_COLD static void disproto(tk_State *L, const tki_Proto *p, int depth)
             putf(L, " %d %d ", TK_A(i), TK_B(i));
             putk(L, p, TK_C(i));
             break;
-        case TK_OP_MOV: case TK_OP_KNIL: case TK_OP_UGET: case TK_OP_USET: case TK_OP_RET:
+        case TK_OP_MOV: case TK_OP_COPY: case TK_OP_KNIL: case TK_OP_UGET: case TK_OP_USET: case TK_OP_RET:
         case TK_OP_VARARG: case TK_OP_NEG: case TK_OP_NOT: case TK_OP_LEN:
             putf(L, " %d %d", TK_A(i), TK_B(i));
             break;
@@ -367,7 +380,11 @@ TKI_COLD int tk_getinfo(tk_State *L, int level, const char *what, tk_Debug *ar)
     for (; *what; what++) {
         switch (*what) {
         case 's':
-            if (cl->isc) {
+            if (cl->isc == TKI_AOT) {
+                L->g->aotinfo((const tki_CClosure *)cl, ar);
+                ar->what = "Tork";
+                tki_chunkidz(ar->ssbuf, ar->source, strlen(ar->source));
+            } else if (cl->isc) {
                 ar->source = "=[C]";
                 ar->what = "C";
                 ar->linedefined = -1;
@@ -387,6 +404,8 @@ TKI_COLD int tk_getinfo(tk_State *L, int level, const char *what, tk_Debug *ar)
                 const tki_Proto *p = ((tki_LClosure *)cl)->p;
                 uint32_t pc = (uint32_t)(ci->u.pc - p->code);
                 ar->currentline = tki_getline(p, pc ? pc - 1 : 0);
+            } else if (ci && tki_aotline(L, ci) > 0) {
+                ar->currentline = tki_aotline(L, ci);
             }
             break;
         case 'n':
@@ -396,6 +415,8 @@ TKI_COLD int tk_getinfo(tk_State *L, int level, const char *what, tk_Debug *ar)
         case 'a':
             ar->nparams = cl->isc ? 0 : ((tki_LClosure *)cl)->p->nparams;
             ar->isvararg = (char)(cl->isc || (((tki_LClosure *)cl)->p->flags & TK_PF_VARARG));
+            if (cl->isc == TKI_AOT)
+                L->g->aotinfo((const tki_CClosure *)cl, ar);
             break;
         case 'u':
             ar->nupvals = cl->nupvals;

@@ -14,6 +14,7 @@ need only [Embedding Tork](../embedding/README.md).
 | [Threads, calls and errors](threads.md) | stacks and frames, coroutines, errors |
 | [Bytecode file format](bytecode-format.md) | the `.tkb` format |
 | [Compiler](compiler.md) | the pipeline from source to bytecode |
+| [The repository](repository.md) | core constraints, platforms, testing, source layout, dependency rules |
 
 ## Goals and budgets
 
@@ -21,8 +22,7 @@ need only [Embedding Tork](../embedding/README.md).
 |---|---|
 | Language | Pure C99. Optional `#ifdef` paths for computed-goto dispatch and branch hints. |
 | Core size | Runtime library (no compiler) under 20K lines including the standard library; under 300 KB of machine code on arm64 at `-O2`. |
-| Bare state | `tk_newstate` + libraries opened: under 48 KB of live heap. |
-| Execution, memory, compile | Never worse than a language the benchmark suite compares, on any metric ([Performance](../contributing.md#performance)). |
+| Bare state | `tk_newstate` + libraries opened: about 48 KB of live heap, and about 96 KB taken from the host, because the allocator asks for whole pages. |
 | GC pauses | No single GC step longer than the host's requested budget; the atomic phase scales with live threads and weak tables only. |
 | Load | Bytecode load linear in size, no verification pass. |
 
@@ -45,7 +45,7 @@ libtork/
   src/compiler/           compiler: tkc_*.c
 ```
 
-The full layout is in [Repository layout](../contributing.md#repository-layout).
+The full layout is in [Repository layout](repository.md#repository-layout).
 
 | Target | Contents |
 |---|---|

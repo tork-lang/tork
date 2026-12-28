@@ -18,6 +18,11 @@ score = 0                          // undeclared name: writes the global
 | `let (a, b) = f()` | a call with two results | parity |
 | assignment to an undeclared name | a global write | parity |
 
+`let` fixes what the name holds. A [`struct`](types.md#struct) in a `let` is
+constant as a whole: its properties cannot change either. A table or a class
+instance behind a `let` can still change, but for the
+[constant tables](#constant-tables) below.
+
 ## Constant tables
 
 A `let` whose value is a table literal holds a read-only table: the binding

@@ -212,6 +212,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     switch (node->kind) {
     case TKC_SBLOCK: case TKC_EINTERP: case TKC_ETUPLE: case TKC_EARRAY: {
         const tkc_EList *l = AS(tkc_EList, node);
+        if ((node->kind == TKC_EINTERP || node->kind == TKC_EARRAY) && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         for (i = 0; i < l->n; i++) {
             WALK(l->items[i]);
             if (node->kind == TKC_SBLOCK &&
@@ -233,6 +235,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     }
     case TKC_SASSIGN: {
         const tkc_SAssign *a = AS(tkc_SAssign, node);
+        if (a->h.op == TKC_BCONCAT && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         if (a->h.op != TKC_BNONE && a->nt == 1 && a->nv == 1) {
             const tkc_Node *target = unparen(k, a->targets[0]);
             unsigned assignmentcontext = context | EFFECT_COMPOUND;
@@ -273,6 +277,9 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
     case TKC_ECALL: {
         const tkc_ECall *c = AS(tkc_ECall, node);
         WALK(c->fn);
+        if (c->h.res == TKC_CCTOR && k->a_alloc &&
+            (!c->type || !c->type->decl || !c->type->decl->is_value))
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         if (c->h.res == TKC_CCTOR && c->type && c->type->decl && c->type->decl->fill) {
             e = effect(k, s, EFFECT_DEFAULTS, node, NULL, NULL, context);
             e->callee = c->type->decl->fill;
@@ -310,6 +317,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         break;
     case TKC_EBINARY: {
         const tkc_EBinary *v = AS(tkc_EBinary, node);
+        if (node->op == TKC_BCONCAT && k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         WALK(v->l);
         if (node->op == TKC_BAND || node->op == TKC_BOR || node->op == TKC_BCOALESCE) BRANCH(v->r);
         else {
@@ -331,6 +340,8 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         break;
     case TKC_ETABLE: {
         const tkc_ETable *t = AS(tkc_ETable, node);
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
         for (i = 0; i < t->n; i++) { WALK(t->keys[i]); WALK(t->vals[i]); }
         break;
     }
@@ -416,8 +427,16 @@ static void collect(K *k, Summary *s, const tkc_Node *node, unsigned context, un
         }
         break;
     }
-    case TKC_EOBJ: WALK(AS(tkc_EObj, node)->meta); break;
-    /* Closure creation, literals and declarations do not invoke user code. */
+    case TKC_EOBJ:
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
+        WALK(AS(tkc_EObj, node)->meta);
+        break;
+    case TKC_EFUNC:
+        if (k->a_alloc)
+            kaddsummaryeffect(k, s, k->a_alloc, s->file, node->pos, node->pos);
+        break;
+    /* Other literals and declarations do not invoke user code. */
     default: break;
     }
 #undef WALK
@@ -2968,6 +2987,15 @@ static int compose(K *k, Summary *s, SolveNode *nodes, uint32_t componenthead)
 
 /* Iterative Tarjan discovery, then a reverse-edge worklist inside each SCC.
    Graph traversal never recursively expands Tork calls on the C stack. */
+/* Whether s is one of the n nodes: its graphindex may be from another solve. */
+static int solving(const SolveNode *nodes, uint32_t n, const Summary *s)
+{
+    return s->graphindex && s->graphindex <= n && nodes[s->graphindex - 1].summary == s;
+}
+
+/* Preparing a summary may type a class's field defaults, which solves again
+   from inside. That solve leaves out the summaries being prepared and those
+   that depend on them, for the outer one to finish. */
 void ksolvesummaries(K *k, File *file)
 {
     SolveNode *nodes = NULL;
@@ -2976,13 +3004,14 @@ void ksolvesummaries(K *k, File *file)
     Summary *s;
     SummaryEdge *e;
     File *saved = k->cur;
-    uint32_t n = 0, cap = 0, nedges = 0, i, j, count = 0, clock = 0, top = 0, nframe = 0;
+    uint32_t n = 0, cap = 0, nedges = 0, i, j, count = 0, clock = 0, top = 0, nframe = 0, held = 0;
     uint32_t *stack, *heads, *queue, ncaller = 0;
     if (file->summaries == file->solvedsummaries) return;
     /* The linked list may grow while preparation discovers lexical callees. */
     for (s = file->summaries; s != file->solvedsummaries; s = s->next) {
         kwork(k, KWORK_DEPENDENCY, 1);
         if (s->solved) continue;
+        if (s->preparing) { held++; continue; }
         if (n == cap) {
             cap = cap ? cap * 2 : 16;
             nodes = (SolveNode *)krealloc(k, nodes, cap * sizeof *nodes);
@@ -2997,18 +3026,23 @@ void ksolvesummaries(K *k, File *file)
            summaries. Publish that boundary too, so subsequent calls return
            without repeatedly charging a scan of the completed list. */
         ktouchfile(k, file, file);
-        file->solvedsummaries = file->summaries;
+        if (!held) file->solvedsummaries = file->summaries;
         kfree(k, nodes);
         return;
     }
     for (i = 0; i < n; i++) {
         s = nodes[i].summary;
         k->cur = s->file;
+        j = k->nsolve;
         prepare(k, s);
+        if (j != k->nsolve)
+            for (j = 0; j < n; j++) nodes[j].summary->graphindex = j + 1;
         for (e = s->edges; e; e = e->next) {
             kwork(k, KWORK_DEPENDENCY, 1);
             nedges++;
-            if (e->callee->solved || e->callee->graphindex) continue;
+            if (solving(nodes, n, e->callee)) continue;
+            e->callee->graphindex = 0;
+            if (e->callee->solved || e->callee->preparing) continue;
             if (n == cap) {
                 cap *= 2;
                 nodes = (SolveNode *)krealloc(k, nodes, cap * sizeof *nodes);
@@ -3079,7 +3113,14 @@ void ksolvesummaries(K *k, File *file)
     /* Tarjan emits callees before callers; only cyclic components need to
        revisit a caller when a callee's monotone result grows. */
     for (i = 0; i < count; i++) {
-        uint32_t front = 0, back = 0;
+        uint32_t front = 0, back = 0, wait = 0;
+        for (j = heads[i]; j != UINT32_MAX && !wait; j = nodes[j].nextmember)
+            for (e = nodes[j].summary->edges; e && !wait; e = e->next) {
+                kwork(k, KWORK_DEPENDENCY, 1);
+                wait = !e->callee->solved &&
+                       (!e->callee->graphindex || nodes[e->callee->graphindex - 1].component != i);
+            }
+        if (wait) { held++; continue; }
         for (j = heads[i]; j != UINT32_MAX; j = nodes[j].nextmember) {
             queue[back++] = j;
             nodes[j].queued = 1;
@@ -3106,7 +3147,8 @@ void ksolvesummaries(K *k, File *file)
     kfree(k, callers); kfree(k, frames); kfree(k, queue);
     kfree(k, heads); kfree(k, stack); kfree(k, nodes);
     ktouchfile(k, file, file);
-    file->solvedsummaries = file->summaries;
+    if (!held) file->solvedsummaries = file->summaries;
+    k->nsolve++;
     k->cur = saved;
 }
 

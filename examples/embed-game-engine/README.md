@@ -1,87 +1,63 @@
 # embed-game-engine
 
-A real-time 3D demo host with an in-game live Tork script editor, file-save
-hot-reload, built-in `Vector` userdata bindings, and a pure-C99 Z-buffered 3D
-software rasterizer on SDL3.
-
-It demonstrates:
-
-- **Typed host module with effects.** `Package.tork` points `tork check` to
-  `Engine/types.tork`, declaring `effect WorldWrite` / `effect CameraWrite`
-  and `Engine.Entity` so `scene.tork` is statically checked with zero errors.
-- **Native `Vector` properties.** Entities expose `position`, `rotation`,
-  `scale`, `color` and `name` via tagged userdata (`__index` / `__newindex`)
-  plus `move`, `rotate` and `remove` methods.
-- **In-game live editor & safe hot-reload.** Edit `scene.tork` directly inside
-  the window (or in any external editor) to add meshes, change positions, colors
-  or animation logic while the 3D scene keeps running. Syntax or runtime errors
-  are shown in the status bar without crashing the host.
-- **Headless verification mode.** Pass `--headless [frames]` (or compile with
-  `-DENGINE_HEADLESS` without SDL3) to run deterministic simulation +
-  hot-reload + software rasterization checks in CI and `make examples`.
-- **WebAssembly mode.** Compile the same C99 core with Emscripten (`emcc`) to
-  run the 3D software rasterizer and live Tork hot-reload directly in a browser
-  (powers the live demo on [tork-lang.org](https://tork-lang.org/demo.html)).
-
-## Build and run (interactive 3D + in-game editor, requires SDL3)
-
-Quick start (auto-detects SDL3 via `pkg-config`, falling back to headless mode if absent):
+12,000 cubes, and a Tork script that says where each one goes. The host calls
+the script's `place(i, n, t)` for every cube, every frame, and springs carry the
+cubes there, so a new script turns one shape into the next. Edit the script
+while it runs, or switch the shapes to native code.
 
 ```sh
-./run.sh
+./run.sh                 # SDL3 window with a live editor
+./run.sh --aot           # the same, with the shapes also compiled to native code
+./run.sh --headless      # load, draw and edit every shape, without a window
+./run.sh --wasm          # the web module: engine.js, engine.wasm and shapes.js
 ```
 
-Or manually from the repository root, after `make`:
+Everything is built under `build/`. The window needs SDL3 (`brew install sdl3`),
+and the web module needs Emscripten. `--headless --aot` also checks that native
+code puts every cube exactly where the interpreter puts it.
 
-```sh
-cc -std=c99 -O2 -Ilibtork/include -Ibatteries/math/include \
-  $(pkg-config --cflags sdl3) \
-  examples/embed-game-engine/*.c \
-  build/make/libtork/libtork.a build/make/batteries/libtork_math.a \
-  $(pkg-config --libs sdl3) -lm -o build/make/examples/embed-game-engine
+## In the window
 
-cd examples/embed-game-engine && ../../build/make/examples/embed-game-engine scene.tork
+- Drag to turn, click to throw the cubes outward, use the wheel to zoom.
+  **Space** pauses and **F1** hides the editor.
+- **Run** (`Ctrl+R` or `Cmd+R`) loads the script as it is in the editor, and
+  **Save** also writes the file. A file saved by another editor reloads by itself.
+- **Next** opens the next shape, and **Native** switches between the interpreter
+  and native code (with `--aot`). An edited script runs in the interpreter.
+
+## A shape
+
+A script is a whole program with one public function:
+
+```swift
+import Engine
+import Math
+
+Engine.paint(
+    cube: Vector(1, 0.32, 0.04),
+    glow: Vector(1, 0.86, 0.45),
+    sky: Vector(0.075, 0.062, 0.056)
+)
+
+public func place(
+    _ i: Double, n: Double, t: Double
+) -> Vector {
+    let a = i / n * 6.28319 + t
+    let spot = Vector(Math.cos(a) * 3, 0, Math.sin(a) * 3)
+    return spot
+}
 ```
 
-### Controls
+## What it shows
 
-- **In-game editor (right pane):** click or drag to place/select text;
-  **Shift+Arrows / Shift+Home / Shift+End / Shift+PageUp/Down / Shift+Click**
-  to select (**Option+Arrows** jumps by word, **Cmd+Left/Right** jumps to line
-  start/end); **Cmd/Ctrl+A / C / X / V** for select-all, copy, cut and paste;
-  **Cmd/Ctrl+R** (or `[Run]`) hot-reloads the 3D scene; **Cmd/Ctrl+S** (or
-  `[Save]`) writes `scene.tork` to disk and reloads; click **`[+Cube]`**,
-  **`[+Pyr]`**, **`[+Sphere]`** to append a new `Engine.spawn(...)` call and
-  run immediately; **`[Reset]`** restores the saved file.
-- **3D viewport (left pane):** drag left mouse to orbit camera, scroll wheel to
-  zoom, **WASD / Q / E** to pan/elevate (when viewport is focused), **Space**
-  to pause/resume simulation, **F1** to hide/show the editor pane.
-- **External editing:** saving `scene.tork` in another editor automatically
-  refreshes the in-game buffer and reloads the 3D scene.
-
-## Build and run (headless, no SDL3 required)
-
-```sh
-cc -std=c99 -O2 -DENGINE_HEADLESS -Ilibtork/include -Ibatteries/math/include \
-  examples/embed-game-engine/*.c \
-  build/make/libtork/libtork.a build/make/batteries/libtork_math.a \
-  -lm -o build/make/examples/embed-game-engine-headless
-
-cd examples/embed-game-engine && ../../build/make/examples/embed-game-engine-headless --headless scene.tork
-```
-
-## Build for WebAssembly (requires Emscripten)
-
-Builds `build/make/examples/wasm/engine.js` and `engine.wasm` with no SDL3 or
-WebGL dependency (pure C99 software rasterizer rendered to an HTML5 `<canvas>`):
-
-```sh
-./run.sh --wasm
-```
-
-Pass `--out <dir>` to copy the built `engine.js` and `engine.wasm` artifacts
-into another directory (such as a local checkout of `tork-lang/tork.github.io`):
-
-```sh
-./run.sh --wasm --out ../tork.github.io/demo
-```
+- **A script that can't break the host** (`host.c`). A new script runs in its own
+  state and replaces the old one only after it has placed every cube. An
+  interrupt callback stops one that never ends, and `heap_limit` caps its memory.
+- **A typed host module.** `Engine/types.tork` declares `Engine.paint`, so
+  `tork check` checks the shapes.
+- **Native code behind the same interface.** `run.sh --aot` compiles
+  `Sources/Shapes` with `tork build --aot --emit-header`. The host then calls
+  `tork_gear_place(i, n, t)` as a plain C function that returns a `tka_Vec3`.
+- **One host, three programs.** `world.c` (springs and camera) and `host.c` are
+  shared by the window (`main.c`, `render.c`) and the web page (`web.c`), which
+  draws the cubes with WebGL.

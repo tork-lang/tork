@@ -37,6 +37,7 @@ typedef struct R {
     tkc_TypeInfo *type;     /* type whose member is being resolved */
     uint16_t methoddepth;   /* depth of that member's parameters */
     int staticctx;          /* in a static func (docs/language/variables.md) */
+    int inmutating;         /* in init or a mutating method: self's properties can be assigned */
     int ininit;             /* in init: let properties can be assigned */
     int publics;            /* public declarations seen */
     uint32_t returnpos;     /* a top-level return with values, plus one */
@@ -49,6 +50,7 @@ typedef struct R {
     tkc_TypeQuery **queries; /* sorted, tooling-only annotation expressions */
     int typequery;          /* erased expressions must not create captures */
     int incontract;         /* inside a synthesized --check-contracts block */
+    int in_synth;           /* inside a compiler-synthesized helper (no recursive struct copy) */
 } R;
 
 #define NM(r, i) ((r)->C->names[TKC_N_##i])
@@ -63,6 +65,14 @@ static void rblock(R *r, tkc_Node *b);
 static void rstmts(R *r, tkc_Node *b);
 static void rfunc(R *r, tkc_Func *f);
 static int isexit(const tkc_Node *s);
+static tkc_Node *wrap_struct_copy(R *r, tkc_Node *e, uint32_t pos);
+static tkc_TypeInfo *expr_vtype(R *r, const tkc_Node *e);
+static tkc_TypeInfo *resolve_vtype_name(tkc_Name *tn);
+static int nostructtype(const tkc_Name *tn);
+static int nostruct(const tkc_Node *e);
+static int setsself(const R *r, const tkc_Local *l);
+static void checkchange(R *r, const tkc_Node *obj, uint32_t pos);
+static void checkmutating(R *r, const tkc_Node *obj, tkc_Name *name, uint32_t pos);
 
 /* Bind typeof with the declaration's existing lexical environment. Sorting once
    keeps lookup logarithmic even when a file contains many retained annotations. */
@@ -527,10 +537,13 @@ static tkc_Node *rname(R *r, tkc_EName *e, int assign)
         r->fn == r->main && !r->typequery)
         ERR(r, E1107, e->h.pos, "'%s' is used before its declaration", n->data);
     if (assign) {
-        if (l->flags & (TKC_LF_LET | TKC_LF_TYPE | TKC_LF_FUNC | TKC_LF_IMPORT))
+        if ((l->flags & (TKC_LF_LET | TKC_LF_TYPE | TKC_LF_FUNC | TKC_LF_IMPORT)) && !(r->C->ontype && setsself(r, l))) {
+            if ((l->flags & TKC_LF_SELF) && r->type && r->type->is_value && !r->inmutating)
+                ERR(r, E1184, e->h.pos, "cannot change self: the method is not mutating");
             ERR(r, E1108, e->h.pos, "cannot assign to '%s': it is a %s", n->data,
                 (l->flags & TKC_LF_TYPE) ? "type" : (l->flags & TKC_LF_FUNC) ? "func"
                 : (l->flags & TKC_LF_IMPORT) ? "module import" : "let constant");
+        }
         l->flags |= TKC_LF_ASSIGNED;
     }
     if (l->flags & TKC_LF_GLOBAL) {
@@ -660,6 +673,8 @@ static void rargs(R *r, tkc_ECall *c, tkc_Func *f, uint32_t skip)
         if (f && i + skip < f->nparams)
             tn = f->params[i + skip].b.tname;
         c->args[i] = rexpect(r, c->args[i], tn);
+        if (!nostructtype(tn))
+            c->args[i] = wrap_struct_copy(r, c->args[i], c->args[i]->pos);
     }
 }
 
@@ -698,6 +713,8 @@ static void rctor(R *r, tkc_ECall *c, tkc_TypeInfo *t)
             if (c->labels[j] == label)
                 ERR(r, E1115, c->args[i]->pos, "property '%s' is set twice", label->data);
         c->args[i] = rexpect(r, c->args[i], f->tname);
+        if (!nostructtype(f->tname))
+            c->args[i] = wrap_struct_copy(r, c->args[i], c->args[i]->pos);
     }
 }
 
@@ -738,6 +755,7 @@ static tkc_Node *rcall(R *r, tkc_ECall *c)
         if (c->fn->kind == TKC_EFIELD) {
             /* A method of self called by its bare name, or a static. */
             tkc_Member *m = visiblemember(r, name);
+            checkmutating(r, ((tkc_EField *)(void *)c->fn)->obj, name, fn->pos);
             c->h.res = (c->fn->flags & TKC_NF_SELECT) || (m && isstaticmember(m)) ? TKC_CPLAIN : TKC_CMETHOD;
             rargs(r, c, m && m->f ? m->f : NULL, m && !isstaticmember(m) ? 1 : 0);
             return &c->h;
@@ -772,6 +790,7 @@ static tkc_Node *rcall(R *r, tkc_ECall *c)
         tkc_Node *obj;
         f->obj = obj = rtypeuse(r, f->obj);
         c->h.res = TKC_CMETHOD;
+        checkmutating(r, obj, f->name, f->h.pos);
         if (obj->kind == TKC_EFIELD && submodulefield(r, (const tkc_EField *)(const void *)obj)) {
             c->h.res = TKC_CPLAIN;
         } else if (obj->kind == TKC_ENAME) {
@@ -1001,15 +1020,20 @@ static tkc_Node *rexpr(R *r, tkc_Node *e)
         t->b = rexpr(r, t->b);
         return e;
     }
-    case TKC_EARRAY:
-        rlist(r, (tkc_EList *)(void *)e);
+    case TKC_EARRAY: {
+        tkc_EList *l = (tkc_EList *)(void *)e;
+        rlist(r, l);
+        for (i = 0; i < l->n; i++)
+            l->items[i] = wrap_struct_copy(r, l->items[i], l->items[i]->pos);
         return e;
+    }
     case TKC_ETABLE: {
         tkc_ETable *t = (tkc_ETable *)(void *)e;
         for (i = 0; i < t->n; i++) {
             if (!(t->keys[i]->flags & TKC_NF_FIELDKEY))
                 t->keys[i] = rexpr(r, t->keys[i]);
             t->vals[i] = rexpr(r, t->vals[i]);
+            t->vals[i] = wrap_struct_copy(r, t->vals[i], t->vals[i]->pos);
         }
         return e;
     }
@@ -1186,7 +1210,14 @@ static void rfunc(R *r, tkc_Func *f)
         for (j = 0; j < i; j++)
             if (f->params[j].b.name == pa->b.name)
                 ERR(r, E1122, pa->b.pos, "duplicate parameter '%s'", pa->b.name->data);
-        declare(r, &pa->b, flags);
+        {
+            tkc_Local *pl = declare(r, &pa->b, flags);
+            if (pl) {
+                pl->nostruct = nostructtype(pa->b.tname) ? 2 : 0;
+                pl->vtype = resolve_vtype_name(pa->b.tname);
+                pl->elem_vtype = resolve_vtype_name(pa->b.elem_tname);
+            }
+        }
     }
     if (r->queries) rqueries(r, TKC_ANN_RET, f->pos);
     for (i = 0; i < f->nparams; i++)
@@ -1249,17 +1280,18 @@ static tkc_TypeInfo *newtype(R *r, tkc_SType *s)
     memset(t, 0, sizeof *t);
     t->name = s->name;
     t->kind = s->h.op;
+    t->is_value = s->is_value;
     for (i = 0; i < s->nmem; i++) {
         tkc_Member *m = &s->mems[i];
         if (m->kind == TKC_MINIT && t->hasinit++)
             ERR(r, E1124, m->pos, "a type can have only one init");
         if (m->kind == TKC_MDEINIT) {
-            if (t->kind != TKC_TCLASS)
+            if (t->kind != TKC_TCLASS || t->is_value)
                 ERR(r, E1125, m->pos, "only a class can declare deinit");
             if (t->hasdeinit++)
                 ERR(r, E1126, m->pos, "a class can have only one deinit");
         }
-        if ((m->flags & TKC_MF_OVERRIDE) && t->kind != TKC_TCLASS)
+        if ((m->flags & TKC_MF_OVERRIDE) && (t->kind != TKC_TCLASS || t->is_value))
             ERR(r, E1127, m->pos, "only class methods can override");
         if (m->kind == TKC_MPROP && t->kind == TKC_TENUM && !(m->flags & TKC_MF_STATIC))
             ERR(r, E1128, m->pos, "an enum cannot have stored properties");
@@ -1291,14 +1323,14 @@ static void linktype(R *r, tkc_SType *s)
             continue; /* enum raw type */
         }
         if (l && (l->flags & TKC_LF_TYPE)) {
-            if (t->kind != TKC_TCLASS || l->type->kind != TKC_TCLASS)
+            if (t->kind != TKC_TCLASS || t->is_value || l->type->kind != TKC_TCLASS || l->type->is_value)
                 ERR(r, E1130, et->h.pos, "only a class can inherit, and only from a class");
             if (i != 0)
                 ERR(r, E1131, et->h.pos, "the parent class must come first");
             t->parent = l->type;
             continue;
         }
-        if (t->kind == TKC_TCLASS && i == 0)
+        if (t->kind == TKC_TCLASS && !t->is_value && i == 0)
             t->parentexpr = path; /* resolved later, read at runtime */
     }
     for (p = t->parent, i = 0; p; p = p->parent, i++) {
@@ -1332,6 +1364,7 @@ static void layout(R *r, tkc_TypeInfo *t)
                 k->m->flags |= TKC_MF_CONSTDEF; /* kept in the field template */
             if (t->parent && findmember(t->parent, k->m->name, 0))
                 ERR(r, E1133, k->m->pos, "'%s' is already a property of the parent class", k->m->name->data);
+            k->m->vtype = resolve_vtype_name(k->m->tname);
             t->fields[i++] = k->m;
         }
     t->nfields = n;
@@ -1654,16 +1687,205 @@ static tkc_Func *synthcase(R *r, tkc_TypeInfo *t, tkc_Member *m)
 }
 
 /* Resolves a function the resolver made, outside any type's members. */
+/* ---- Struct value-copy helpers (VM value semantics without VM edits). ---- */
+
+static tkc_TypeInfo *resolve_vtype_name(tkc_Name *tn)
+{
+    if (tn && tn->bound && (tn->bound->flags & TKC_LF_TYPE) && tn->bound->type && tn->bound->type->is_value)
+        return tn->bound->type;
+    return NULL;
+}
+
+
+static tkc_TypeInfo *expr_vtype(R *r, const tkc_Node *e)
+{
+    if (!e)
+        return NULL;
+    if (e->kind == TKC_EPAREN)
+        return expr_vtype(r, ((const tkc_EUnary *)(const void *)e)->e);
+    if (e->kind == TKC_ENAME) {
+        const tkc_Local *l = ((const tkc_EName *)(const void *)e)->local;
+        if (!l)
+            return NULL;
+        if (l->vtype)
+            return l->vtype;
+        if ((l->flags & TKC_LF_SELF) && r->type && r->type->is_value)
+            return r->type;
+        return NULL;
+    }
+    if (e->kind == TKC_ECALL) {
+        const tkc_ECall *c = (const tkc_ECall *)(const void *)e;
+        if (c->h.res == TKC_CCTOR && c->type && c->type->is_value)
+            return c->type;
+        return NULL;
+    }
+    if (e->kind == TKC_EFIELD) {
+        const tkc_EField *f = (const tkc_EField *)(const void *)e;
+        tkc_TypeInfo *ot = expr_vtype(r, f->obj);
+        if (!ot && f->obj && f->obj->kind == TKC_ENAME) {
+            const tkc_Local *ol = ((const tkc_EName *)(const void *)f->obj)->local;
+            if (ol && (ol->flags & TKC_LF_SELF) && r->type)
+                ot = r->type;
+        }
+        if (ot) {
+            tkc_Member *m = findmember(ot, f->name, 0);
+            if (m && m->kind == TKC_MPROP && m->vtype)
+                return m->vtype;
+        }
+        return NULL;
+    }
+    if (e->kind == TKC_EINDEX) {
+        const tkc_EBinary *ix = (const tkc_EBinary *)(const void *)e;
+        if (ix->l && ix->l->kind == TKC_ENAME) {
+            const tkc_Local *l = ((const tkc_EName *)(const void *)ix->l)->local;
+            if (l && l->elem_vtype)
+                return l->elem_vtype;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+/* Whether values of the type named tn are never structs. */
+static int nostructtype(const tkc_Name *tn)
+{
+    const tkc_Local *l;
+    if (tn == NULL)
+        return 0;
+    l = tn->bound;
+    if (l)
+        return (l->flags & TKC_LF_TYPE) && l->type && !l->type->is_value;
+    return !strcmp(tn->data, "Int") || !strcmp(tn->data, "Double") || !strcmp(tn->data, "Bool") ||
+           !strcmp(tn->data, "String");
+}
+
+/* Whether e is never a struct, whatever is assigned later. */
+static int nostruct(const tkc_Node *e)
+{
+    switch (e->kind) {
+    case TKC_ENIL: case TKC_ETRUE: case TKC_EFALSE: case TKC_ENUMBER: case TKC_EINTEGER: case TKC_ESTRING:
+    case TKC_EINTERP: case TKC_EARRAY: case TKC_ETABLE: case TKC_EFUNC: case TKC_EIS:
+        return 1;
+    case TKC_EPAREN:
+        return nostruct(((const tkc_EUnary *)(const void *)e)->e);
+    case TKC_EUNARY:
+        return e->op == TKC_UNOT || (e->op == TKC_UNEG && nostruct(((const tkc_EUnary *)(const void *)e)->e));
+    case TKC_ENAME: {
+        const tkc_Local *l = ((const tkc_EName *)(const void *)e)->local;
+        return l && l->nostruct == 2;
+    }
+    case TKC_EBINARY: {
+        const tkc_EBinary *b = (const tkc_EBinary *)(const void *)e;
+        if (b->h.op >= TKC_BEQ && b->h.op <= TKC_BGE)
+            return 1;
+        return nostruct(b->l) && nostruct(b->r);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* A change inside obj, a struct the compiler knows: an error when it is
+   reached from a constant through structs only (docs/language/types.md#struct). */
+static void checkchange(R *r, const tkc_Node *obj, uint32_t pos)
+{
+    const tkc_Local *l;
+    if (r->in_synth || r->typequery)
+        return;
+    while (expr_vtype(r, obj)) {
+        while (obj->kind == TKC_EPAREN)
+            obj = ((const tkc_EUnary *)(const void *)obj)->e;
+        if (obj->kind == TKC_EFIELD) {
+            /* A let property holds a constant struct. */
+            const tkc_EField *f = (const tkc_EField *)(const void *)obj;
+            tkc_TypeInfo *t = expr_vtype(r, f->obj);
+            const tkc_Member *m;
+            if (t == NULL && f->obj->kind == TKC_ENAME && (l = ((const tkc_EName *)(const void *)f->obj)->local) != NULL &&
+                (l->flags & TKC_LF_SELF))
+                t = r->type;
+            m = t ? findmember(t, f->name, 0) : NULL;
+            if (m && m->kind == TKC_MPROP && (m->flags & TKC_MF_LET) && !r->ininit)
+                ERR(r, E1183, pos, "cannot change '%s': it is a constant struct (copy it with var)", f->name->data);
+            obj = f->obj;
+            continue;
+        }
+        if (obj->kind != TKC_ENAME || (l = ((const tkc_EName *)(const void *)obj)->local) == NULL)
+            return;
+        if (l->flags & TKC_LF_SELF) {
+            if (!r->inmutating)
+                ERR(r, E1184, pos, "cannot change self: the method is not mutating");
+        } else if (l->flags & (TKC_LF_LET | TKC_LF_PARAM)) {
+            ERR(r, E1183, pos, "cannot change '%s': it is a constant struct (copy it with var)", l->name->data);
+        }
+        return;
+    }
+}
+
+/* A call of method name on obj. */
+static void checkmutating(R *r, const tkc_Node *obj, tkc_Name *name, uint32_t pos)
+{
+    tkc_TypeInfo *t = expr_vtype(r, obj);
+    tkc_Member *m = t ? findmember(t, name, 0) : NULL;
+    if (m && m->kind == TKC_MFUNC && (m->flags & TKC_MF_MUTATING))
+        checkchange(r, obj, pos);
+}
+
+/* e, whose value moves to a new home: copied there if it is a struct that
+   something else may still hold (docs/language/types.md#struct). */
+static tkc_Node *wrap_struct_copy(R *r, tkc_Node *e, uint32_t pos)
+{
+    tkc_EUnary *u;
+    if (r->in_synth || r->typequery || r->C->ontype || r->C->onlex || e == NULL)
+        return e; /* tools read the source as written */
+    switch (e->kind) {
+    case TKC_EPAREN: case TKC_EUNARY:
+        u = (tkc_EUnary *)(void *)e;
+        if (e->kind == TKC_EPAREN || e->op == TKC_UFORCE)
+            u->e = wrap_struct_copy(r, u->e, pos);
+        return e;
+    case TKC_ETERNARY: {
+        tkc_ETernary *t = (tkc_ETernary *)(void *)e;
+        t->a = wrap_struct_copy(r, t->a, pos);
+        t->b = wrap_struct_copy(r, t->b, pos);
+        return e;
+    }
+    case TKC_EBINARY: {
+        tkc_EBinary *b = (tkc_EBinary *)(void *)e;
+        if (b->h.op == TKC_BOR || b->h.op == TKC_BCOALESCE)
+            b->l = wrap_struct_copy(r, b->l, pos);
+        if (b->h.op == TKC_BAND || b->h.op == TKC_BOR || b->h.op == TKC_BCOALESCE)
+            b->r = wrap_struct_copy(r, b->r, pos);
+        return e;
+    }
+    case TKC_ENAME: {
+        const tkc_Local *l = ((const tkc_EName *)(const void *)e)->local;
+        if (l && (l->flags & (TKC_LF_CONST | TKC_LF_FUNC | TKC_LF_TYPE | TKC_LF_IMPORT | TKC_LF_PROTOCOL)))
+            return e;
+        break;
+    }
+    case TKC_EFIELD: case TKC_EINDEX:
+        break;
+    default:
+        return e;
+    }
+    u = (tkc_EUnary *)(void *)mknode(r, TKC_EUNARY, pos, sizeof(tkc_EUnary));
+    u->h.op = TKC_UCOPY;
+    u->e = e;
+    return &u->h;
+}
+
 static void rsynth(R *r, tkc_Func *f)
 {
     tkc_TypeInfo *st = r->type;
-    int sc = r->staticctx;
+    int sc = r->staticctx, ss = r->in_synth;
     uint32_t nl = r->nlocals;
     r->type = NULL;
     r->staticctx = 0;
+    r->in_synth = 1;
     rfunc(r, f);
     r->type = st;
     r->staticctx = sc;
+    r->in_synth = ss;
     r->nlocals = nl; /* its locals are not numbered in dumps */
 }
 
@@ -1711,8 +1933,9 @@ static void superdeinit(R *r, tkc_TypeInfo *t, tkc_Func *f)
     body->n++;
 }
 
-static void rmemberfunc(R *r, tkc_TypeInfo *t, tkc_Func *f, int isinit)
+static void rmemberfunc(R *r, tkc_TypeInfo *t, tkc_Func *f, int isinit, int mutating)
 {
+    int im = r->inmutating;
     tkc_TypeInfo *st = r->type;
     uint16_t md = r->methoddepth;
     int sc = r->staticctx, ii = r->ininit;
@@ -1720,12 +1943,14 @@ static void rmemberfunc(R *r, tkc_TypeInfo *t, tkc_Func *f, int isinit)
     r->methoddepth = (uint16_t)(r->depth + 1);
     r->staticctx = (f->flags & TKC_FF_STATIC) != 0;
     r->ininit = isinit;
+    r->inmutating = isinit || mutating;
     f->type = t;
     rfunc(r, f);
     r->type = st;
     r->methoddepth = md;
     r->staticctx = sc;
     r->ininit = ii;
+    r->inmutating = im;
 }
 
 static TKC_NOINLINE void rtypebody(R *r, tkc_SType *s)
@@ -1799,9 +2024,9 @@ static TKC_NOINLINE void rtypebody(R *r, tkc_SType *s)
         case TKC_MSUBSCRIPT:
             if (m->f->nparams != 2)
                 ERR(r, E1138, m->pos, "a subscript has one key");
-            rmemberfunc(r, t, m->f, 0);
+            rmemberfunc(r, t, m->f, 0, (m->flags & TKC_MF_MUTATING) != 0);
             if (m->f2)
-                rmemberfunc(r, t, m->f2, 0);
+                rmemberfunc(r, t, m->f2, 0, 0);
             break;
         case TKC_MCASE:
             if (m->nassoc > 0) {
@@ -1811,10 +2036,12 @@ static TKC_NOINLINE void rtypebody(R *r, tkc_SType *s)
             break;
         case TKC_MDEINIT:
             superdeinit(r, t, m->f);
-            rmemberfunc(r, t, m->f, 0);
+            rmemberfunc(r, t, m->f, 0, (m->flags & TKC_MF_MUTATING) != 0);
             break;
         default:
-            rmemberfunc(r, t, m->f, m->kind == TKC_MINIT);
+            if ((m->flags & TKC_MF_MUTATING) && !t->is_value)
+                ERR(r, E1185, m->pos, "mutating is only for an instance method of a struct");
+            rmemberfunc(r, t, m->f, m->kind == TKC_MINIT, (m->flags & TKC_MF_MUTATING) != 0);
             break;
         }
     }
@@ -1828,8 +2055,15 @@ static TKC_NOINLINE void rconds(R *r, tkc_Cond *c, uint32_t n)
     uint32_t i;
     for (i = 0; i < n; i++) {
         if (c[i].bind) {
+            tkc_TypeInfo *vt;
             c[i].e = rexpect(r, c[i].e, c[i].bind->tname);
-            declare(r, c[i].bind, TKC_LF_LET);
+            vt = resolve_vtype_name(c[i].bind->tname);
+            if (!vt)
+                vt = expr_vtype(r, c[i].e);
+            if (!nostructtype(c[i].bind->tname))
+                c[i].e = wrap_struct_copy(r, c[i].e, c[i].e->pos);
+            if (declare(r, c[i].bind, TKC_LF_LET))
+                c[i].bind->local->vtype = vt;
         } else {
             c[i].e = rexpr(r, c[i].e);
         }
@@ -1968,6 +2202,17 @@ static TKC_NOINLINE void rlocal(R *r, tkc_SLocal *s)
             l = declared(r, &s->targets[i]);
         else
             l = declare(r, &s->targets[i], (s->h.op & TKC_BIND_LET) ? TKC_LF_LET : 0);
+        if (l) {
+            tkc_TypeInfo *vt = resolve_vtype_name(s->targets[i].tname);
+            if (!vt && i < s->nv)
+                vt = expr_vtype(r, s->vals[i]);
+            l->vtype = vt;
+            l->nostruct = nostructtype(s->targets[i].tname) ? 2 :
+                          s->nt == s->nv && nostruct(s->vals[i]) ? ((s->h.op & TKC_BIND_LET) ? 2 : 1) : 0;
+            l->elem_vtype = resolve_vtype_name(s->targets[i].elem_tname);
+        }
+        if (i < s->nv && !nostructtype(s->targets[i].tname))
+            s->vals[i] = wrap_struct_copy(r, s->vals[i], s->vals[i]->pos);
         if ((s->h.op & TKC_BIND_LET) && s->nt == 1 && s->nv == 1 && literal(s->vals[0]) &&
             !(s->h.op & TKC_BIND_ASYNC) && !r->C->keepconst) {
             l->flags |= TKC_LF_CONST;
@@ -2005,15 +2250,52 @@ static void seallit(tkc_Node *e, int self)
     }
 }
 
+/* self can be assigned: the method is a struct's and mutating. */
+static int setsself(const R *r, const tkc_Local *l)
+{
+    return l && (l->flags & TKC_LF_SELF) && r->inmutating && !r->ininit && r->type && r->type->is_value;
+}
+
+/* self = v in a mutating method stores v's properties into self
+   (docs/language/types.md#constants-and-mutating): the statement becomes
+   the block { let new = v; self.p = new.p, for each property p }. */
+static void rsetself(R *r, tkc_SAssign *s)
+{
+    uint32_t i, base = r->C->stktop, pos = s->h.pos;
+    tkc_Name *self = NM(r, SELF), *tmp = tkc_intern(r->C, "(new)", 5);
+    tkc_Node *v = s->vals[0], *b;
+    int ii = r->ininit;
+    tkc_push(r->C, mklet(r, tmp, v));
+    for (i = 0; i < r->type->nfields; i++) {
+        tkc_Name *p = r->type->fields[i]->name;
+        tkc_push(r->C, mkassign(r, field(r, mkname(r, self, pos), p, pos), field(r, mkname(r, tmp, pos), p, pos)));
+    }
+    b = mkblock(r, TKC_SBLOCK, base, pos);
+    memcpy(s, b, sizeof(tkc_EList));
+    r->ininit = 1; /* let properties too */
+    rblock(r, &s->h);
+    r->ininit = ii;
+}
+
 static TKC_NOINLINE void rassign(R *r, tkc_SAssign *s)
 {
     uint32_t i;
-    for (i = 0; i < s->nv; i++)
+    for (i = 0; i < s->nv; i++) {
         s->vals[i] = rexpr(r, s->vals[i]);
+        if (s->h.op == TKC_BNONE)
+            s->vals[i] = wrap_struct_copy(r, s->vals[i], s->vals[i]->pos);
+    }
     for (i = 0; i < s->nt; i++) {
         tkc_Node *t = s->targets[i];
+        uint32_t tpos = t->pos;
         if (t->kind == TKC_ENAME) {
+            tkc_Local *tl;
             s->targets[i] = rname(r, (tkc_EName *)(void *)t, 1);
+            tl = s->targets[i]->kind == TKC_ENAME ? ((tkc_EName *)(void *)s->targets[i])->local : NULL;
+            if (tl && tl->nostruct == 1 && !(s->nt == s->nv && nostruct(s->vals[i])))
+                tl->nostruct = 0;
+            if (tl && (tl->flags & TKC_LF_PARAM) && tl->vtype)
+                ERR(r, E1183, tpos, "cannot change '%s': it is a constant struct (copy it with var)", tl->name->data);
         } else {
             s->targets[i] = rexpr(r, t);
             if (t->kind == TKC_EFIELD) {
@@ -2028,6 +2310,8 @@ static TKC_NOINLINE void rassign(R *r, tkc_SAssign *s)
                 }
             }
         }
+        if (s->targets[i]->kind == TKC_EFIELD)
+            checkchange(r, ((tkc_EField *)(void *)s->targets[i])->obj, tpos);
     }
 }
 
@@ -2159,6 +2443,10 @@ static TKC_NOINLINE void rfor(R *r, tkc_SFor *s)
     mark = scopebegin(r);
     for (i = 0; i < s->nvars; i++)
         declare(r, &s->vars[i], TKC_LF_LET);
+    if ((s->h.op == TKC_FNUM || s->h.op == TKC_FSTRIDE || s->h.op == TKC_FENUM) && s->vars[0].local)
+        s->vars[0].local->nostruct = 2;
+    if (s->h.op == TKC_FARRAY && s->vars[0].local && s->a->kind == TKC_ENAME && ((tkc_EName *)(void *)s->a)->local)
+        s->vars[0].local->vtype = ((tkc_EName *)(void *)s->a)->local->elem_vtype;
     r->loops++;
     rblock(r, s->body);
     r->loops--;
@@ -2177,8 +2465,15 @@ static void rstmt(R *r, tkc_Node *s)
     case TKC_SLOCAL:
         rlocal(r, (tkc_SLocal *)(void *)s);
         break;
-    case TKC_SASSIGN:
-        rassign(r, (tkc_SAssign *)(void *)s);
+    case TKC_SASSIGN: {
+        tkc_SAssign *a = (tkc_SAssign *)(void *)s;
+        if (s->op == TKC_BNONE && a->nt == 1 && a->nv == 1 && !r->C->ontype && a->targets[0]->kind == TKC_ENAME &&
+            ((tkc_EName *)(void *)a->targets[0])->name == NM(r, SELF) &&
+            setsself(r, ((tkc_EName *)(void *)a->targets[0])->name->bound))
+            rsetself(r, a);
+        else
+            rassign(r, a);
+    }
         break;
     case TKC_SBLOCK: /* synthesized: an annotated nonliteral default */
         rblock(r, s);
@@ -2186,6 +2481,8 @@ static void rstmt(R *r, tkc_Node *s)
     case TKC_SEXPR: case TKC_STHROW: {
         tkc_SExpr *x = (tkc_SExpr *)(void *)s;
         x->e = rexpr(r, x->e);
+        if (s->kind == TKC_STHROW)
+            x->e = wrap_struct_copy(r, x->e, x->e->pos);
         break;
     }
     case TKC_SRETURN: {
@@ -2222,6 +2519,16 @@ static void rstmt(R *r, tkc_Node *s)
             l->items[0] = rexpect(r, l->items[0], r->fn->rtype);
         else
             rlist(r, l);
+        for (i = 0; i < l->n; i++) {
+            tkc_Node *ri = l->items[i];
+            if (ri && ri->kind != TKC_ENAME)
+                l->items[i] = wrap_struct_copy(r, ri, ri->pos);
+            else if (ri && ri->kind == TKC_ENAME) {
+                tkc_Local *rl = ((tkc_EName *)(void *)ri)->local;
+                if (rl && (rl->func != r->fn || (rl->flags & (TKC_LF_SELF | TKC_LF_CAPTURED))))
+                    l->items[i] = wrap_struct_copy(r, ri, ri->pos);
+            }
+        }
         if (r->fn == r->main && l->n > 0 && r->returnpos == 0)
             r->returnpos = s->pos + 1;
         if ((r->fn->flags & TKC_FF_INIT) && l->n > 0)

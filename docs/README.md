@@ -4,19 +4,23 @@ Tork is a small, fast, embeddable, dynamically typed scripting language with
 Swift-inspired syntax. It works in two worlds:
 
 - **Hosted.** An application (a game engine, an editor, a server) embeds Tork
-  to run scripts, and decides what they can touch.
-- **Standalone.** Developers write complete programs and command-line tools
-  in Tork and run them with `tork run`.
+  to run scripts — interpreted, bytecode, or ahead-of-time compiled to C99 —
+  and decides what they can touch.
+- **Standalone.** Developers write complete programs, libraries, and
+  command-line tools in Tork, run them with `tork run`, or compile them ahead
+  of time with `tork build --aot` for desktop, mobile, WebAssembly, or
+  portable C99 targets.
 
 Three layers serve both. Each depends only on the layers below it:
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
-│ toolchain   the tork command: run, REPL, build, test, bench,      │
-│             disasm, fmt, lint, check, doc, debug, lsp, packages   │
+│ toolchain   the tork command: run, REPL, build (--bytecode/--aot),│
+│             targets, doctor, kit, test, bench, disasm, fmt, lint, │
+│             check, doc, debug, lsp, packages                      │
 ├───────────────────────────────────────────────────────────────────┤
 │ batteries   optional libraries: Math, Concurrency, Foundation,   │
-│             IO, System, Testing, Logging, Inspect                │
+│ & hosts     IO, System, Testing, Logging, Inspect; torkhost       │
 ├───────────────────────────────────────────────────────────────────┤
 │ libtork     the core: runtime, standard library, task scheduler,  │
 │             compiler (pure C99, no dependencies)                  │
@@ -61,9 +65,10 @@ Website & Playground: [tork-lang.org](https://tork-lang.org). VS Code extension:
 | [Standard library](library/README.md) | the libraries every state can open, and the Task scheduler |
 | [Embedding Tork](embedding/README.md) | libtork, the C API, the sandbox |
 | [The tork command](toolchain/README.md) | REPL, packages, builds, tests, developer tools |
+| [Ahead-of-time C99 compiler](toolchain/aot.md) | `tork build --aot`, `struct` packed arrays, C host bindings, multi-target kits & hybrid hot reload |
 | [Batteries](batteries/README.md) | Math, Concurrency, Foundation, IO, System, Testing, Logging, Inspect |
 | [Runtime design](internals/README.md) | how the runtime and the compiler work |
-| [Contributing](contributing.md) | rules, building, testing, performance, repository layout |
+| [The repository](internals/repository.md) | core constraints, platforms, testing, source layout |
 
 ## File types
 

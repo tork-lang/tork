@@ -11,6 +11,9 @@
 #include "tork_compile.h"
 #include "../cli/cli.h"
 #include "../check/check.h"
+#include "../aot/aot.h"
+#include "../aot/aot_backend.h"
+#include "../target/target.h"
 #include "symmap.h"
 
 #define MAXT 64      /* targets, and products */
@@ -20,6 +23,7 @@
 typedef struct Target {
     char name[NAMELEN];
     int kind;                       /* 'x' executable, 'l' library, 't' test */
+    int mode;                       /* 0 = default (.aot), 'a' = .aot, 'h' = .hybrid */
     int ndeps;
     char deps[MAXD][NAMELEN];
 } Target;
@@ -207,8 +211,37 @@ static int readmanifest(tk_State *L)
                 : strcmp(kind, "test") == 0 ? 't' : 0;
         if (t->kind == 0)
             return fail("unknown target kind .%s (target %s)", kind, t->name);
-        if (!names(L, tk_gettop(L), 3, t->deps, &t->ndeps))
-            return fail("the dependencies of target %s must be a list of names%s", t->name, "");
+        {
+            int top = tk_gettop(L);
+            int mode_slot = 4;
+            t->mode = 0;
+            t->ndeps = 0;
+            tk_rawgeti(L, top, 3);
+            if (tk_type(L, -1) == TK_TSTRING) {
+                /* dependencies: omitted, slot 3 is mode: .aot | .hybrid */
+                tk_pop(L, 1);
+                mode_slot = 3;
+            } else {
+                tk_pop(L, 1);
+                if (!names(L, top, 3, t->deps, &t->ndeps))
+                    return fail("the dependencies of target %s must be a list of names%s", t->name, "");
+            }
+            tk_rawgeti(L, top, mode_slot);
+            if (!tk_isnil(L, -1)) {
+                char mstr[NAMELEN];
+                tk_pop(L, 1);
+                if (!strfield(L, top, mode_slot, mstr, sizeof mstr))
+                    return fail("target %s mode must be .aot or .hybrid%s", t->name, "");
+                if (strcmp(mstr, "aot") == 0)
+                    t->mode = 'a';
+                else if (strcmp(mstr, "hybrid") == 0)
+                    t->mode = 'h';
+                else
+                    return fail("unknown target mode .%s (target %s; expected .aot or .hybrid)", mstr, t->name);
+            } else {
+                tk_pop(L, 1);
+            }
+        }
         if (findtarget(t->name) != NULL)
             return fail("two targets are named %s%s", t->name, "");
         pkg->nt++;
@@ -1485,17 +1518,135 @@ static int buildfile(const char *file, const char *out, const BuildOpt *fb)
     return ok ? 0 : 1;
 }
 
+/* Whether a flag only affects AOT builds; with --target and --emit-c, which
+   turn them on, these are all of them. */
+static int aot_only_flag(const char *arg)
+{
+    static const char *const names[] = {"--release", "--modding", "--kind", "--cc", "--backend", "--extern-header",
+                                        "--no-specialize", "--interrupts", "--shards", "--no-cache", "--keep-c"};
+    size_t i, n = strcspn(arg, "=");
+    for (i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strlen(names[i]) == n && strncmp(arg, names[i], n) == 0)
+            return 1;
+    return 0;
+}
+
 int cmd_build(int argc, char **argv)
 {
-    const char *file = NULL, *out = NULL;
-    int i, status = 0;
+    const char *file = NULL, *out = NULL, *aot_flag = NULL;
+    int i, status = 0, aot = 0;
     BuildOpt fb;
+    AotBuildOpt aopt;
     memset(&fb, 0, sizeof fb);
+    memset(&aopt, 0, sizeof aopt);
     fb.level = 1;
+    aopt.interrupts = 1;
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--bytecode") == 0)
             continue;
-        if (strcmp(argv[i], "--c-array") == 0)
+        if (aot_flag == NULL && aot_only_flag(argv[i]))
+            aot_flag = argv[i];
+        if (strcmp(argv[i], "--aot") == 0)
+            aot = 1;
+        else if (strcmp(argv[i], "--emit-c") == 0 && i + 1 < argc) {
+            aot = 1;
+            aopt.emit_c = argv[++i];
+        } else if (strcmp(argv[i], "--keep-c") == 0) {
+            aopt.keep_c = 1;
+        } else if (strcmp(argv[i], "--interrupts=on") == 0) {
+            aopt.interrupts = 1;
+        } else if (strcmp(argv[i], "--interrupts=off") == 0) {
+            aopt.interrupts = 0;
+        } else if (strcmp(argv[i], "--no-specialize") == 0) {
+            aopt.no_specialize = 1;
+        } else if (strcmp(argv[i], "--report=alloc") == 0) {
+            aot = 1;
+            aopt.report_alloc = 1;
+        } else if (strncmp(argv[i], "--report=", 9) == 0) {
+            fprintf(stderr, "tork build: invalid --report '%s' (expected alloc)\n", argv[i] + 9);
+            return 2;
+        } else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) {
+            const char *rv = argv[++i];
+            if (strcmp(rv, "alloc") != 0) {
+                fprintf(stderr, "tork build: invalid --report '%s' (expected alloc)\n", rv);
+                return 2;
+            }
+            aot = 1;
+            aopt.report_alloc = 1;
+        } else if (strcmp(argv[i], "--extern-header") == 0 && i + 1 < argc) {
+            aopt.extern_header = argv[++i];
+        } else if (strcmp(argv[i], "--emit-header") == 0 && i + 1 < argc) {
+            aot = 1;
+            aopt.emit_header = argv[++i];
+        } else if (strncmp(argv[i], "--kind=", 7) == 0) {
+            TorkBuildKind k;
+            if (!tork_kind_parse(argv[i] + 7, &k)) {
+                fprintf(stderr, "tork build: invalid --kind '%s' (expected exe, lib, shared, xcframework, web, or c-project)\n", argv[i] + 7);
+                return 2;
+            }
+            aopt.kind = (int)k;
+            aopt.kind_lib = (k == TORK_KIND_LIB || k == TORK_KIND_SHARED || k == TORK_KIND_XCFRAMEWORK);
+        } else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) {
+            TorkBuildKind k;
+            const char *ks = argv[++i];
+            if (!tork_kind_parse(ks, &k)) {
+                fprintf(stderr, "tork build: invalid --kind '%s' (expected exe, lib, shared, xcframework, web, or c-project)\n", ks);
+                return 2;
+            }
+            aopt.kind = (int)k;
+            aopt.kind_lib = (k == TORK_KIND_LIB || k == TORK_KIND_SHARED || k == TORK_KIND_XCFRAMEWORK);
+        } else if (strncmp(argv[i], "--backend=", 10) == 0) {
+            if (!argv[i][10]) {
+                fprintf(stderr, "tork build: --backend requires a backend name (e.g. c)\n");
+                return 2;
+            }
+            aopt.backend = argv[i] + 10;
+        } else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            aopt.backend = argv[++i];
+        } else if (strncmp(argv[i], "--cc=", 5) == 0) {
+            if (!argv[i][5]) {
+                fprintf(stderr, "tork build: --cc requires a compiler name or path\n");
+                return 2;
+            }
+            aopt.cc = argv[i] + 5;
+        } else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) {
+            aopt.cc = argv[++i];
+        } else if (strncmp(argv[i], "--target=", 9) == 0) {
+            aot = 1;
+            aopt.target = argv[i] + 9;
+        } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+            aot = 1;
+            aopt.target = argv[++i];
+        } else if (strcmp(argv[i], "--debug") == 0) {
+            aopt.release = 0;
+        } else if (strcmp(argv[i], "--release") == 0) {
+            aopt.release = 1;
+            fb.level = 2;
+        } else if (strcmp(argv[i], "--modding") == 0) {
+            aopt.modding = 1;
+        } else if (strcmp(argv[i], "--shards=auto") == 0) {
+            aopt.shards = 0;
+        } else if (strncmp(argv[i], "--shards=", 9) == 0) {
+            int n = atoi(argv[i] + 9);
+            if (n <= 0) {
+                fprintf(stderr, "tork build: invalid --shards '%s' (expected auto or positive integer)\n", argv[i] + 9);
+                return 2;
+            }
+            aopt.shards = n;
+        } else if (strcmp(argv[i], "--shards") == 0 && i + 1 < argc) {
+            const char *s = argv[++i];
+            if (strcmp(s, "auto") == 0) aopt.shards = 0;
+            else {
+                int n = atoi(s);
+                if (n <= 0) {
+                    fprintf(stderr, "tork build: invalid --shards '%s' (expected auto or positive integer)\n", s);
+                    return 2;
+                }
+                aopt.shards = n;
+            }
+        } else if (strcmp(argv[i], "--no-cache") == 0) {
+            aopt.no_cache = 1;
+        } else if (strcmp(argv[i], "--c-array") == 0)
             fb.carray = 1;
         else if (strcmp(argv[i], "--strip") == 0)
             fb.strip = 1;
@@ -1527,17 +1678,42 @@ int cmd_build(int argc, char **argv)
         } else if (strcmp(argv[i], "-O") == 0 && i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '2' &&
                    argv[i + 1][1] == 0)
             fb.level = argv[++i][0] - '0';
+        else if (strncmp(argv[i], "-O", 2) == 0 && argv[i][2] >= '0' && argv[i][2] <= '2' && argv[i][3] == 0)
+            fb.level = argv[i][2] - '0';
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
             out = argv[++i];
         else if (argv[i][0] != '-' && file == NULL)
             file = argv[i];
         else {
             fprintf(stderr,
-                    "usage: tork build [--bytecode] [--c-array] [-O level] [--strip] [--mangle[=safe|strict]]\n"
-                    "                  [--keep-symbols file] [--symbol-map file] [--profile seed|auto]\n"
-                    "                  [--profile-out header] [--encrypt] [file.tork] [-o out]\n");
+                    "usage: tork build [--bytecode | --aot [--emit-c dir] [--keep-c]] [--c-array] [-O level]\n"
+                    "                  [--strip] [--mangle[=safe|strict]] [--keep-symbols file] [--symbol-map file]\n"
+                    "                  [--profile seed|auto] [--profile-out header] [--encrypt] [file.tork] [-o out]\n");
             return 2;
         }
+    }
+    if (!aot && aot_flag != NULL) {
+        fprintf(stderr, "tork build: %.*s requires --aot\n", (int)strcspn(aot_flag, "="), aot_flag);
+        return 2;
+    }
+    if (aot && aopt.backend != NULL && !aot_backend_find(aopt.backend)) {
+        uint32_t bi, nb = 0;
+        const AotBackend *const *all = aot_backends_all(&nb);
+        fprintf(stderr, "tork build: unknown --backend '%s' (available:", aopt.backend);
+        for (bi = 0; bi < nb; bi++)
+            fprintf(stderr, "%s %s", bi ? "," : "", all[bi]->name);
+        fprintf(stderr, ")\n");
+        return 2;
+    }
+    if (aot) {
+        if (fb.carray || fb.has_profile || fb.encrypt) {
+            fprintf(stderr, "tork build: --aot cannot be combined with --c-array, --profile, or --encrypt\n");
+            return 2;
+        }
+        aopt.optimize = fb.level;
+        aopt.strip = fb.strip;
+        if (file != NULL)
+            return aot_build_file(file, out, &aopt);
     }
     if (fb.encrypt && !fb.has_profile) {
         fprintf(stderr, "tork build: --encrypt requires --profile <seed|auto>\n");
@@ -1553,6 +1729,25 @@ int cmd_build(int argc, char **argv)
         return 1;
     if (out == NULL)
         out = ".build";
+    if (aot) {
+        aopt.nhybrid_targets = 0;
+        for (i = 0; i < pkg->nt && aopt.nhybrid_targets < 64; i++) {
+            if (pkg->t[i].mode == 'h')
+                aopt.hybrid_targets[aopt.nhybrid_targets++] = pkg->t[i].name;
+        }
+        for (i = 0; i < pkg->np; i++) {
+            Buf b = {0};
+            char product[NAMELEN];
+            if (!pkg_bundle_ex(pkg->p[i].name, NULL, &fb, NULL, &b, product, sizeof product)) {
+                status = 1;
+                continue;
+            }
+            if (aot_build_bundle(product, b.p, b.n, out, &aopt) != 0)
+                status = 1;
+            buf_free(&b);
+        }
+        return status;
+    }
     if (!cli_mkdirs(out)) {
         fprintf(stderr, "tork: cannot create %s\n", out);
         return 1;

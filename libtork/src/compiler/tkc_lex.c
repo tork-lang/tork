@@ -38,7 +38,7 @@ static const char *const toknames[TKC_NTOKENS] = {
     "default", "deinit", "do", "else", "enum", "extension", "false", "for",
     "func", "guard", "if", "import", "in", "init", "is", "let", "nil",
     "override", "prefix", "private", "protocol", "public", "repeat", "return",
-    "self", "static", "subscript", "super", "switch", "throw",
+    "self", "static", "struct", "subscript", "super", "switch", "throw",
     "true", "try", "typealias", "var", "where", "while",
     "+", "-", "*", "/", "~/", "%", "^", "..", "#", "==", "!=", "<", "<=", ">",
     ">=", "&&", "||", "!", "??", "?", "?.", ".", "...", "..<", "=", "+=",

@@ -59,7 +59,8 @@ evidence and operation failures follow the [checker contract](check.md#diagnosti
 | `NamingConvention` | a declared name that breaks Tork's naming (see below); never a use, so names from dynamic modules are not reported |
 | `EmptyCatch` | a `catch` whose body is empty and holds no comment saying why (`try?` is the way to ignore an error on purpose) |
 | `UnusedParameter` | off by default. A parameter never read, unless its name starts with `_`, it is `self`, the function is an operator or an `override`, a method of a type that conforms to a protocol declaring a method of that name, or a closure written as a call argument |
-| `PreferForIn` | `for i in 1...#xs` (or `1..<#xs + 1`) whose body only reads `xs[i]`, with `xs` a name the body does not assign and no `break` or `return` in the body: write `for x in xs` |
+| `PreferForIn` | `for i in 1...#xs` (or `1..<#xs + 1`) whose body only reads `xs[i]` (a write to `xs[i].x` or a `mutating` call changes it), with `xs` a name the body does not assign and no `break` or `return` in the body: write `for x in xs` |
+| `AllocInLoop` | off by default. A heap allocation directly inside a `for`, `while` or `repeat` loop: table or array literal, string concatenation (`..`, `..=`) or interpolation, closure or nested `func`, or `class` (not `struct`) constructor (adding a `consider 'struct'` hint when all fields are scalar/struct) |
 
 `UnusedResult` (`W1001`) is a checker-backed rule available through
 `tork check` and the language server. It reports a call statement that

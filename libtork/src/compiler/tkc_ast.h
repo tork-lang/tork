@@ -87,7 +87,8 @@ typedef struct tkc_Node {
 } tkc_Node;
 
 /* Unary operators. */
-enum { TKC_UNEG, TKC_UNOT, TKC_ULEN, TKC_UTRY, TKC_UTRYQ, TKC_UAWAIT, TKC_UFORCE };
+enum { TKC_UNEG, TKC_UNOT, TKC_ULEN, TKC_UTRY, TKC_UTRYQ, TKC_UAWAIT, TKC_UFORCE,
+       TKC_UCOPY /* resolver: the value moves to a new home, copied if a struct */ };
 
 /* Binary operators. 0 in SASSIGN means plain `=`. */
 enum {
@@ -179,6 +180,7 @@ typedef struct tkc_EType { tkc_Node h; tkc_Node *path; } tkc_EType;
 typedef struct tkc_Bind {
     tkc_Name *name;
     tkc_Name *tname;
+    tkc_Name *elem_tname;       /* [T]: simple element type name for struct value-copy */
     struct tkc_Type *ty;        /* its annotation, with the type hook set (docs/toolchain/check.md) */
     uint32_t pos;
     struct tkc_Local *local;
@@ -336,6 +338,7 @@ enum { TKC_MPROP, TKC_MFUNC, TKC_MINIT, TKC_MDEINIT, TKC_MOP, TKC_MSUBSCRIPT, TK
 #define TKC_MF_OVERRIDE 4
 #define TKC_MF_PREFIX 8
 #define TKC_MF_CONSTDEF 16  /* property: its default is a literal, kept in the field template */
+#define TKC_MF_MUTATING 64  /* struct method: changes self (docs/language/types.md#struct) */
 #define TKC_MF_PRIVATE 32   /* private: only the type's own methods use it (docs/language/types.md#private-members) */
 
 typedef struct tkc_Member {
@@ -352,6 +355,7 @@ typedef struct tkc_Member {
     uint32_t nassoc;            /* TKC_MCASE: associated values */
     tkc_Name **labels;          /* TKC_MCASE: their labels (entries may be NULL) */
     struct tkc_TypeInfo *owner;
+    struct tkc_TypeInfo *vtype; /* property's struct value type, if any */
 } tkc_Member;
 
 typedef struct tkc_SType {
@@ -369,6 +373,7 @@ typedef struct tkc_SType {
     tkc_Func *index;            /* __index looking in the type before the subscript getter */
     tkc_Node *target;
     struct tkc_SType *nextctor; /* module types whose constructor waits for the end of the module */
+    uint8_t is_value;           /* struct: flat fixed-layout value type */
 } tkc_SType;
 
 typedef struct tkc_SImport {
@@ -551,6 +556,8 @@ typedef struct tkc_Local {
     struct tkc_Local *shadow;   /* the binding this one hides */
     tkc_Func *func;             /* the function it belongs to */
     struct tkc_TypeInfo *type;  /* TKC_LF_TYPE */
+    struct tkc_TypeInfo *vtype; /* local/param statically known to hold a struct value */
+    struct tkc_TypeInfo *elem_vtype; /* local/param statically known to hold [Struct] */
     union {
         tkc_Node *konst;        /* TKC_LF_CONST: let literal */
         tkc_SImport *import;    /* TKC_LF_IMPORT: alias declaration, or NULL for root */
@@ -562,7 +569,7 @@ typedef struct tkc_Local {
     uint32_t id;                /* declaration order, for dumps */
     int16_t reg;                /* code generation: its register, or -1 */
     uint8_t sealend;            /* a module-level let literal, read-only once the module's top level ends */
-    uint8_t pad;
+    uint8_t nostruct;           /* never holds a struct: 1 so far (cleared by an assignment), 2 by its declaration */
 } tkc_Local;
 
 typedef struct tkc_MemberLink {
@@ -588,6 +595,7 @@ typedef struct tkc_TypeInfo {
     uint8_t escapes;                /* used as a value, not only called or read from */
     uint8_t ispublic;
     uint8_t needfields;             /* keeps __fields (docs/language/types.md) */
+    uint8_t is_value;               /* struct: flat fixed-layout value type */
 } tkc_TypeInfo;
 
 /* Parses a chunk into its main function. */

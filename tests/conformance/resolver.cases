@@ -32,7 +32,7 @@ main vararg
   var x#1 = 1
   func f#2
     body params a#3
-      let x#4 = a#3
+      let x#4 = (copy a#3)
       let g#5 = (fn 1)
         fn 1 expr upvals x#4
           return (+ x#4^0 @y)
@@ -119,7 +119,7 @@ main vararg
     static let prop zero = 0
     init init
       body method params self#3 hp#4
-        set (. self#3 hp) = hp#4
+        set (. self#3 hp) = (copy hp#4)
     func hit
       body method params self#5 d#6
         set (. self#5 hp) -= d#6
@@ -183,12 +183,12 @@ main vararg
     body params xs#3 upvals limit#1
       for i#4 in range excl 0 limit#1^0
       for i#5 in stride excl 0 10 2
-      guard let v#6 = xs#3
+      guard let v#6 = (copy xs#3)
       else
         return
       switch v#6
       case .ring(let r#7), .disc(let r#7) where (> r#7 0)
-        (call.plain @print r#7)
+        (call.plain @print (copy r#7))
       default
         break
       repeat
@@ -277,11 +277,11 @@ func f(_ x: Double) {
 main vararg
   func f#1
     body params x#2
-      guard let y#3 = x#2
+      guard let y#3 = (copy x#2)
       else
-        (call.plain @print @y)
+        (call.plain @print (copy @y))
         return
-      (call.plain @print y#3)
+      (call.plain @print (copy y#3))
 
 === override is required
 class A { func m() { } }
@@ -460,3 +460,86 @@ import Foundation.JSON
 let JSON = 1
 --- error
 2:5: 'JSON' is already declared at line 1
+
+=== changing a constant struct
+struct P { var x: Double = 0.0 }
+let p = P()
+p.x = 1.0
+--- error
+3:1: cannot change 'p': it is a constant struct (copy it with var)
+
+=== changing a struct parameter
+struct P { var x: Double = 0.0 }
+func f(_ p: P) { p.x = 1.0 }
+--- error
+2:18: cannot change 'p': it is a constant struct (copy it with var)
+
+=== changing the variable of a loop over structs
+struct P { var x: Double = 0.0 }
+func f(_ xs: [P]) { for p in xs { p.x = 1.0 } }
+--- error
+2:35: cannot change 'p': it is a constant struct (copy it with var)
+
+=== a mutating method of a constant struct
+struct P { var x: Double = 0.0
+    mutating func move() { self.x += 1.0 } }
+let p = P()
+p.move()
+--- error
+4:1: cannot change 'p': it is a constant struct (copy it with var)
+
+=== a method that changes self is mutating
+struct P { var x: Double = 0.0
+    func move() { x += 1.0 } }
+--- error
+2:19: cannot change self: the method is not mutating
+
+=== mutating outside a struct
+class C { var x: Double = 0.0
+    mutating func move() { self.x += 1.0 } }
+--- error
+2:5: mutating is only for an instance method of a struct
+
+=== changing a let property of a struct through a path
+struct P { var x: Double = 0.0 }
+struct Q { let p: P = P() }
+var q = Q()
+q.p.x = 1.0
+--- error
+4:1: cannot change 'p': it is a constant struct (copy it with var)
+
+=== a mutating method in an extension of a class
+class C { var x: Double = 0.0 }
+extension C { mutating func move() { self.x += 1.0 } }
+--- error
+2:15: mutating is only for an instance method of a struct
+
+=== a static mutating requirement
+protocol M { static mutating func move() }
+--- error
+1:14: mutating is only for an instance method of a struct
+
+=== self outside a mutating method
+struct P { var x: Double = 0.0
+    func reset() { self = P() } }
+--- error
+2:20: cannot change self: the method is not mutating
+
+=== replacing self in a mutating method
+struct P { var x: Double = 0.0
+    mutating func reset() { self = P() } }
+protocol M { mutating func reset() }
+--- ok
+ok
+
+=== a copy of a constant struct can change
+struct P { var x: Double = 0.0
+    init(_ x: Double) { self.x = x }
+    mutating func move() { x += 1.0 } }
+func f(_ p: P) {
+    var p = p
+    p.move()
+    p.x = 2.0
+}
+--- ok
+ok

@@ -1164,6 +1164,7 @@ Class *mkclass(K *k, File *f, const tkc_SType *s)
     c->name = natom(k, s->name);
     c->kind = s->h.op == TKC_TENUM ? C_ENUM : s->h.op == TKC_TPROTOCOL ? C_PROTOCOL : C_CLASS;
     c->native = (uint8_t)f->isdefs;
+    c->is_value = s->is_value;
     c->file = f;
     c->pos = s->b.pos;
     c->decl = s;
@@ -1475,6 +1476,59 @@ void cfill(K *k, Class *c)
         }
         if (c->ctor == NULL)
             c->ctor = memberwise(k, c);
+    }
+    if (c->is_value) {
+        uint32_t vi;
+        if (c->parent != NULL || c->openparent)
+            kerror(k, E1175, c->pos, "'struct %s' cannot inherit from a superclass", c->name->s);
+        if (c->hassub)
+            kerror(k, E1175, c->pos, "'struct %s' cannot declare a subscript", c->name->s);
+        for (vi = 0; vi < s->nmem; vi++) {
+            if (s->mems[vi].kind == TKC_MDEINIT)
+                kerror(k, E1175, s->mems[vi].pos, "'struct %s' cannot declare deinit", c->name->s);
+        }
+        for (vi = 0; vi < c->nmem; vi++) {
+            Mem *m = &c->mems[vi];
+            Ty *ft;
+            if (m->kind != M_PROP)
+                continue;
+            ft = m->t ? tresolve(k, m->t) : NULL;
+            if (!ft)
+                continue;
+            if (ft->k == K_NUMBER || ft->k == K_INT || ft->k == K_BOOL || ft->k == K_VECTOR)
+                continue;
+            if (ft->k == K_CLASS && ft->u.cls.c && ft->u.cls.c->is_value) {
+                /* Check for direct or indirect value-type cycle. */
+                Class *cur = ft->u.cls.c;
+                Class *stack[32];
+                uint32_t sp = 0, step = 0;
+                int cyclic = (cur == c);
+                if (!cyclic)
+                    stack[sp++] = cur;
+                while (!cyclic && sp > 0 && step < 256) {
+                    Class *top = stack[--sp];
+                    uint32_t fi;
+                    step++;
+                    if (top->filled) {
+                        for (fi = 0; fi < top->nmem; fi++) {
+                            Ty *nt;
+                            if (top->mems[fi].kind != M_PROP || !top->mems[fi].t) continue;
+                            nt = tresolve(k, top->mems[fi].t);
+                            if (nt && nt->k == K_CLASS && nt->u.cls.c && nt->u.cls.c->is_value) {
+                                if (nt->u.cls.c == c) { cyclic = 1; break; }
+                                if (sp < 32) stack[sp++] = nt->u.cls.c;
+                            }
+                        }
+                    }
+                }
+                if (cyclic)
+                    kerror(k, E1175, m->pos, "'struct %s' cannot recursively contain itself", c->name->s);
+                continue;
+            }
+            kerror(k, E1175, m->pos,
+                   "'struct %s' property '%s' must be Double, Int, Bool, Vector, or another struct",
+                   c->name->s, m->name ? m->name->s : "");
+        }
     }
     gpop(k, mark);
     k->cur = saved;

@@ -12,7 +12,7 @@ This specification covers four additions to Tork's toolchain and packaging:
 
 All four live in the toolchain and `ontype` parser hook (`C->ontype != NULL`),
 adding **zero bytes** to `libtork`'s runtime (`size_runtime`) and **zero runtime
-overhead** in default release builds (R1).
+overhead** in default release builds.
 
 ---
 
@@ -246,9 +246,9 @@ func applyPoison(_ target: Entity?) {
 
 ---
 
-## 7. Milestones & Verification (R1, R2, R3)
+## 7. Milestones & Verification
 
-1. **M0 — Docs First (R3):** Update `docs/language/functions.md`,
+1. **M0 — Docs First:** Update `docs/language/functions.md`,
    `docs/language/type-annotations.md`, `docs/toolchain/packages.md`, and
    `docs/toolchain/check.md`.
 2. **M1 — Agent Skill:** Add `skills/tork/SKILL.md` + `skills/tork/references/`
@@ -266,5 +266,5 @@ func applyPoison(_ target: Entity?) {
      allocations when `C->ontype == NULL` and identical bytecode)
    - Focused tests in `tests/toolchain/check.py` and `tests/toolchain/lint_repo.py`
    - `python3 tests/libtork/dist.py` (all 21 amalgamation configs)
-   - Companion benchmark suite (`tork-lang/tork-benchmarks`: `size_runtime <= 250.8 KB`
-     vs Luau `250.9 KB`, `tork check` overhead <3% on unannotated code)
+   - Companion benchmark suite (`tork-lang/tork-benchmarks`: `size_runtime`
+     unchanged, `tork check` overhead <3% on unannotated code)

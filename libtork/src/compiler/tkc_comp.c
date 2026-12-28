@@ -67,7 +67,7 @@ void *tkc_arenaslow(tkc_C *C, size_t size)
     C->ap = (char *)(ch + 1) + size;
     C->aend = (char *)ch + n;
     /* Chunks grow by half of what is held, so the last one wastes little;
-       the front end's peak memory is gated (docs/contributing.md). */
+       the front end's peak memory matters. */
     C->arenabytes += n;
     C->nextchunk = C->arenabytes / 2;
     if (C->nextchunk < CHUNKMIN)

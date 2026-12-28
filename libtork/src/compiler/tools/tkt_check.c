@@ -1241,6 +1241,59 @@ static Ty *fieldobj(K *k, const tkc_EField *f)
     return objty(k, f->obj);
 }
 
+/* The type of a name or a path of properties, NULL where it is not plain. */
+static Ty *pathtype(K *k, const tkc_Node *e, Mem **m)
+{
+    *m = NULL;
+    while (e->kind == TKC_EPAREN)
+        e = CAS(tkc_EUnary, e)->e;
+    if (e->kind == TKC_ENAME && CAS(tkc_EName, e)->local)
+        return tresolve(k, tnonnil(k, localty(k, CAS(tkc_EName, e)->local)));
+    if (e->kind == TKC_EFIELD) {
+        Ty *t = pathtype(k, CAS(tkc_EField, e)->obj, m);
+        *m = NULL;
+        if (t && (t->k == K_CLASS || t->k == K_TYPEOBJ))
+            *m = cmember(k, t->u.cls.c, natom(k, CAS(tkc_EField, e)->name), t->k == K_TYPEOBJ);
+        return *m ? tresolve(k, tnonnil(k, (*m)->t)) : NULL;
+    }
+    return NULL;
+}
+
+/* obj is about to change: an error if it is a constant struct, or part of
+   one (docs/language/types.md#constants-and-mutating). A mutating call may
+   reach it through a protocol. */
+static void checkconstant(K *k, const tkc_Node *obj, uint32_t pos, int call)
+{
+    for (;; call = 0) {
+        const tkc_Name *name = NULL;
+        Mem *m;
+        Ty *t = pathtype(k, obj, &m);
+        if (t == NULL || t->k != K_CLASS || !(t->u.cls.c->is_value || (call && t->u.cls.c->kind == C_PROTOCOL)))
+            return;
+        while (obj->kind == TKC_EPAREN)
+            obj = CAS(tkc_EUnary, obj)->e;
+        if (obj->kind == TKC_ENAME) {
+            const tkc_Local *l = CAS(tkc_EName, obj)->local;
+            if ((l->flags & (TKC_LF_LET | TKC_LF_PARAM)) && !(l->flags & TKC_LF_SELF))
+                name = l->name;
+        } else if (m && m->let && !(k->fn && k->fn->init)) {
+            name = CAS(tkc_EField, obj)->name;
+        }
+        if (name) {
+            kerror(k, E1183, pos, "cannot change '%s': it is a constant struct (copy it with var)", name->data);
+            return;
+        }
+        if (obj->kind != TKC_EFIELD)
+            return;
+        obj = CAS(tkc_EField, obj)->obj;
+    }
+}
+
+static int mutates(const Mem *m)
+{
+    return m && m->kind == M_METHOD && m->m && m->m->kind == TKC_MFUNC && (m->m->flags & TKC_MF_MUTATING);
+}
+
 static Ty *exfield(K *k, const tkc_EField *f, int write)
 {
     Ty *ot, *t;
@@ -3254,6 +3307,10 @@ static TList excall(K *k, const tkc_ECall *c, Ty *want)
                 if (edge) edgeeffects(k, edge, types, objects, 2);
             }
         }
+        if (cl->ctor == NULL) { /* the default of one of cl's own properties: only its type is needed yet */
+            evalargs(k, &a);
+            return one(k, constructorinstance(k, cl, want));
+        }
         if (memberwiseof(cl))
             return memberwisecall(k, cl, c, want);
         return applyfn(k, constructorsig(k, cl, constructorinstance(k, cl, want)), &a, 1, c, want);
@@ -3328,6 +3385,8 @@ static TList excall(K *k, const tkc_ECall *c, Ty *want)
                 ot = tnonnil(k, ot);
             ft = member(k, ot, natom(k, f->name), fpos(k, f), 0, &m, &fl);
             recmember(k, f, ft, m, fl);
+            if (mutates(m))
+                checkconstant(k, f->obj, fpos(k, f), 1);
             a.self = ot;
             a.selfobject = receiverobject;
             if (f->obj->kind == TKC_ENAME && f->obj->res == TKC_RGLOBAL && k->replglobals &&
@@ -5583,6 +5642,8 @@ static void assignto(K *k, const tkc_Node *t, Ty *v, uint32_t vpos, const void *
             if (m && m->kind == M_PROP && m->let &&
                 !(k->fn && k->fn->init && k->fn->cls && rot->k == K_CLASS && cdescends(k->fn->cls, rot->u.cls.c)))
                 kerror(k, E1032, f->h.pos, "'%s' is a let property of '%s'", name->s, TS(ot));
+            else if (m && m->kind == M_PROP)
+                checkconstant(k, f->obj, fpos(k, f), 0);
         }
         if (ot->k == K_TABLE && ot->u.tab->open && fl && !tsub(k, v, fl->t)) {
             fl->t = tunion2(k, fl->t, twiden(k, v));
@@ -7136,8 +7197,13 @@ static void conformance(K *k, Class *c)
             if (impl == NULL && !c->openparent)
                 kerror(k, E1037, c->pos, "'%s' does not implement '%s' of protocol '%s'", c->name->s, req->name->s,
                        p->name->s);
-            else if (impl && (req->kind == M_METHOD || req->kind == M_STATIC))
+            else if (impl && (req->kind == M_METHOD || req->kind == M_STATIC)) {
                 checkoverrideattrs(k, impl, req, p->name->s);
+                if (mutates(impl) && !mutates(req))
+                    kerrorrel(k, E1182, impl->pos, req->file, req->pos, TKT_RELATED_DECLARED,
+                              "'%s' cannot be 'mutating' because '%s.%s' is not", impl->name->s, p->name->s,
+                              req->name->s);
+            }
         }
     }
     if (c->parent) {
@@ -7315,12 +7381,23 @@ static void checkfnattrs(K *k, File *f)
             if (s->effects & SUMMARY_SUSPENDS)
                 kerror(k, E1177, s->decl->pos, "'%s' is '@pure' and cannot suspend", fname);
             if (s->hosteffects.n > 0) {
-                File *evf = s->hosteffectfile ? s->hosteffectfile[0] : s->file;
-                uint32_t evp = s->hosteffectpos ? s->hosteffectpos[0] : s->decl->pos;
-                uint32_t pos = s->hosteffecthere && s->hosteffecthere[0] ? s->hosteffecthere[0] : s->decl->pos;
-                kerrorrel(k, E1177, pos, evf, evp, TKT_RELATED_CAUSE,
-                          "'%s' is '@pure' and cannot perform effect '%s'", fname, s->hosteffects.v[0]->s);
-            } else if (s->effects & SUMMARY_CALLS_IMPURE) {
+                uint32_t hi;
+                int nonalloc = -1;
+                for (hi = 0; hi < s->hosteffects.n; hi++) {
+                    if (s->hosteffects.v[hi] != k->a_alloc) {
+                        nonalloc = (int)hi;
+                        break;
+                    }
+                }
+                if (nonalloc >= 0) {
+                    File *evf = s->hosteffectfile ? s->hosteffectfile[nonalloc] : s->file;
+                    uint32_t evp = s->hosteffectpos ? s->hosteffectpos[nonalloc] : s->decl->pos;
+                    uint32_t pos = s->hosteffecthere && s->hosteffecthere[nonalloc] ? s->hosteffecthere[nonalloc] : s->decl->pos;
+                    kerrorrel(k, E1177, pos, evf, evp, TKT_RELATED_CAUSE,
+                              "'%s' is '@pure' and cannot perform effect '%s'", fname, s->hosteffects.v[nonalloc]->s);
+                }
+            }
+            if (s->effects & SUMMARY_CALLS_IMPURE) {
                 if (s->impurename)
                     kerror(k, E1177, s->impurepos ? s->impurepos : s->decl->pos,
                            "'%s' is '@pure' and cannot call non-'@pure' function '%s'", fname, s->impurename->s);
@@ -7555,6 +7632,7 @@ tkt_Checker *tkt_checker(const tkt_CheckHost *host)
     k->a_buffer = ATOM(k, "__buffermethods");
     k->a_void = ATOM(k, "Void");
     k->a_tablemethods = ATOM(k, "__tablemethods");
+    k->a_alloc = ATOM(k, "Alloc");
     loadstd(k);
     k->jmp = NULL;
     return k;
@@ -8240,6 +8318,127 @@ static const char *reftype(K *k, const Ref *r, int known, char *buf, size_t cap)
     return s;
 }
 
+static void struct_size_align(K *k, const Class *c, int depth, uint32_t *out_sz, uint32_t *out_al)
+{
+    uint32_t off = 0, maxal = 1, i;
+    if (!c || depth > 16) {
+        *out_sz = 8;
+        *out_al = 8;
+        return;
+    }
+    for (i = 0; i < c->nmem; i++) {
+        const Mem *m = &c->mems[i];
+        Ty *mt;
+        uint32_t fsz = 8, fal = 8;
+        if (m->kind != M_PROP)
+            continue;
+        mt = tresolve(k, m->t);
+        if (mt->k == K_NUMBER) { fsz = 8; fal = 8; }
+        else if (mt->k == K_INT) { fsz = 8; fal = 8; }
+        else if (mt->k == K_BOOL) { fsz = 4; fal = 4; }
+        else if (mt->k == K_VECTOR) { fsz = 12; fal = 4; }
+        else if (mt->k == K_CLASS && mt->u.cls.c && mt->u.cls.c->is_value)
+            struct_size_align(k, mt->u.cls.c, depth + 1, &fsz, &fal);
+        if (fal > 1)
+            off = (off + fal - 1u) & ~(fal - 1u);
+        off += fsz;
+        if (fal > maxal)
+            maxal = fal;
+    }
+    if (off == 0)
+        off = 4;
+    if (maxal > 1)
+        off = (off + maxal - 1u) & ~(maxal - 1u);
+    *out_sz = off;
+    *out_al = maxal;
+}
+
+static int hover_class_subclassed(K *k, const Class *target)
+{
+    File *f;
+    for (f = k->files; f; f = f->next) {
+        uint32_t i;
+        if (f->dead || !f->types)
+            continue;
+        for (i = 0; i <= f->tmask; i++) {
+            TypeDef *td;
+            for (td = f->types[i]; td; td = td->next) {
+                if (td->cls && td->cls != target && td->cls->parent == target)
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int hover_class_struct_eligible(K *k, const Class *c)
+{
+    uint32_t i, nprops = 0;
+    if (!c || c->kind != C_CLASS || c->is_value || c->native || c->parent || c->openparent ||
+        c->hassub || c->ngen > 0 || !c->filled)
+        return 0;
+    if (c->decl) {
+        for (i = 0; i < c->decl->nmem; i++) {
+            if (c->decl->mems[i].kind == TKC_MDEINIT || c->decl->mems[i].kind == TKC_MSUBSCRIPT)
+                return 0;
+        }
+    }
+    if (hover_class_subclassed(k, c))
+        return 0;
+    for (i = 0; i < c->nmem; i++) {
+        const Mem *m = &c->mems[i];
+        Ty *mt;
+        if (m->kind != M_PROP)
+            continue;
+        nprops++;
+        mt = tresolve(k, m->t);
+        if (!(mt->k == K_NUMBER || mt->k == K_INT || mt->k == K_BOOL || mt->k == K_VECTOR ||
+              (mt->k == K_CLASS && mt->u.cls.c && mt->u.cls.c->is_value)))
+            return 0;
+    }
+    return nprops > 0;
+}
+
+static char *hover_detail(K *k, const Ref *r)
+{
+    Ty *rt = tresolve(k, r->t ? r->t : TY_ANY);
+    char dbuf[256];
+    if ((rt->k == K_CLASS || rt->k == K_TYPEOBJ) && rt->u.cls.c && rt->u.cls.c->kind == C_CLASS) {
+        const Class *c = rt->u.cls.c;
+        if (c->is_value) {
+            uint32_t sz = 0, al = 1;
+            struct_size_align(k, c, 0, &sz, &al);
+            if (sz > 64)
+                snprintf(dbuf, sizeof dbuf, "struct (value type, %u B — large; copied by value on assign/call)", (unsigned)sz);
+            else
+                snprintf(dbuf, sizeof dbuf, "struct (value type, %u B, stack-allocated in AOT)", (unsigned)sz);
+            return dupstr(dbuf);
+        }
+        if (!c->native) {
+            if (hover_class_struct_eligible(k, c))
+                return dupstr("class (heap reference — all fields are scalar; consider `struct`)");
+            return dupstr("class (heap reference)");
+        }
+    } else if (rt->k == K_FUNC && rt->u.fn && rt->u.fn->declfunc) {
+        const Summary *s = (const Summary *)pget(&k->summaries, rt->u.fn->declfunc);
+        if (s && s->solved) {
+            uint32_t hi;
+            int has_alloc = 0;
+            for (hi = 0; hi < s->hosteffects.n; hi++) {
+                if (s->hosteffects.v[hi] == k->a_alloc) {
+                    has_alloc = 1;
+                    break;
+                }
+            }
+            if (has_alloc)
+                return dupstr("inferred: allocates (Alloc)");
+            if (!s->bodyunknown && (s->effects & SUMMARY_UNKNOWN_CALL) == 0)
+                return dupstr("inferred: zero-alloc");
+        }
+    }
+    return NULL;
+}
+
 int tkt_infoat(tkt_Checker *k, const char *chunkname, uint32_t pos, tkt_Info *out)
 {
     File *f = findfile(k, chunkname);
@@ -8258,6 +8457,7 @@ int tkt_infoat(tkt_Checker *k, const char *chunkname, uint32_t pos, tkt_Info *ou
     if (best == NULL || (type = reftype(k, best, 0, buf, sizeof buf)) == NULL)
         return 0;
     out->type = dupstr(type);
+    out->detail = hover_detail(k, best);
     out->start = best->pos;
     out->end = best->end;
     if (best->deffile) {
@@ -8356,7 +8556,7 @@ static int classtoken(Ty *t)
     switch (t->u.cls.c->kind) {
     case C_ENUM: return TKT_TOKENUM;
     case C_PROTOCOL: return TKT_TOKINTERFACE;
-    default: return TKT_TOKCLASS;
+    default: return t->u.cls.c->is_value ? TKT_TOKSTRUCT : TKT_TOKCLASS;
     }
 }
 
@@ -9254,7 +9454,7 @@ static void complete(tkt_Checker *k, const char *chunkname, const char *src, uin
         "as", "async", "await", "break", "case", "catch", "class", "continue", "default", "deinit", "do",
         "effect", "else", "enum", "extension", "false", "for", "func", "guard", "if", "import", "in", "init", "is",
         "let", "nil", "override", "prefix", "private", "protocol", "public", "repeat", "return", "self",
-        "static", "subscript", "super", "switch", "throw", "true", "try", "typealias", "var",
+        "static", "struct", "subscript", "super", "switch", "throw", "true", "try", "typealias", "var",
         "where", "while"
     };
     static const char *const attrs[][2] = {

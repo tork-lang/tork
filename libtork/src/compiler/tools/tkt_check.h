@@ -351,6 +351,7 @@ struct Class {
     uint8_t filled;             /* members are known */
     uint8_t hassub;             /* a subscript: unknown fields read as Any */
     uint8_t openparent;         /* a parent known only at runtime: the same */
+    uint8_t is_value;           /* struct: flat fixed-layout value type */
     Class *parent;
     uint32_t nproto;
     Class **protos;
@@ -666,6 +667,7 @@ struct tkt_Checker {
     PMap fns;                   /* tkc_Func -> Fn */
     PMap summaries;             /* tkc_Func -> file-owned Summary, never a Fn */
     PMap summarycalls;          /* resolved call expression -> SummaryEdge */
+    uint32_t nsolve;            /* effect solves finished: tells one that another ran inside it */
     Alias *aliases;
     ObjectView *objectviews;
     const void *lastobject;
@@ -684,7 +686,7 @@ struct tkt_Checker {
     uint8_t strict;             /* --effects=strict */
     uint32_t polls;             /* work units since the last cancellation poll */
     Fn *appliedfn;
-    Atom *a_self, *a_init, *a_string, *a_vector, *a_buffer, *a_void, *a_tablemethods;
+    Atom *a_self, *a_init, *a_string, *a_vector, *a_buffer, *a_void, *a_tablemethods, *a_alloc;
     Narrow *nar;
     uint32_t nnar, capnar;
     FnCtx *fn;

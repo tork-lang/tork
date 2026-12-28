@@ -67,7 +67,7 @@ static int modifier(int t)
 {
     switch (t) {
     case TKC_PUBLIC: case TKC_PRIVATE: case TKC_STATIC: case TKC_OVERRIDE: case TKC_PREFIX:
-    case TKC_ASYNC: case TKC_LET: case TKC_VAR: case TKC_FUNC: case TKC_CLASS:
+    case TKC_ASYNC: case TKC_LET: case TKC_VAR: case TKC_FUNC: case TKC_CLASS: case TKC_STRUCT:
     case TKC_ENUM: case TKC_PROTOCOL: case TKC_EXTENSION: case TKC_TYPEALIAS: case TKC_CASE:
     case TKC_INIT: case TKC_DEINIT: case TKC_SUBSCRIPT:
         return 1;
@@ -273,8 +273,9 @@ int tkt_symbols(const char *src, size_t len, void (*each)(void *ud, const tkt_Sy
         case TKC_STYPE: {
             const tkc_SType *x = (const tkc_SType *)(const void *)s;
             static const int kinds[] = {TKT_SYMCLASS, TKT_SYMENUM, TKT_SYMEXTENSION, TKT_SYMPROTOCOL};
+            int knd = (x->h.op == TKC_TCLASS && x->is_value) ? TKT_SYMSTRUCT : kinds[x->h.op];
             uint32_t at = nameat(&S, x->b.pos);
-            emit(&E, kinds[x->h.op], 0, at, at, 0);
+            emit(&E, knd, 0, at, at, 0);
             members(&E, x);
             break;
         }

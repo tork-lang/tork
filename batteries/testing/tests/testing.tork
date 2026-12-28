@@ -88,6 +88,9 @@ test("new expectations") { () async in
     expectNotEqual(1, 2)
     expectNil(nil)
     expectNotNil(42)
+    struct Point { var x: Double = 1.0 }
+    expectEqual([Point()], [Point()])
+    expectNotEqual([Point()], [Point(x: 2)])
     expectApproximatelyEqual(0.1 + 0.2, 0.3, 1e-12)
     expectEqual(expectNoThrow({ 7 }), 7)
     let err = await expectThrowsAsync({ () async in

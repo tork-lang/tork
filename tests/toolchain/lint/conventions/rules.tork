@@ -57,6 +57,7 @@ for i in 1...#items { print(items[i]) }
 for i in 1...#items { items[i] = 0 }   // writes items
 for i in 1...#items { print(items[i + 1]) }   // i is not only an index
 for i in 1...#items { if items[i] > 1 { break } }   // stops early
+for i in 1...#items { items[i].x += 1 }   // changes an element
 
 read_file()
 print(shape, MAX_SIZE, JSON, area(w: 1, h: 2), narrow(w: 1, h: 2), same(1), Hidden())

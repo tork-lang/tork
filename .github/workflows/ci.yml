@@ -35,6 +35,9 @@ jobs:
       - name: Run full test suite
         run: make test
 
+      - name: Run AOT test suite
+        run: make -j3 test-aot
+
   macos:
     name: macOS (arm64 + x64 cross)
     runs-on: macos-latest
@@ -46,6 +49,9 @@ jobs:
 
       - name: Run full test suite
         run: make test
+
+      - name: Run AOT test suite
+        run: make -j3 test-aot
 
       - name: Build arm64 and cross-compile x64 with CMake
         run: |

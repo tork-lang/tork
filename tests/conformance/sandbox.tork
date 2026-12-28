@@ -74,3 +74,9 @@ check(fails({ getMetatable("").__index.evil = 1 }).firstRange(of: "attempt to mo
 if Buffer != nil {
     check(fails({ getMetatable(Buffer(count: 1)).__index.evil = 1 }).firstRange(of: "attempt to modify a readonly table") != nil, true, "Buffer metatable __index is frozen")
 }
+
+// A builtin's result as another call's last argument, and as a tail call.
+func root(_ x: Double) -> Double { return Math.sqrt(x) }
+func rootText(_ x: Double) -> String { return String.format("%.3f", Math.sqrt(x)) }
+check(rootText(16), "4.000", "a Math result as the last argument")
+check(root(9) + Math.max(2, Math.sqrt(49)), 10, "a Math result returned and nested")

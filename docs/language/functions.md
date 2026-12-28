@@ -22,6 +22,10 @@ func bounds() -> (Double, Double) { return (lo, hi) }      // multiple returns
 | `return (a, b)` or `return a, b`, `-> (A, B)` | multiple return values; tuples are never values | parity |
 | single-expression body (any one expression, a call included) | `return expr` | parity |
 
+A parameter can be reassigned inside the function. One that is a
+[`struct`](types.md#struct) is a copy of the argument and constant (`E1183`):
+`var p = p` makes one to change.
+
 ## Argument labels
 
 A labeled argument goes to the parameter with that label, so a parameter with

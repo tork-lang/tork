@@ -1,30 +1,9 @@
-# Contributing
+# The repository
 
-How Tork is built, tested and measured, and the rules every change follows.
+What the core may use, where it runs, how it is tested, and how the source is laid
+out. The [README](../../README.md#build-and-run) says how to build it.
 
-## Rules
-
-1. **Never worse than the compared languages.** Tork is small, fast and
-   economical. No benchmark of the benchmark suite may show Tork worse than a
-   language it compares on any metric (time, memory, GC, compiler, loader,
-   state, size); see [Performance](#performance). Performance is built in
-   from the start: there is no "optimize later".
-2. **Few, useful tests.** Every test must be able to catch a plausible, real
-   bug. No tests of trivial functions, getters or private helpers, no
-   one-test-per-opcode or per-function, no snapshot tests of large outputs.
-   Extend an existing conformance script before adding a file.
-3. **The docs come first.** These pages describe Tork as it is built. A
-   change to the language, the runtime, the C API or a tool is agreed with
-   the project owner and written into the relevant page before the code
-   changes. Git history keeps the reasons.
-4. **Original code only.** Tork is written from zero. No other
-   implementation's source, identifiers, comments, opcode sets, encodings,
-   file formats or constant tables are copied or translated, and none is
-   compiled or linked into Tork.
-5. **Generated files go under `build/`.** Builds, tests, benchmarks and tools
-   write only under the root `build/` folder (`build/make/<layer>`,
-   `build/cmake`, `build/dist`, `build/bench`, ...). Deleting `build/`
-   removes all of it.
+## Core constraints
 
 The core is pure C99 with the C standard library only: no platform calls,
 threads, new I/O, mutable static state, or compiler extension without an
@@ -47,18 +26,11 @@ cross-compile with Clang), **Linux** (x64, arm64 with GCC), and **Windows**
 stays portable C99 and runs under WebAssembly (wasm32), exercised by the
 Playground at [tork-lang.org](https://tork-lang.org).
 
-## Building
-
-```
-make                                  # every layer, output in build/make/
-cmake -S . -B build/cmake && cmake --build build/cmake
-make dist                             # the amalgamation: build/dist/tork.c and tork.h
-```
-
 ## Testing
 
 ```
-make test                             # everything below
+make test                             # everything in the list below
+make test-aot                         # the ahead-of-time compiler against the VM
 make fuzz                             # fuzz the compiler front end
 ```
 
@@ -80,32 +52,6 @@ make fuzz                             # fuzz the compiler front end
 - every configuration of the amalgamation, each checked to build and to
   shrink when a part is left out;
 - the examples (`make examples`).
-
-## Website and companion repositories
-
-The website and WebAssembly Playground live at [tork-lang.org](https://tork-lang.org)
-in the companion repository [tork-lang/tork.github.io](https://github.com/tork-lang/tork.github.io).
-The VS Code extension lives in [tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode).
-
-## Performance
-
-The companion benchmark suite,
-[tork-lang/tork-benchmarks](https://github.com/tork-lang/tork-benchmarks),
-measures Tork against other languages on workloads that each run for at least
-100 ms (fib, loops, method calls, object allocation, arrays, maps, strings,
-binary-trees, n-body, spectral-norm, fannkuch, JSON, coroutines, tasks, the
-batteries) and on the C round trip, the front end, the type checker and the
-language server. Each metric is the median of at least 15 runs with its
-run-to-run noise; a change that makes any gated metric worse than a compared
-language beyond the noise fails. The suite stands on its own: it finds Tork
-through `TORK_ROOT`, and nothing in Tork reads from it.
-
-A change must also preserve or improve Tork's own performance against the
-previous revision. Keep equivalent programs and build settings, alternate
-the old and new measurements, and apply the same sample counts and noise
-rules. Deterministic footprint increases are regressions. Passing against
-Luau does not replace this comparison, and diagnostic improvements do not
-replace the official gates.
 
 ## Repository layout
 
@@ -129,9 +75,14 @@ tork/
 │   ├── io/  system/  testing/  foundation/  math/  concurrency/  logging/  inspect/
 │   └── tools/                  embeds each battery's Tork sources as bytecode
 │
+├── hosts/
+│   └── torkhost/               host library that combines AOT modules and reloadable VM modules
+│
 ├── toolchain/                  the tork command
 │   ├── cli/                    run, build, test, bench, disasm, require
 │   ├── repl/  fmt/  lint/  doc/  debug/  check/  lsp/  package/
+│   ├── aot/                    ahead-of-time compiler: typed IR, backends/, runtime/
+│   └── target/                 target profiles, kits and packaging
 │
 ├── tests/
 │   ├── conformance/            one .tork file per language feature or library
@@ -140,7 +91,7 @@ tork/
 │   ├── toolchain/              CLI, REPL, build and formatter tests
 │   └── fuzz/                   compiler front-end fuzzer
 │
-├── examples/                   embed-c, embed-game, embed-game-engine, cli-tool
+├── examples/                   embed-c, embed-game, embed-game-engine, embed-gear-swarm, embed-obby, cli-tool
 ├── skills/tork/                bundled coding-agent skill
 ├── scripts/                    CLI installer scripts (install.sh, install.ps1)
 ├── docs/                       this documentation

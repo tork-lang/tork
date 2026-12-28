@@ -97,6 +97,8 @@ static int t_appendcontents(tk_State *L)
         tki_resize(L, t, (uint32_t)(n + m), tki_nodecap(t));
     for (i = 0; i < m; i++) {
         tk_Value v = *tki_tgetnum(o, i + 1);
+        if (tki_valisstruct(&v))
+            tki_settab(&v, tki_copystruct(L, tki_tabv(&v)));
         setnum(L, t, n + 1 + i, &v);
     }
     return 0;
@@ -237,6 +239,11 @@ static int t_unpack(tk_State *L)
     } else {
         for (; i <= e; i++)
             *L->top++ = *tki_tgetnum(t, i);
+    }
+    for (i = 1; i <= (int)n; i++) {
+        tk_Value *v = L->top - i;
+        if (tki_valisstruct(v))
+            tki_settab(v, tki_copystruct(L, tki_tabv(v)));
     }
     return (int)n;
 }
@@ -444,6 +451,7 @@ static TKI_NOINLINE tki_Table *slice(tk_State *L, tki_Table *t, int first, int l
         tki_barriert(L->g, c, &c->array[j]);
     }
     c->acount = m;
+    tki_ownstructs(L, c);
     return c;
 }
 
@@ -494,6 +502,8 @@ static int t_array(tk_State *L)
             t->array[i] = v;
         t->acount = (uint32_t)n;
         tki_barriert(L->g, t, &v);
+        if (tki_valisstruct(&v))
+            tki_ownstructs(L, t);
     }
     pushtab(L, t);
     return 1;
@@ -579,6 +589,11 @@ static int t_copy(tk_State *L)
     if (t->meta)
         tki_barrierobj(L->g, &c->h, &t->meta->h);
     c->flags = t->flags & TKI_TF_ABSENT;
+    if (tki_isstruct(t)) {
+        c->h.gcbits |= TKI_TYPEDOBJ;
+        c->flags |= TKI_TF_STRUCT;
+    }
+    tki_ownstructs(L, c);
     pushtab(L, c);
     return 1;
 }
@@ -597,6 +612,8 @@ static int t_lookup(tk_State *L)
     tkL_checktype(L, 1, TK_TTABLE);
     tk_settop(L, 2);
     type = tk_rawget(L, 1);
+    if (tki_valisstruct(L->top - 1))
+        tki_settab(L->top - 1, tki_copystruct(L, tki_tabv(L->top - 1)));
     tk_pushboolean(L, type != TK_TNIL);
     return 2;
 }
@@ -604,7 +621,11 @@ static int t_rawnext(tk_State *L)
 {
     tkL_checktype(L, 1, TK_TTABLE);
     tk_settop(L, 2);
-    return tk_next(L, 1) ? 2 : 0;
+    if (!tk_next(L, 1))
+        return 0;
+    if (tki_valisstruct(L->top - 1))
+        tki_settab(L->top - 1, tki_copystruct(L, tki_tabv(L->top - 1)));
+    return 2;
 }
 static int t_entries(tk_State *L)
 {

@@ -228,6 +228,13 @@ typedef struct tki_Node {
 #define TKI_TF_READONLY 0x01
 #define TKI_TF_SAFEENV 0x02
 #define TKI_TF_ABSENT 0xFC
+/* On an instance (TKI_TYPEDOBJ) the SAFEENV bit means a struct: an instance
+   is never an environment. */
+#define TKI_TF_STRUCT TKI_TF_SAFEENV
+/* Nested structs a copy or a comparison follows, within the C stack. */
+#define TKI_MAXSTRUCTDEPTH 200
+#define tki_valisstruct(v) ((v)->tag == TKI_TTABLE && tki_isstruct(tki_tabv(v)))
+#define tki_isstruct(t) (((t)->h.gcbits & TKI_TYPEDOBJ) && ((t)->flags & TKI_TF_STRUCT))
 
 typedef struct tki_Table {
     tki_Obj h;
@@ -405,7 +412,7 @@ typedef struct tki_ProtoDebug {
    by reference holds a TKI_TUPVAL value pointing to its box. */
 #define TKI_CLOSUREHEAD \
     tki_Obj h; \
-    uint8_t isc; \
+    uint8_t isc;    /* a C function; TKI_AOT: one compiled from Tork */ \
     uint8_t nupvals; \
     uint16_t pad;   /* C: TKI_CL_*, set on the first call */ \
     struct tki_Table *env; \
@@ -430,6 +437,7 @@ typedef struct tki_CClosure {
 } tki_CClosure;
 
 #define TKI_NOLINES 0xFFFFFFFFu
+#define TKI_AOT 2
 
 /* A C closure's pad: whether its name lists labels (docs/embedding/c-api.md). */
 #define TKI_CL_INORDER 1

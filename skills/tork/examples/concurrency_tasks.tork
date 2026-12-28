@@ -1,0 +1,45 @@
+// Structured concurrency: async/await, async let, Task, TaskGroup, and Channel.
+
+import Concurrency
+
+func computeDouble(_ x: Double) async -> Double {
+    await Task.yield()
+    return x * 2.0
+}
+
+let worker = Task { () async in
+    // Parallel child work with async let.
+    async let a = computeDouble(10.0)
+    async let b = computeDouble(15.0)
+    let sum = (await a) + (await b)
+    assert(sum == 50.0)
+
+    // Structured fan-out with TaskGroup.
+    let groupTotal = try await Concurrency.withTaskGroup { (group) async in
+        for n in 1...4 {
+            group.addTask({ () async in await computeDouble(n) })
+        }
+        var acc = 0.0
+        while true {
+            let next = try await group.next()
+            if next == nil { break }
+            acc += next
+        }
+        return acc
+    }
+    assert(groupTotal == 20.0)
+
+    // Bounded Channel between producer and consumer tasks.
+    let ch = Concurrency.Channel(2)
+    let _ = Task { () async in
+        try await ch.send(10)
+        try await ch.send(20)
+        ch.close()
+    }
+    let first = try await ch.receive()
+    let second = try await ch.receive()
+    let closed = try await ch.receive()
+    assert(first == 10 && second == 20 && closed == nil)
+}
+
+let _ = worker

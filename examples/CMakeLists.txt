@@ -1,4 +1,4 @@
-# The C hosts of the examples (docs/contributing.md); `make test` also runs them.
+# The C hosts of the examples (docs/internals/repository.md); `make test` also runs them.
 foreach(example embed-c embed-game)
   file(GLOB src ${CMAKE_CURRENT_SOURCE_DIR}/${example}/*.c)
   add_executable(${example} ${src})
@@ -42,6 +42,7 @@ endforeach()
 
 add_test(NAME example_embed_c COMMAND embed-c ${CMAKE_CURRENT_SOURCE_DIR}/embed-c/script.tork)
 add_test(NAME example_embed_game COMMAND embed-game ${CMAKE_CURRENT_SOURCE_DIR}/embed-game/game.tork)
-add_test(NAME example_embed_game_engine COMMAND embed-game-engine --headless ${CMAKE_CURRENT_SOURCE_DIR}/embed-game-engine/scene.tork)
+file(GLOB engine_shapes ${CMAKE_CURRENT_SOURCE_DIR}/embed-game-engine/Sources/Shapes/*.tork)
+add_test(NAME example_embed_game_engine COMMAND embed-game-engine --headless ${engine_shapes})
 add_test(NAME example_embed_gear_swarm COMMAND embed-gear-swarm --headless ${CMAKE_CURRENT_SOURCE_DIR}/embed-gear-swarm/swarm.tork)
 add_test(NAME example_embed_obby COMMAND embed-obby --headless ${CMAKE_CURRENT_SOURCE_DIR}/embed-obby/obby.tork)

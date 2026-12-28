@@ -1,16 +1,17 @@
 # Deployment architecture
 
-This is a technical design reference for deployment beyond the current
-embedding and bytecode tools. The target kits, standard host, appended
-executables, native backend, mobile packaging, generated bindings, worker
-module and remote development interfaces described here are **not implemented**.
-Commands, types, paths, formats, budgets and defaults below are illustrative
-design constraints or alternatives, not available APIs or confirmed choices.
+Tork ships both a bytecode deployment path (`tork build`, `--c-array`, release
+hardening) and an ahead-of-time **Tork -> TIR -> C99** multi-target pipeline
+(`tork targets`, `tork doctor`, `tork kit`, `tork build --aot --target <id>
+--kind <kind>`, and the standard hybrid host `hosts/torkhost/`).
 
-For supported behavior, use [embedding](README.md), [builds](../toolchain/build.md),
-[packages](../toolchain/packages.md), [Task](../library/task.md) and
-[debugging](../toolchain/debug.md). In particular, current libtork has no native
-code generator. A native-product design would require that separate component.
+Higher-level app shells (Xcode/Gradle templates), generated Swift/Kotlin
+bindings, multi-threaded worker states, and remote device debug channels
+described in the later sections of this reference remain future design notes.
+
+For the supported CLI and embedding APIs, see [embedding](README.md),
+[builds](../toolchain/build.md), [packages](../toolchain/packages.md),
+[Task](../library/task.md), and [debugging](../toolchain/debug.md).
 
 ## Overview
 
@@ -18,13 +19,16 @@ code generator. A native-product design would require that separate component.
 
 | Piece | Available behavior |
 |---|---|
-| Bytecode | `tork build --bytecode file.tork`; bundles (`.tkb`) per package product; C arrays (`--c-array`) ([build.md](../toolchain/build.md)) |
+| Bytecode | `tork build --bytecode file.tork`; bundles (`.tkb`) per package product; C arrays (`--c-array`); release hardening (`--strip`, `--profile`, `--encrypt`, `--mangle`) ([build.md](../toolchain/build.md)) |
 | Bundle loading | `tkL_loadbundle` + `tkL_openrequire`, also in hosts built with `TORK_NO_COMPILER` |
-| Native compilation | No native backend or native-object command is available; native interfaces below are design sketches. |
+| Ahead-of-time C99 (`--aot`) | `Tork -> TIR -> C99` with automatic type/effect unboxing, C-header direct host calls (`--extern-header`), `struct` packed arrays, `@forbid(Alloc)` verification, parallel SHA-256 shard caching, and C99/C11 host headers (`--emit-header`) |
+| Targets & kits | `tork targets`, `tork doctor`, `tork kit build\|list\|clean` building content-addressed per-target kits under `$TORK_HOME/kits/` (with `-DTORK_NO_COMPILER` for `--release`) |
+| Multi-target packaging | `--kind exe\|lib\|shared\|xcframework\|web\|c-project` for macOS (including universal `lipo`), iOS XCFrameworks, Linux, Android, WebAssembly (`web-wasm32`), and zero-POSIX console/engine exports (`portable-c99`) |
+| Hybrid host (`hosts/torkhost/`) | `tork_host.h` (`libtorkhost.a`) hosts AOT C modules and hot-reloadable VM modules (`mode: .hybrid` in `Package.tork`) inside one `tk_State`, while `--release` locks all targets to AOT with zero `.tkb` bytecode |
 | Task scheduling | the host drives `tk_taskstep(L, now, budget)` and `tk_tasknext(L)` ([task.md](../library/task.md)) |
-| WebAssembly | the Playground at [tork-lang.org](https://tork-lang.org): libtork + batteries built with Emscripten in a Web Worker |
+| WebAssembly | Playground at [tork-lang.org](https://tork-lang.org) and AOT `--target web-wasm32` (`emcc -fwasm-exceptions -sSUPPORT_LONGJMP=wasm`) |
 | Debugger | `tork debug`, `tork debug --dap`, in the `tork` process |
-| Platforms | See the current [embedding guide](README.md) and build configuration for available host builds. |
+| Platforms | See [embedding](README.md) and `tork targets` for the complete list of supported host and cross targets. |
 
 ### Architecture sketch
 
@@ -87,7 +91,7 @@ New code lives in new places:
 | `toolchain/dev/` | the dev server: reload, device launch | `toolchain/cli` |
 
 `libtork` must not depend on any of them (existing dependency rules,
-[contributing.md](../contributing.md)).
+[Dependency rules](../internals/repository.md#dependency-rules)).
 
 ### Performance must not degrade
 
@@ -95,7 +99,7 @@ New code lives in new places:
   are the same bytes as before. This is checked mechanically: the
   `libtork/src/vm` and `lib` object files built before and after a part must
   hash equal ([Verification, test matrix and performance gates](#the-runtime-unchanged-check)). Identical bytes rule
-  out a runtime regression; the official benchmark suite is still run for each configuration, as R1 requires.
+  out a runtime regression; the benchmark suite is still run for each configuration.
 - **Native code:** once native host targets exist, `tork disasm --native=asm`
   of the benchmark workloads and `tork build --native-object` output are
   byte-identical before and after.
@@ -108,14 +112,14 @@ New code lives in new places:
 
 ### Everything generated goes under `build/` or the package's `.build/`
 
-R5 holds. Kits are cached outside the repo, in `$TORK_HOME`
+Kits are cached outside the repo, in `$TORK_HOME`
 ([Target kits: the runtime built for each target](#kit-cache-layout)). Templates that the user owns after the
 first build (`ios/`, `android/`) are created once in the package; this is
 the one deliberate exception, and it is opt-in ([iOS](#the-app-kind-and-shells)).
 
 ### Original code only
 
-R4 holds. Dart is studied for **ideas** (referenced by path in the Dart SDK
+Dart is studied for **ideas** (referenced by path in the Dart SDK
 below); nothing is copied, translated or linked. Object-file writers,
 payload readers, the JS loader and the dev protocol are written from
 scratch for Tork.
@@ -187,7 +191,7 @@ conventions in the unimplemented deployment design.
 | Exit codes 0 / 1 / 2: success / any source diagnostic / operation or usage failure (`data.error`) | every new command; a failed compile, link or signing step is an operation failure |
 | Source-diagnostic identities come only from the [catalog](../toolchain/diagnostics.md)'s single registry; codes are never inferred from messages | new source diagnostics of this design ([4.3](#new-source-diagnostics-need-catalog-identities)) |
 | Root-first discovery: `tork --help` lists every *installed* command; nothing pending is advertised; human and structured help come from one command metadata | each new command and flag appears in root help when implemented ([Commands](#commands)) |
-| Runtime performance never slower; evidence under `build/`; R1 | [1. Invariants](#architectural-constraints) |
+| Runtime performance does not regress from the previous revision; evidence under `build/` | [1. Invariants](#architectural-constraints) |
 
 ### Target-aware checking
 
@@ -427,7 +431,7 @@ includes it.
 ```
 $TORK_HOME/                          default ~/.tork (Windows: %LOCALAPPDATA%\tork)
   toolchains.json
-  kits/0.2.0/
+  kits/0.3.0/
     ios-arm64/release-6c1a…/         <configuration>-<hash of the kit inputs>
       kit.json  layout.bin  include/  lib/
     web-wasm32/release-91be…/
@@ -442,7 +446,7 @@ change in any of them builds a new kit; `tork kit clean` removes old ones.
 
 ```json
 {
-  "tork": "0.2.0",
+  "tork": "0.3.0",
   "bytecode": 7,
   "target": "ios-arm64",
   "configuration": "release",
@@ -1075,7 +1079,7 @@ This changes code generation for **new targets only**: `win-x64` and
 
 **Gates:** the conformance suite passes as native products on `windows-x64`.
 Benchmark parity: native vs interpreted speedups on Windows comparable to
-Linux x64 (reported; R1 comparisons apply once the benchmark suite runs on
+Linux x64 (reported; cross-language comparisons wait until the benchmark suite runs on
 Windows).
 
 ---
@@ -1498,7 +1502,7 @@ emcc -std=c99 -O3 -DTORK_NO_COMPILER -fwasm-exceptions \
 import shim (no Emscripten JS). It could be smaller, at the cost of writing
 the libc imports. This is an open decision.
 
-The page-side JavaScript (`loader.js`, written from scratch, R4) is a
+The page-side JavaScript (`loader.js`, written from scratch) is a
 template the build fills in:
 
 ```js
@@ -2032,7 +2036,7 @@ contracts and size/startup measurements, while preserving the runtime boundary.
 
 ### Principles
 
-- Few, useful tests (R2): each test above catches a plausible bug (wrong
+- Few, useful tests: each test above catches a plausible bug (wrong
   offset, wrong platform tag, payload corruption, lost state on reload).
 - Validation uses independently recorded evidence in a
   location for scripts (`tests/targets/`, **Illustrative**), with outputs under
@@ -2069,7 +2073,7 @@ A script `tests/targets/unchanged.py` (**Illustrative**):
 | P | generated C call path ≤ hand-written `tk_*` path; type round trips; no deadlock or race under ThreadSanitizer |
 | Q | no cost when unused (no allocation, no thread); no race under ThreadSanitizer; start time, latency, throughput and parallel speedup reported then gated |
 | R | no agent in release kits or Release app builds; no slowdown with the agent present but detached; symbols/DWARF leave code bytes identical; step latency reported then gated |
-| every part | runtime-unchanged check (O2); the full benchmark suite for each configuration (R1), run sequentially |
+| every part | runtime-unchanged check (O2); the full benchmark suite for each configuration, run sequentially |
 
 ### Test matrix (CI, when CI exists; locally until then)
 
@@ -2737,7 +2741,7 @@ with `postMessage` need no special headers.
 
 ### Costs
 
-- **Memory:** each worker is a full state: a bare state is under 48 KB
+- **Memory:** each worker is a full state: a bare state is about 48 KB
   ([Embedding](../embedding/README.md#rules)), plus the modules it loads and
   its heap. AOT code is not duplicated: it is static in the binary.
 - **Starting a worker:** state creation, libraries and batteries, requiring
@@ -2884,7 +2888,7 @@ VS Code ([tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode) decla
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "configurations": [
     { "type": "tork", "request": "launch", "name": "Tork: iPhone simulator",
       "product": "Notes", "target": "iossim-arm64", "device": "iPhone 16", "hot": true },
@@ -2983,7 +2987,7 @@ tork test --target linux-arm64 --device ssh://pi@raspberrypi
   opened in a headless browser by `tork serve`.
 - `tork` installs it (simctl, adb, devicectl), runs it, prints results, and
   exits with `tork test`'s codes.
-- `--debug` attaches the debugger to the test run (R3); VS Code's Test
+- `--debug` attaches the debugger to the test run; VS Code's Test
   Explorer can run tests on a chosen target through `tork test --json --target`.
 
 ### Inside Xcode and Android Studio (LLDB)

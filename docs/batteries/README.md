@@ -58,7 +58,7 @@ Testing.
   no module has that name. A host's `require` calls it for paths without
   `./`, `../` or `@`. A loader that errors leaves nothing cached.
 - A battery's Tork sources are compiled at build time into bytecode embedded
-  in its library (`libtork_<name>.a`, [Build products](../contributing.md#build-products)). The loader runs each
+  in its library (`libtork_<name>.a`, [Build products](../internals/repository.md#build-products)). The loader runs each
   source chunk in order with two arguments, the module table and a table of
   the battery's native C functions, and returns the module table.
 - The `tork` command registers every battery for import.

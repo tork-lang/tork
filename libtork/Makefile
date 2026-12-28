@@ -41,9 +41,9 @@ $(BUILD)/libtork.a: $(OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-# Include paths per part (docs/contributing.md): vm and lib see src/vm; the compiler
+# Include paths per part (docs/internals/repository.md): vm and lib see src/vm; the compiler
 # sees only the public headers; vm and compiler share src/bytecode
-# (docs/contributing.md).
+# (docs/internals/repository.md).
 $(BUILD)/src/vm/%.o: src/vm/%.c
 	@mkdir -p $(@D)
 	$(CC) $(TORK_CFLAGS) $(CFLAGS) -Iinclude -Isrc/bytecode -Isrc/vm -c $< -o $@

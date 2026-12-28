@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
-** embed-game-engine: shared types for the 3D software renderer, in-game live
-** Tork editor (examples/common/live_editor.h), and libtork hot-reload host.
+** embed-game-engine: thousands of cubes, and a Tork script that says where
+** each one goes. The host asks the script for every cube, every frame; springs
+** carry the cubes there, so a new script turns one shape into the next.
 */
 #ifndef EMBED_ENGINE_H
 #define EMBED_ENGINE_H
@@ -10,82 +11,81 @@
 #include <stdint.h>
 
 #include "tork.h"
-#include "live_editor.h"
 
-#define ENGINE_WIN_W        EX_WIN_W
-#define ENGINE_WIN_H        EX_WIN_H
-#define ENGINE_EDITOR_W     EX_EDITOR_W
-#define ENGINE_MAX_ENTITIES 256
-#define ENGINE_FONT_W       EX_FONT_W
-#define ENGINE_FONT_H       EX_FONT_H
-
-enum {
-    ED_ACT_ADD_CUBE = ED_ACT_USER,
-    ED_ACT_ADD_PYRAMID,
-    ED_ACT_ADD_SPHERE
-};
-
-typedef enum MeshKind {
-    MESH_CUBE = 0,
-    MESH_PYRAMID = 1,
-    MESH_SPHERE = 2
-} MeshKind;
+#define ENGINE_MAX_CUBES 12000
+#define ENGINE_FLOOR (-2.2f)
 
 typedef struct Vec3 {
     float x, y, z;
 } Vec3;
 
-typedef struct SceneEntity {
-    int active;
-    uint32_t id;
-    uint32_t generation;
-    MeshKind kind;
-    char name[32];
-    Vec3 pos;
-    Vec3 rot;
-    Vec3 scale;
-    Vec3 color;
-} SceneEntity;
+typedef struct Palette {
+    Vec3 cube, glow, sky;
+} Palette;
 
-typedef struct Camera {
-    Vec3 target;
-    float yaw;
-    float pitch;
-    float distance;
-} Camera;
+/* What a renderer needs to draw a frame. The web page reads it as floats. */
+typedef struct View {
+    float matrix[16];
+    Vec3 eye;
+    float reach;
+    Palette paint;
+    Vec3 right, up, back;
+    float lens, aspect;
+} View;
 
-typedef struct Scene {
-    SceneEntity items[ENGINE_MAX_ENTITIES];
-    uint32_t next_id;
-    int active_count;
-    Camera cam;
-    Vec3 sky_top;
-    Vec3 sky_bottom;
-    double sim_time;
-    int paused;
-} Scene;
+typedef struct Ray {
+    Vec3 from, dir;
+} Ray;
+
+typedef struct World {
+    int count;
+    float goal[ENGINE_MAX_CUBES * 3];
+    float pos[ENGINE_MAX_CUBES * 3];
+    float vel[ENGINE_MAX_CUBES * 3];
+    float look[ENGINE_MAX_CUBES * 2]; /* glow in 0...1, half the side */
+    float pull[ENGINE_MAX_CUBES];     /* spring strength */
+    float grain[ENGINE_MAX_CUBES];    /* relative size */
+    double time;
+    float yaw, pitch, zoom, spin;
+    int held;                         /* the camera is being dragged */
+    int pointing;
+    Ray pointer;
+    Palette paint;                    /* what the script asked for */
+    View view;
+} World;
 
 typedef struct Host {
     tk_State *L;
-    Scene *scene;
-    int reload_count;
-    char error[512];
+    World *world;
+    Palette staged;      /* colors of a script that is still loading */
+    int native;          /* a shape compiled by run.sh --aot, or -1 for the VM */
+    int broken;          /* the script failed while running */
+    int reloads;
+    double cost;         /* milliseconds to place every cube, smoothed */
+    char error[256];
 } Host;
 
-/* ---- render.c ---- */
-uint32_t render_scene(Framebuffer *fb, const Scene *scene, int vp_w, int vp_h);
-void render_hud(Framebuffer *fb, const Scene *scene, const Host *host, const Editor *ed,
-                int vp_w, int vp_h, double fps);
-
-/* ---- main.c ---- */
-void editor_append_spawn(Editor *ed, const char *kind);
+/* ---- world.c ---- */
+void world_init(World *w, int count);
+void world_step(World *w, double dt);
+void world_settle(World *w);
+void world_look(World *w, int width, int height);
+Ray world_ray(const World *w, float x, float y); /* x, y in -1...1 */
+void world_shock(World *w, Ray ray);
+void world_drag(World *w, float dx, float dy);
+void world_reset_view(World *w);
 
 /* ---- host.c ---- */
-void scene_init(Scene *s);
-void scene_clear(Scene *s);
-void host_init(Host *h, Scene *s);
-void host_shutdown(Host *h);
+void host_init(Host *h, World *w);
+void host_close(Host *h);
 int host_reload(Host *h, const char *src, size_t len, const char *chunkname);
-int host_step(Host *h, double dt);
+int host_place(Host *h);
+int host_use_native(Host *h, const char *shape); /* NULL returns to the VM */
+
+/* ---- render.c: the software renderer of the desktop build ---- */
+#ifndef __EMSCRIPTEN__
+struct Framebuffer;
+uint32_t render_world(struct Framebuffer *fb, const World *w, int width, int height);
+#endif
 
 #endif

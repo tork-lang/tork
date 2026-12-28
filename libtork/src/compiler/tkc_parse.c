@@ -27,6 +27,7 @@ typedef struct P {
     int notrail;    /* no trailing closure here (docs/language/functions.md) */
     int inswitch;   /* case and default end a statement list */
     tkc_Type *ty;   /* the last type parsed, with the type hook set */
+    tkc_Name *elem_tname; /* [SimpleName]: element type name from the last type() call */
     AttrState as;   /* pending @attributes before a declaration */
     int group;      /* a typealias's type: a list of labeled parameters may be a group */
 } P;
@@ -473,13 +474,15 @@ static tkc_Name *basetype(P *p)
         next(p);
         p->ty = t;
         return NULL;
-    case TKC_LBRACKET:
+    case TKC_LBRACKET: {
+        tkc_Name *en;
         next(p);
         t = newty(p, TKC_TYARRAY, pos);
-        type(p);
+        en = type(p);
         if (t)
             t->a = p->ty;
         if (accept(p, TKC_COLON)) {
+            en = NULL;
             type(p);
             if (t) {
                 t->kind = TKC_TYMAP;
@@ -488,7 +491,9 @@ static tkc_Name *basetype(P *p)
         }
         closetok(p, TKC_RBRACKET, TKC_LBRACKET, pos);
         p->ty = t;
+        p->elem_tname = en;
         return NULL;
+    }
     case TKC_LBRACE: {
         /* Table shape: { [let|var|set] name: T, ... }. */
         uint32_t base = C->stktop, i;
@@ -562,7 +567,8 @@ static tkc_Name *basetype(P *p)
             ta = attrpop(p);
             p->as = outerattr;
             for (a = ta.head; a; a = a->next) {
-                if (a->kind == TKC_AK_DISCARD || a->kind == TKC_AK_REQUIRES || a->kind == TKC_AK_ENSURES)
+                if (a->kind == TKC_AK_DISCARD || a->kind == TKC_AK_REQUIRES ||
+                    a->kind == TKC_AK_ENSURES)
                     softerror(p, E1175, a->pos, "only @pure, @nothrow, @bounded, @effect and @forbid are allowed on a function type");
             }
             tyattrs = ta.head;
@@ -630,6 +636,7 @@ static tkc_Name *type(P *p)
     int parts = 0;
     uint32_t pos = T.pos, ubase = C->stktop, ibase = 0;
     int inter = 0;
+    p->elem_tname = NULL;
     enter(p);
     for (;;) {
         tkc_Name *b = basetype(p);
@@ -780,6 +787,7 @@ static TKC_NOINLINE void params(P *p, tkc_Func *f, uint32_t base)
             pa->label = label == NAME(p, UNDERSCORE) ? NULL : label;
             if (accept(p, TKC_COLON)) {
                 pa->b.tname = type(p);
+                pa->b.elem_tname = p->elem_tname;
                 pa->b.ty = p->ty;
                 report(p, TKC_ANN_BIND, pa->b.pos, p->ty);
                 if (accept(p, TKC_ELLIPSIS)) {
@@ -1474,6 +1482,7 @@ static void binding(P *p, int flags, int asynclet)
             tkc_Name *tn = type(p);
             if (s->nt == 1) {
                 s->targets[0].tname = tn;
+                s->targets[0].elem_tname = p->elem_tname;
                 s->targets[0].ty = p->ty;
                 report(p, TKC_ANN_BIND, s->targets[0].pos, p->ty);
                 if (p->as.pos && C->typedefs && let) {
@@ -1919,10 +1928,14 @@ static void member(P *p, int kind)
             mflags |= TKC_MF_PREFIX;
         else if (T.t == TKC_ASYNC)
             fflags |= TKC_FF_ASYNC;
+        else if (T.t == TKC_NAME && !strcmp(T.v.s->data, "mutating")) /* a word of this place only, not a keyword */
+            mflags |= TKC_MF_MUTATING;
         else
             break;
         next(p);
     }
+    if ((mflags & TKC_MF_MUTATING) && (kind == TKC_TENUM || (mflags & TKC_MF_STATIC) || T.t != TKC_FUNC))
+        tkc_errorcode(C, E1185, pos, "mutating is only for an instance method of a struct");
     if (mflags & TKC_MF_STATIC)
         fflags |= TKC_FF_STATIC;
     if ((mflags & TKC_MF_PREFIX) && T.t != TKC_FUNC)
@@ -2117,10 +2130,13 @@ static void member(P *p, int kind)
 static tkc_Node *typedecl(P *p, int flags)
 {
     tkc_C *C = p->C;
-    int kind = T.t == TKC_CLASS ? TKC_TCLASS
+    int is_struct = T.t == TKC_STRUCT;
+    int kind = (T.t == TKC_CLASS || is_struct) ? TKC_TCLASS
              : T.t == TKC_ENUM ? TKC_TENUM : T.t == TKC_EXTENSION ? TKC_TEXTENSION : TKC_TPROTOCOL;
     tkc_SType *s = NEW(p, tkc_SType, TKC_STYPE, T.pos);
     uint32_t base, open, i;
+    if (is_struct)
+        s->is_value = 1;
     next(p);
     s->h.op = (uint8_t)kind;
     s->h.flags = (uint8_t)flags;
@@ -2157,10 +2173,14 @@ static tkc_Node *typedecl(P *p, int flags)
                     mflags |= TKC_MF_PREFIX;
                 else if (T.t == TKC_ASYNC)
                     fflags |= TKC_FF_ASYNC;
+                else if (T.t == TKC_NAME && !strcmp(T.v.s->data, "mutating"))
+                    mflags |= TKC_MF_MUTATING;
                 else
                     break;
                 next(p);
             }
+            if ((mflags & TKC_MF_MUTATING) && ((mflags & TKC_MF_STATIC) || T.t != TKC_FUNC))
+                tkc_errorcode(C, E1185, pos, "mutating is only for an instance method of a struct");
             m = tkc_new(C, tkc_Member);
             memset(m, 0, sizeof *m);
             m->pos = pos;
@@ -2387,7 +2407,7 @@ static void declaration(P *p, int flags)
             unexpected(p, "'func' or 'let' after async");
         }
         return;
-    case TKC_CLASS: case TKC_ENUM: case TKC_EXTENSION: case TKC_PROTOCOL:
+    case TKC_CLASS: case TKC_STRUCT: case TKC_ENUM: case TKC_EXTENSION: case TKC_PROTOCOL:
         push(p, typedecl(p, flags));
         return;
     case TKC_TYPEALIAS: {
@@ -2810,7 +2830,7 @@ static void statement(P *p)
         break;
     }
     case TKC_LET: case TKC_VAR: case TKC_FUNC: case TKC_ASYNC:
-    case TKC_CLASS: case TKC_ENUM: case TKC_EXTENSION: case TKC_PROTOCOL:
+    case TKC_CLASS: case TKC_STRUCT: case TKC_ENUM: case TKC_EXTENSION: case TKC_PROTOCOL:
     case TKC_TYPEALIAS: case TKC_IMPORT:
         declaration(p, 0);
         break;

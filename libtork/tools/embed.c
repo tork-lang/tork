@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
 ** Build tool: compiles a battery's Tork sources into bytecode embedded in
-** C (docs/batteries/README.md, docs/contributing.md).
+** C (docs/batteries/README.md, docs/internals/repository.md).
 **
 **     embed <out.c> <name> <Module> <file.tork>...
 **

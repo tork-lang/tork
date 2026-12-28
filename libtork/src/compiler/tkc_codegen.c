@@ -164,6 +164,7 @@ typedef struct FS {
     uint32_t *code;
     uint32_t *lines;     /* per word */
     uint32_t ncode, codecap, linescap;
+    uint32_t loadpc;            /* the last table load of an expression */
     KVal *k;
     uint32_t nk, kcap;
     uint32_t *khash;     /* open addressing over k, index + 1; 0 is empty */
@@ -224,7 +225,7 @@ static int iscallish(const tkc_Node *e);
 static void *grow(FS *fs, void *p, uint32_t *cap, uint32_t n, size_t elem)
 {
     /* Large elements (constants) start with a few: most functions hold a
-       handful, and the compiler's peak memory is gated (docs/contributing.md). */
+       handful, and the compiler's peak memory matters. */
     uint32_t nc = *cap ? *cap : (elem >= 32 ? 4u : 16u);
     if (*cap) {
         if (*cap > 0x7FFFFFFFu)
@@ -530,6 +531,10 @@ static int constant(FS *fs, const tkc_Node *e, KVal *out)
         const tkc_EUnary *u = (const tkc_EUnary *)(const void *)e;
         if (!constant(fs, u->e, &a))
             return 0;
+        if (u->h.op == TKC_UCOPY) {
+            *out = a;
+            return 1;
+        }
         if (u->h.op == TKC_UNEG && a.kind == TK_KNUMBER) {
             out->kind = TK_KNUMBER;
             out->n = -a.n;
@@ -861,11 +866,13 @@ static void getfield(FS *fs, int target, int obj, tkc_Name *name)
 {
     uint32_t w;
     if (keyk(fs, name, &w)) {
+        fs->loadpc = fs->ncode;
         emit2(fs, TK_ABC(TK_OP_TGETF, target, obj, 0), w);
     } else {
         int t = fs->freereg;
         reserve(fs, 1);
         emit2(fs, TK_ABC(TK_OP_KCONSTX, t, 0, 0), kstring(fs, name));
+        fs->loadpc = fs->ncode;
         emitabc(fs, TK_OP_TGET, target, obj, t);
         fs->freereg = t;
     }
@@ -1108,6 +1115,8 @@ static int typeruntime(const tkc_TypeInfo *t)
 static int finalizable(const tkc_TypeInfo *t)
 {
     int hasdeinit = 0;
+    if (t->is_value)
+        return 3;
     for (; t; t = t->parent) {
         hasdeinit |= t->hasdeinit;
         if (t->parent == NULL && t->parentexpr)
@@ -1348,13 +1357,21 @@ static int iscallish(const tkc_Node *e)
     return 0;
 }
 
+/* Whether the TKC_UCOPY e moves a variable that never holds a struct. */
+static int nocopy(const tkc_Node *e)
+{
+    const tkc_Node *in = ((const tkc_EUnary *)(const void *)e)->e;
+    const tkc_Local *l = in->kind == TKC_ENAME ? ((const tkc_EName *)(const void *)in)->local : NULL;
+    return l && l->nostruct;
+}
+
 /* The register of a local holding the value, or a new temporary. A local
    in parentheses or cast with `as T` is the local itself: the cast is erased
    (docs/language/types.md). */
 static int exprany(FS *fs, tkc_Node *e)
 {
     tkc_Node *in = e;
-    while (in->kind == TKC_EPAREN)
+    while (in->kind == TKC_EPAREN || (in->kind == TKC_EUNARY && in->op == TKC_UCOPY && nocopy(in)))
         in = ((tkc_EUnary *)(void *)in)->e;
     if (in->kind == TKC_ENAME)
         e = in;
@@ -1630,6 +1647,7 @@ static void exprto_(FS *fs, tkc_Node *e, int target)
         if (constant(fs, x->key, &v) && v.kind == TK_KNUMBER && v.n >= 1 && v.n <= 256 && v.n == (double)(int)v.n) {
             fs->inopt = opt;
             setline(fs, e->pos);
+            fs->loadpc = fs->ncode;
             emitabc(fs, TK_OP_TGETN, target, o, (int)v.n - 1);
         } else if (constant(fs, x->key, &v) && v.kind == TK_KSTRING) {
             fs->inopt = opt;
@@ -1639,6 +1657,7 @@ static void exprto_(FS *fs, tkc_Node *e, int target)
             int k = exprany(fs, x->key);
             fs->inopt = opt;
             setline(fs, e->pos);
+            fs->loadpc = fs->ncode;
             emitabc(fs, TK_OP_TGET, target, o, k);
         }
         fs->freereg = base;
@@ -1680,6 +1699,42 @@ static void exprto_(FS *fs, tkc_Node *e, int target)
             multi(fs, e, base, 1);
             if (target != base)
                 emitabc(fs, TK_OP_MOV, target, base, 0);
+            break;
+        case TKC_UCOPY:
+            if (constant(fs, e, &v)) {
+                loadk(fs, &v, target);
+                return;
+            }
+            {
+                const tkc_Node *in = u->e;
+                while (in->kind == TKC_EPAREN)
+                    in = ((const tkc_EUnary *)(const void *)in)->e;
+                if (nocopy(e)) {
+                    exprto(fs, u->e, target);
+                    return;
+                }
+                if ((in->kind == TKC_EFIELD || in->kind == TKC_EINDEX) && !(in->flags & TKC_NF_OPT)) {
+                    /* The load copies: no instruction of its own. */
+                    uint32_t start = fs->ncode, w;
+                    int op;
+                    fs->loadpc = UINT32_MAX;
+                    exprto(fs, u->e, target);
+                    if (fs->loadpc != UINT32_MAX && fs->loadpc >= start) {
+                        w = fs->code[fs->loadpc];
+                        op = TK_OP(w);
+                        if (TK_A(w) == target && fs->loadpc + (op == TK_OP_TGETF ? 2u : 1u) == fs->ncode) {
+                            fs->code[fs->loadpc] = TK_SETOP(w, op == TK_OP_TGETF ? TK_OP_TGETFC :
+                                                               op == TK_OP_TGETN ? TK_OP_TGETNC : TK_OP_TGETC);
+                            return;
+                        }
+                    }
+                    emitabc(fs, TK_OP_COPY, target, target, 0);
+                    return;
+                }
+            }
+            r = exprany(fs, u->e);
+            setline(fs, e->pos);
+            emitabc(fs, TK_OP_COPY, target, r, 0);
             break;
         default: /* x! */
             exprto(fs, u->e, target);
@@ -2093,7 +2148,7 @@ static void multi(FS *fs, tkc_Node *e, int base, int nres)
             JL fail, done;
             uint32_t trypc;
             int n = nres < 0 ? 1 : nres;
-            reserve(fs, n);
+            reserve(fs, n ? n : 1); /* the handler leaves the error at base */
             fs->freereg = base;
             fs->hastry = 1;
             trypc = emitad(fs, TK_OP_TRY, base, 0);
@@ -2112,6 +2167,8 @@ static void multi(FS *fs, tkc_Node *e, int base, int nres)
             if (nres < 0) {
                 /* The consumer emits its fixed-count form on this path. */
                 fs->tryqfail = fail;
+            } else if (n == 0) {
+                patchhere(fs, fail);
             } else {
                 done = jump(fs);
                 patchhere(fs, fail);
@@ -3377,7 +3434,7 @@ static void pattest(FS *fs, tkc_Pat *pt, int subj, int tag, int jumpif, JL *list
     }
     case TKC_PLET:
         if (pt->bind.local)
-            emitabc(fs, TK_OP_MOV, pt->bind.local->reg, subj, 0);
+            emitabc(fs, TK_OP_COPY, pt->bind.local->reg, subj, 0);
         if (jumpif)
             *list = concatjumps(fs, *list, jump(fs));
         return;
@@ -3388,7 +3445,7 @@ static void pattest(FS *fs, tkc_Pat *pt, int subj, int tag, int jumpif, JL *list
         for (k = 0; k < pt->nbind; k++) {
             tkc_PatBind *pb = &pt->binds[k];
             if (pb->kind == TKC_PBLET && pb->b.local) {
-                emitabc(fs, TK_OP_TGETN, pb->b.local->reg, subj, (int)k + 1);
+                emitabc(fs, TK_OP_TGETNC, pb->b.local->reg, subj, (int)k + 1);
             } else if (pb->kind == TKC_PBEXPR) {
                 int r = fs->freereg;
                 reserve(fs, 1);

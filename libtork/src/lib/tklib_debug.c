@@ -36,13 +36,21 @@ TKI_COLD static int getinfo(tk_State *L1, int level, const tk_Value *fv, Info *a
         ar->f = L1->stack[ci->func];
     }
     cl = tki_clv(&ar->f);
-    ar->isc = cl->isc;
+    ar->isc = cl->isc == 1;
     if (cl->isc) {
         strcpy(ar->src, "[C]");
         ar->line = -1;
         ar->name = ((tki_CClosure *)cl)->name;
         ar->nparams = 0;
         ar->vararg = 1;
+        if (cl->isc == TKI_AOT) {
+            tk_Debug d;
+            L1->g->aotinfo((tki_CClosure *)cl, &d);
+            tki_chunkidz(ar->src, d.source, strlen(d.source));
+            ar->line = ci == NULL ? d.linedefined : tki_aotline(L1, ci) > 0 ? tki_aotline(L1, ci) : -1;
+            ar->nparams = d.nparams;
+            ar->vararg = d.isvararg;
+        }
     } else {
         tki_Proto *p = ((tki_LClosure *)cl)->p;
         tki_chunkid(ar->src, p->source);

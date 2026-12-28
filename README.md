@@ -27,6 +27,10 @@ projectiles, and you keep your score.
 - **Embed two files.** Add `tork.c` and `tork.h` to your project. The core has
   no external dependencies. Choose which libraries to include, or ship
   precompiled scripts and leave out the compiler.
+- **Compile to native code.** [`tork build --aot`](docs/toolchain/aot.md) turns
+  scripts into portable C99 for executables, libraries, WebAssembly, iOS,
+  Android, and console projects. Use the same scripts interpreted with live
+  reload while you develop, and native when you ship.
 - **Set boundaries.** Cap memory per runtime, interrupt long-running scripts,
   and use [effects and contracts](docs/language/attributes-effects-contracts.md)
   to catch invalid calls before deployment.
@@ -35,8 +39,8 @@ projectiles, and you keep your score.
   a proposed patch in memory without changing files.
 
 The [benchmark suite](https://github.com/tork-lang/tork-benchmarks/blob/main/results.md)
-compares Tork, Lua, and Luau across 32 workloads. It reports execution time,
-memory use, and bytecode size for each workload.
+compares interpreted Tork, Lua, and Luau on 32 workloads, and native Tork with
+Luau, LuaJIT, Swift, Python, and Blood on 15.
 
 ## Install
 
@@ -96,7 +100,7 @@ configuration.
 |---|---|
 | [Game loop](examples/embed-game/README.md) | Bind native objects and advance script tasks each frame. |
 | [Gear Swarm](examples/embed-gear-swarm/README.md) | Reload weapon and enemy logic during a live game. |
-| [3D engine](examples/embed-game-engine/README.md) | Edit a running 3D scene from an in-game script editor. |
+| [3D engine](examples/embed-game-engine/README.md) | Shape 12,000 cubes with a script you edit while they move. |
 | [Tork Obby](examples/embed-obby/README.md) | Trigger scripted events when a player touches a platform. |
 | [CLI tool](examples/cli-tool/README.md) | Build a command-line program in Tork. |
 
@@ -129,7 +133,8 @@ Both build systems write their output under `build/`.
 |---|---|
 | `libtork/` | [Runtime, standard library, task scheduler, and compiler](libtork/README.md) |
 | `batteries/` | [Optional libraries](docs/batteries/README.md) including Math, Concurrency, Foundation, IO, System, Testing, Logging, and Inspect |
-| `toolchain/` | the `tork` command and its tools |
+| `hosts/` | [`torkhost`](docs/toolchain/aot.md), a host library that mixes native and hot-reloaded modules |
+| `toolchain/` | the `tork` command, type checker, and ahead-of-time compiler |
 | `tests/` | conformance, unit, toolchain and fuzz suites |
 | `examples/` | example programs and C hosts |
 | `skills/` | [Tork skill for coding agents](skills/tork/SKILL.md) |
@@ -139,7 +144,7 @@ Both build systems write their output under `build/`.
 ### Related repositories
 
 - Website & Playground: [tork-lang.org](https://tork-lang.org) ([tork-lang/tork.github.io](https://github.com/tork-lang/tork.github.io))
-- VS Code extension: [tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode)
+- VS Code extension: [Marketplace](https://marketplace.visualstudio.com/items?itemName=tork.tork) ([tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode))
 - Benchmarks: [tork-lang/tork-benchmarks](https://github.com/tork-lang/tork-benchmarks)
 
 ## License

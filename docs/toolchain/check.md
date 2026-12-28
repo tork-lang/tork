@@ -818,7 +818,8 @@ nothing:
   - `E1179`: `@forbid` violation (forbidden effect reached directly or transitively);
   - `E1180`: `@requires` precondition not proven at call site;
   - `E1181`: `@ensures` postcondition not proven at `return`;
-  - `E1182`: override or protocol conformance strengthens `@requires`, weakens `@ensures`, or adds forbidden effects.
+  - `E1182`: override or protocol conformance strengthens `@requires`, weakens `@ensures`, or adds forbidden effects, or a `mutating` method satisfies a requirement that is not `mutating`.
+  - `E1183`: besides what the compiler reports, a change to a struct whose type is inferred, to one in a `let` property of another type, and a `mutating` call on a constant of a protocol type.
 - `--explain` surfaces contract assumptions (`FACT_CONTRACT` facts from
   `@requires` / `@ensures`) alongside a function's `pure`, `bounded`, and
   inferred `effects` summary.

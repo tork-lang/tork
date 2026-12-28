@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0. Copyright (c) 2026 Erick Jung. */
 /*
 ** Standard library helpers
-** (docs/contributing.md): argument checks, errors with
+** (docs/internals/repository.md): argument checks, errors with
 ** positions, library registration. Messages number arguments from 1 (docs/embedding/c-api.md).
 */
 #ifndef TORK_LIB_H

@@ -30,7 +30,7 @@ are configured only in `.torkrc` ([.torkrc](modules.md#torkrc)).
 ```
 as async await break case catch class continue default deinit do else enum
 extension false for func guard if import in init is let nil override prefix
-private protocol public repeat return self static subscript super switch
+private protocol public repeat return self static struct subscript super switch
 throw true try typealias var where while
 ```
 

@@ -337,6 +337,57 @@ error[E1001]: 'Nil' may be nil here, where 'Int' is expected
    |                                                 |
    |                                                 changed here
 
+error[E1182]: 'go' cannot be 'mutating' because 'Still.go' is not
+  --> tests/toolchain/check/structs.tork:10:5
+   |
+ 3 | protocol Still { func go() }
+   |                  ---- declared here
+...
+10 |     mutating func go() { x += 1.0 }
+   |     ^^^^^^^^
+
+error[E1183]: cannot change 'm': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:16:7
+   |
+16 |     m.go()                             // error: a parameter
+   |       ^^
+
+error[E1183]: cannot change 'a': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:21:3
+   |
+21 | a.x = 1.0                              // error: an inferred type
+   |   ^
+
+error[E1183]: cannot change 'a': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:22:3
+   |
+22 | a.go()                                 // error: and its method
+   |   ^^
+
+error[E1183]: cannot change 'p': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:25:5
+   |
+25 | c.p.x = 1.0                            // error: a let property
+   |     ^
+
+error[E1183]: cannot change 'origin': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:26:10
+   |
+26 | C.origin.go()                          // error: a static let
+   |          ^^
+
+error[E1183]: cannot change 'v': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:27:38
+   |
+27 | for (_, v) in [P()].enumerated() { v.go() }      // error: a loop variable
+   |                                      ^^
+
+error[E1183]: cannot change 'p': it is a constant struct (copy it with var)
+  --> tests/toolchain/check/structs.tork:28:42
+   |
+28 | switch E.at(p: P()) { case .at(let p): p.x = 5.0 }   // error: a payload
+   |                                          ^
+
 error[E1019]: the table has no field 'y' of 'Point'
   --> tests/toolchain/check/tables.tork:5:16
   |

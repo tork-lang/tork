@@ -64,7 +64,7 @@ static int isname(const char *s, size_t len)
         "as", "async", "await", "break", "case", "catch", "class", "continue", "default", "deinit", "do",
         "else", "enum", "extension", "false", "for", "func", "guard", "if", "import", "in", "init", "is",
         "let", "nil", "override", "prefix", "private", "protocol", "public", "repeat", "return", "self",
-        "static", "subscript", "super", "switch", "throw", "true", "try", "typealias", "var",
+        "static", "struct", "subscript", "super", "switch", "throw", "true", "try", "typealias", "var",
         "where", "while", NULL};
     size_t i;
     if (len == 0 || (s[0] >= '0' && s[0] <= '9'))
@@ -571,7 +571,7 @@ static void loadhistory(void)
 static const char *const keywords[] = {
     "break", "case", "catch", "class", "continue", "default", "do", "else", "enum",
     "extension", "false", "for", "func", "guard", "if", "import", "in", "let", "nil", "protocol",
-    "public", "repeat", "return", "self", "static", "switch", "throw", "true", "try",
+    "public", "repeat", "return", "self", "static", "struct", "switch", "throw", "true", "try",
     "var", "while", NULL};
 
 typedef struct Matches {

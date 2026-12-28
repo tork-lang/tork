@@ -8,25 +8,25 @@ Tork is a small, fast, embeddable, dynamically typed language with a Swift-like 
 |---|---|---|
 | `libtork/` | the drop-in core: runtime, standard library, `task`, compiler | `libtork/AGENTS.md` |
 | `batteries/` | optional libraries (Foundation, IO, System, Math, Concurrency, Testing, Logging, Inspect) | `batteries/AGENTS.md` |
+| `hosts/` | `torkhost`, the host library for AOT and reloadable modules | — |
 | `toolchain/` | the `tork` command and its tools | `toolchain/AGENTS.md` |
 | `tests/` | conformance, unit, toolchain and fuzz suites | `tests/AGENTS.md` |
 | `examples/` | small complete programs and hosts | `examples/AGENTS.md` |
 | `skills/` | repository-bundled coding-agent skill (`skills/tork/SKILL.md`) | — |
 | `scripts/` | cross-platform CLI installer scripts (`install.sh`, `install.ps1`) | — |
-| `docs/` | the documentation: language, library, embedding, toolchain, batteries, internals, contributing | — |
+| `docs/` | the documentation: language, library, embedding, toolchain, batteries, internals | — |
 | `build/` | every generated file (not tracked) | — |
 
 Companion repositories live outside this repo: benchmarks (`https://github.com/tork-lang/tork-benchmarks`), VS Code extension (`https://github.com/tork-lang/tork-vscode`), and website/Playground (`https://tork-lang.org`, `https://github.com/tork-lang/tork.github.io`).
 
 Read the AGENTS.md of the folder you work in before changing it.
 
-## Rules (docs/contributing.md)
+## Rules
 
-- **R1. Never worse than the compared languages.** No benchmark of the companion benchmark suite (`https://github.com/tork-lang/tork-benchmarks`) may show Tork worse than a language it compares on any metric (time, memory, GC, compiler, loader, state, size). Performance is built in from the start.
-- **R2. Few, useful tests.** Every test must be able to catch a plausible, real bug. No tests for trivial code.
-- **R3. The docs come first.** `docs/` describes Tork as it is built. Work that needs to differ from it stops and asks the owner. Only the owner confirms a design choice; write it into the relevant `docs/` page before changing code, and never present an unconfirmed choice as decided.
-- **R4. Original code only.** Nothing from another language's implementation is copied, translated, compiled or linked into Tork.
-- **R5. Generated files go under `build/`.** Builds, tests and tools write only under the root `build/` folder (`build/make/<layer>`, `build/cmake`, `build/dist`, ...). Nothing generated is written next to sources. `make clean` (or deleting `build/`) removes all of it.
+- **Few, useful tests.** Every test must be able to catch a plausible, real bug. No tests for trivial code.
+- **The docs come first.** `docs/` describes Tork as it is built. Work that needs to differ from it stops and asks the owner. Only the owner confirms a design choice; write it into the relevant `docs/` page before changing code, and never present an unconfirmed choice as decided.
+- **Original code only.** Nothing from another language's implementation is copied, translated, compiled or linked into Tork.
+- **Generated files go under `build/`.** Builds, tests and tools write only under the root `build/` folder (`build/make/<layer>`, `build/cmake`, `build/dist`, ...). Nothing generated is written next to sources. `make clean` (or deleting `build/`) removes all of it.
 
 Keep every change under `libtork/` surgical: make only the edits required by
 the agreed task, without unrelated refactoring or reorganization. Preserve

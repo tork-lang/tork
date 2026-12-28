@@ -21,7 +21,7 @@ set(TORK_MODULE_networking Networking)
 # The core-owned native bootstrap also embeds optional batteries.
 
 # Each battery: native/*.c compiled with libtork's public headers and its own
-# include/ only (docs/batteries/README.md, docs/contributing.md), plus src/*.tork then <name>.tork as
+# include/ only (docs/batteries/README.md, docs/internals/repository.md), plus src/*.tork then <name>.tork as
 # embedded bytecode.
 foreach(battery ${TORK_BATTERIES})
   file(GLOB sources CONFIGURE_DEPENDS ${battery}/native/*.c)
@@ -39,6 +39,7 @@ foreach(battery ${TORK_BATTERIES})
         COMMAND tork_std_embed ${embedded} ${battery} ${TORK_MODULE_${battery}} ${tork_sources}
         DEPENDS tork_std_embed ${tork_sources}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+      set_property(GLOBAL APPEND PROPERTY TORK_BATTERY_CHUNKS ${embedded})
     endif()
     add_library(tork_${battery} STATIC ${sources} ${embedded})
     tork_set_flags(tork_${battery})

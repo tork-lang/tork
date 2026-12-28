@@ -10,6 +10,7 @@
 #include "tork_lib.h"
 #include "tk_gc.h"
 #include "tk_string.h"
+#include "tk_table.h"
 #include "tk_vm.h"
 #include "tklib_builtins.h"
 
@@ -250,6 +251,8 @@ static int b_rawget(tk_State *L)
     tkL_checkany(L, 2);
     tk_settop(L, 2);
     tk_rawget(L, 1);
+    if (tki_valisstruct(L->top - 1))
+        tki_settab(L->top - 1, tki_copystruct(L, tki_tabv(L->top - 1)));
     return 1;
 }
 

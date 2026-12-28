@@ -190,6 +190,17 @@ dynamic behavior can be proved.
 | `E1172` | TypeError | `the call leaves out '%s', which has no default value` |
 | `E1173` | TypeError | `'%s' is a group of labeled parameters: paste it into a function type with ...%s` |
 | `E1174` | TypeError | `the label '%s:' is twice in the parameters` |
+| `E1175` | SyntaxError | `Invalid attribute or contract expression` |
+| `E1176` | TypeError | `Unknown effect '%s'` |
+| `E1177` | TypeError | `@pure function violates purity` |
+| `E1178` | TypeError | `@bounded function violates boundedness` |
+| `E1179` | TypeError | `Forbidden effect '%s' reached here` |
+| `E1180` | TypeError | `@requires precondition not proven at call site` |
+| `E1181` | TypeError | `@ensures postcondition not proven at return` |
+| `E1182` | TypeError | `Override or conformance violates base contract or effect constraint` |
+| `E1183` | SyntaxError | `cannot change '%s': it is a constant struct (copy it with var)` |
+| `E1184` | SyntaxError | `cannot change self: the method is not mutating` |
+| `E1185` | SyntaxError | `mutating is only for an instance method of a struct` |
 
 ## Lint warnings
 
@@ -232,6 +243,7 @@ the lint findings in its source results.
 | `W1029` | `EmptyCatch` | warning |
 | `W1030` | `UnusedParameter` | off |
 | `W1031` | `PreferForIn` | warning |
+| `W1032` | `AllocInLoop` | off |
 
 ## Inactive and internal allocations
 

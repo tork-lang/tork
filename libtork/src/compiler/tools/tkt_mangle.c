@@ -252,7 +252,7 @@ static int is_reserved_name(const char *s)
         "continue", "default", "defer", "do", "else", "enum", "extension",
         "false", "for", "func", "guard", "if", "import", "in", "is", "let",
         "nil", "not", "or", "override", "private", "protocol", "public",
-        "repeat", "return", "static", "subscript", "switch", "throw", "throws",
+        "repeat", "return", "static", "struct", "subscript", "switch", "throw", "throws",
         "true", "try", "typealias", "var", "while", "where", "type", "Any",
         "Unknown", "Never", "Void", "Bool", "Double", "Int", "String", "Vector",
         "Buffer", "Table", "Function", "Thread", "Userdata", NULL

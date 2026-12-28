@@ -36,7 +36,7 @@ them is a battery.
   by `tork build --profile` to diversify the VM's bytecode encoding and decrypt
   protected bundles at load time.
 - **Budgets** ([Goals and budgets](../internals/README.md#goals-and-budgets)): runtime without compiler under 20K lines and
-  300 KB of machine code; bare state under 48 KB
+  300 KB of machine code; bare state about 48 KB
   live.
 
 ## Adding it to a project
@@ -73,9 +73,9 @@ int main(void) {
 
 ## Versioning
 
-This is Tork 0.2.0. `tork.h` defines `TORK_VERSION` (`"0.2.0"`) and
+This is Tork 0.3.0. `tork.h` defines `TORK_VERSION` (`"0.3.0"`) and
 `TORK_VERSION_MAJOR`, `TORK_VERSION_MINOR` and `TORK_VERSION_PATCH`; the
-global `_VERSION` is `"Tork 0.2.0"`, and `tork --version` prints it.
+global `_VERSION` is `"Tork 0.3.0"`, and `tork --version` prints it.
 
 There is no compatibility promise before 1.0: the language, the C API and
 the bytecode format may change between versions. Bytecode carries a format
@@ -96,9 +96,19 @@ previously built native embedder. The amalgamation prepares the same native
 bootstrap and includes the generated chunks, honoring existing component
 switches. The Math battery's userdata-tag base remains `TORK_MATH_UTAG`, default 100.
 
-## Deployment architecture
+## Deployment and multi-target AOT
 
-The [deployment design reference](deployment.md) covers target kits, host
-packaging, mobile and web deployment, bindings, worker states and remote
-debugging. These interfaces are unimplemented design alternatives; the build
-and embedding APIs documented above remain the available interfaces.
+- **Standard hybrid host (`hosts/torkhost/`):** `tork_host.h` (`libtorkhost.a`)
+  registers AOT C modules alongside hot-reloadable VM modules in one `tk_State`
+  so AOT core state persists across live gameplay reloads, and provides a
+  zero-overhead dev-mode per-frame GC allocation profiler
+  (`tkh_frame_profiler_attach`, `tkh_frame_begin`, `tkh_frame_end`,
+  `tkh_frame_profiler_detach`) built on `onallocate`
+  ([AOT compiler](../toolchain/aot.md#spotting-allocations-struct-vs-class-and-large-struct-copies)).
+- **Multi-target AOT packaging:** `tork targets`, `tork doctor`, `tork kit`,
+  and `tork build --aot --target <id> --kind <kind>` build native executables,
+  static/shared libraries, Apple XCFrameworks, WebAssembly modules, and
+  zero-POSIX portable C99 projects ([builds](../toolchain/build.md#ahead-of-time-compilation---aot)).
+- The [deployment architecture reference](deployment.md) documents both the
+  shipped C99 AOT multi-target pipeline and future design notes (app shells,
+  Swift/Kotlin bindings, worker states, and remote debugging).

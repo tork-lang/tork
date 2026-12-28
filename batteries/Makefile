@@ -30,8 +30,8 @@ $(NATIVE_EMBED): ../libtork/tools/embed.c
 	$(MAKE) -C ../libtork stdlib-chunks
 
 # A battery sees libtork's public headers and its own include/ only
-# (docs/batteries/README.md, docs/contributing.md). Its Tork sources, src/*.tork then <name>.tork,
-# become embedded bytecode (docs/contributing.md).
+# (docs/batteries/README.md, docs/internals/repository.md). Its Tork sources, src/*.tork then <name>.tork,
+# become embedded bytecode (docs/internals/repository.md).
 define battery_rules
 $(1)_TORK := $(sort $(wildcard $(1)/src/*.tork)) $(wildcard $(1)/$(1).tork)
 $(BUILD)/libtork_$(1).a: $(patsubst %.c,$(BUILD)/%.o,$(wildcard $(1)/native/*.c)) $(BUILD)/$(1)/embedded.o

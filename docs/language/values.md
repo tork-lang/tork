@@ -47,6 +47,8 @@ let n = #xs
 - `#xs` is the number of elements in the array part: the `n` where `xs[1]`
   through `xs[n]` are non-nil and `xs[n + 1]` is nil.
 - `[x: 1]` (bare identifier before `:`) is the field `"x"`. `[(x): 1]` uses the value of `x` as the key.
+- Any value but nil and NaN can be a key, except a [`struct`](types.md#struct):
+  storing under one is an error.
 - Every index in the standard library is 1-based too, with inclusive
   ranges: `xs.insert(v, at: 1)` inserts at the front, `xs.unpack(2, 3)`
   returns elements 2 to 3, and `xs.enumerated()` starts at 1.

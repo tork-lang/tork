@@ -1,0 +1,29 @@
+// Constant structs the compiler alone cannot see (docs/language/types.md#struct).
+protocol Movable { mutating func go() }
+protocol Still { func go() }
+struct P: Movable {
+    var x: Double = 0.0
+    mutating func go() { x += 1.0 }
+}
+struct S: Still {                      // error: go is mutating
+    var x: Double = 0.0
+    mutating func go() { x += 1.0 }
+}
+enum E { case at(p: P) }
+class C { let p: P = P(); static let origin = P(); var q: P = P() }
+func make() -> P { return P() }
+func move(_ m: Movable) {
+    m.go()                             // error: a parameter
+    var n = m
+    n.go()
+}
+let a = make()
+a.x = 1.0                              // error: an inferred type
+a.go()                                 // error: and its method
+let c = C()
+c.q.go()
+c.p.x = 1.0                            // error: a let property
+C.origin.go()                          // error: a static let
+for (_, v) in [P()].enumerated() { v.go() }      // error: a loop variable
+switch E.at(p: P()) { case .at(let p): p.x = 5.0 }   // error: a payload
+move(P())

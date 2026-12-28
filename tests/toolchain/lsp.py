@@ -470,4 +470,132 @@ ef_labels = {i["label"] for i in next(m for m in attr_got if m.get("id") == 4)["
 assert "pure" in at_labels and "forbid" not in at_labels, at_labels
 assert "AssetLoad" in ef_labels, ef_labels
 
+# Struct semantic tokens, SymbolKind.Struct, hover allocation/size details, and opt-in AllocInLoop (W1032).
+av_dir = os.path.join(os.path.dirname(os.path.dirname(here)), "build", "make", "tests", "lsp-alloc-vis")
+os.makedirs(av_dir, exist_ok=True)
+with open(os.path.join(av_dir, ".torkrc"), "w") as f:
+    f.write('{"lint": {"AllocInLoop": "warning"}}\n')
+av_uri = "file://" + os.path.join(av_dir, "vis.tork")
+av_text = """\
+struct Vec2 {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+
+struct BigMat {
+    var m0: Double = 0.0
+    var m1: Double = 0.0
+    var m2: Double = 0.0
+    var m3: Double = 0.0
+    var m4: Double = 0.0
+    var m5: Double = 0.0
+    var m6: Double = 0.0
+    var m7: Double = 0.0
+    var m8: Double = 0.0
+}
+
+class ScalarOnly {
+    var hp: Double = 10.0
+    var armor: Int = 1i
+}
+
+class NamedEntity {
+    var name: String = "hero"
+}
+
+func addNums(_ a: Double, _ b: Double) -> Double {
+    return a + b
+}
+
+func makeList() -> [Double] {
+    return [1.0, 2.0]
+}
+
+func hotLoop(_ n: Int) -> Double {
+    var acc = 0.0
+    for i in 1...n {
+        let v = Vec2(x: 1.0, y: 2.0)
+        let s = ScalarOnly()
+        let t = [1.0]
+        let txt = "a" .. "b"
+        acc = acc + v.x + s.hp + t[1] + #txt + Double(i)
+    }
+    return acc
+}
+
+let _m = BigMat()
+let _n = NamedEntity()
+let _ = addNums(1.0, 2.0) + #makeList() + hotLoop(2i) + _m.m0 + #_n.name
+"""
+# The settings apply to files on disk.
+with open(os.path.join(av_dir, "vis.tork"), "w") as f:
+    f.write(av_text)
+av_msgs = [
+    ("initialize", {"rootUri": "file://" + av_dir, "capabilities": {}}),
+    ("initialized", {}),
+    ("textDocument/didOpen", {"textDocument": {"uri": av_uri, "languageId": "tork", "version": 1, "text": av_text}}),
+    ("textDocument/semanticTokens/full", {"textDocument": {"uri": av_uri}}),
+    ("textDocument/documentSymbol", {"textDocument": {"uri": av_uri}}),
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 0, "character": 8}}),   # Vec2
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 5, "character": 8}}),   # BigMat
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 17, "character": 8}}),  # ScalarOnly
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 22, "character": 8}}),  # NamedEntity
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 26, "character": 6}}),  # addNums
+    ("textDocument/hover", {"textDocument": {"uri": av_uri}, "position": {"line": 30, "character": 6}}),  # makeList
+    ("shutdown", None),
+    ("exit", None),
+]
+av_in = b""
+for idx, (m, p) in enumerate(av_msgs):
+    o = {"jsonrpc": "2.0", "method": m}
+    if p is not None:
+        o["params"] = p
+    if not m.startswith(("initialized", "textDocument/did", "exit")):
+        o["id"] = idx
+    av_in += frame(o)
+av_r = subprocess.run([sys.argv[1], "lsp"], input=av_in, capture_output=True, timeout=30)
+av_out, av_got = av_r.stdout, []
+while av_out:
+    head, _, rest = av_out.partition(b"\r\n\r\n")
+    n = int(head.split(b":")[1])
+    av_got.append(json.loads(rest[:n]))
+    av_out = rest[n:]
+
+av_caps = next(m for m in av_got if m.get("id") == 0)["result"]["capabilities"]
+legend = av_caps["semanticTokensProvider"]["legend"]["tokenTypes"]
+assert "struct" in legend, legend
+struct_tok_idx = legend.index("struct")
+class_tok_idx = legend.index("class")
+sem_data = next(m for m in av_got if m.get("id") == 3)["result"]["data"]
+sem_types = [sem_data[i + 3] for i in range(0, len(sem_data), 5)]
+assert struct_tok_idx in sem_types and class_tok_idx in sem_types, (struct_tok_idx, class_tok_idx, sem_types)
+
+syms = {s["name"]: s["kind"] for s in next(m for m in av_got if m.get("id") == 4)["result"]}
+assert syms.get("Vec2") == 23 and syms.get("BigMat") == 23, syms
+assert syms.get("ScalarOnly") == 5 and syms.get("NamedEntity") == 5, syms
+
+def hover_val(req_id):
+    return next(m for m in av_got if m.get("id") == req_id)["result"]["contents"]["value"]
+
+h_vec2 = hover_val(5)
+h_big = hover_val(6)
+h_scalar = hover_val(7)
+h_named = hover_val(8)
+h_add = hover_val(9)
+h_list = hover_val(10)
+assert "struct (value type, 16 B," in h_vec2, h_vec2
+assert "struct (value type, 72 B" in h_big and "copied by value" in h_big, h_big
+assert "class (heap reference" in h_scalar and "consider `struct`" in h_scalar, h_scalar
+assert "class (heap reference)" in h_named and "consider `struct`" not in h_named, h_named
+assert "zero-alloc" in h_add, h_add
+assert "Alloc" in h_list, h_list
+
+pub_diags = [m["params"]["diagnostics"] for m in av_got if m.get("method") == "textDocument/publishDiagnostics"][-1]
+w1032 = [d for d in pub_diags if d.get("code") == "W1032"]
+assert len(w1032) == 3, w1032
+w1032_msgs = "\n".join(d["message"] for d in w1032)
+assert "constructing class 'ScalarOnly'" in w1032_msgs and "consider 'struct'" in w1032_msgs, w1032_msgs
+assert "array literal allocates" in w1032_msgs and "string concatenation allocates" in w1032_msgs, w1032_msgs
+assert "Vec2" not in w1032_msgs, w1032_msgs
+
 print("lsp session ok")

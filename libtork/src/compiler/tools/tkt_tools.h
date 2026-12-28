@@ -38,7 +38,7 @@ enum {
     TKT_MISLEADINGANDOR, TKT_INTEGERPARSING, TKT_COMPARISONPRECEDENCE,
     TKT_DUPLICATESWITCHCASE, TKT_UNUSEDRESULT,
     TKT_UNDOCUMENTEDPUBLIC, TKT_NAMINGCONVENTION, TKT_REDUNDANTCONVERSION, TKT_EMPTYCATCH,
-    TKT_UNUSEDPARAMETER, TKT_PREFERFORIN,
+    TKT_UNUSEDPARAMETER, TKT_PREFERFORIN, TKT_ALLOCINLOOP,
     TKT_NRULES
 };
 
@@ -200,6 +200,7 @@ int tkt_repltype(tkt_Checker *K, const char *expr, size_t len, char *out, size_t
 typedef struct tkt_Info {
     char *type;                 /* the type at the position, written as Tork (malloc'd), or NULL */
     char *doc;                  /* the declaration's /// comment (malloc'd), or NULL */
+    char *detail;               /* optional allocation/layout note (malloc'd), or NULL */
     const char *defchunk;       /* the declaration's file, or NULL */
     unsigned defline, defcol;
     uint32_t start, end;        /* the name's byte range */
@@ -223,7 +224,7 @@ int tkt_hints(tkt_Checker *K, const char *chunkname, uint32_t start, uint32_t en
    with a TKT_TOK* type and TKT_TOK* modifier bits. Returns 0 when the file
    has no completed analysis or memory runs out. */
 enum { TKT_TOKNAMESPACE, TKT_TOKTYPE, TKT_TOKCLASS, TKT_TOKENUM, TKT_TOKINTERFACE, TKT_TOKENUMMEMBER,
-       TKT_TOKFUNCTION, TKT_TOKMETHOD, TKT_TOKPROPERTY, TKT_TOKPARAMETER, TKT_TOKVARIABLE };
+       TKT_TOKFUNCTION, TKT_TOKMETHOD, TKT_TOKPROPERTY, TKT_TOKPARAMETER, TKT_TOKVARIABLE, TKT_TOKSTRUCT };
 #define TKT_TOKDECLARATION 1
 #define TKT_TOKREADONLY 2
 #define TKT_TOKLIBRARY 4
@@ -297,7 +298,7 @@ void tkt_references(tkt_Checker *K, const char *defchunk, uint32_t defpos,
 enum {
     TKT_SYMCLASS, TKT_SYMENUM, TKT_SYMEXTENSION, TKT_SYMPROTOCOL, TKT_SYMFUNC,
     TKT_SYMMETHOD, TKT_SYMINIT, TKT_SYMDEINIT, TKT_SYMSUBSCRIPT, TKT_SYMOPERATOR, TKT_SYMPROPERTY,
-    TKT_SYMCASE, TKT_SYMLET, TKT_SYMVAR, TKT_SYMALIAS, TKT_SYMTYPEFUNC, TKT_SYMIMPORT
+    TKT_SYMCASE, TKT_SYMLET, TKT_SYMVAR, TKT_SYMALIAS, TKT_SYMTYPEFUNC, TKT_SYMIMPORT, TKT_SYMSTRUCT
 };
 
 /* A declaration: its name (in src), kind, depth (1 for a type's member,

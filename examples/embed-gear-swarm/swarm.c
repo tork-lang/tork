@@ -20,6 +20,11 @@
 #include "tork.h"
 #include "tork_lib.h"
 #include "tork_math.h"
+#include "swarm_extern.h"
+
+#ifdef TORK_AOT_SWARM
+extern int tork_aot_mod_0_load(tk_State *L, int env_idx);
+#endif
 
 #define REG_GAME   "demo.swarm.game"
 #define REG_MODULE "demo.swarm.module"
@@ -330,11 +335,15 @@ static int arena_set_player(tk_State *L)
     return 0;
 }
 
-static int arena_heal(tk_State *L)
+void arena_heal(tk_State *L, double amount)
 {
     Game *g = get_game(L);
-    float amt = (float)tkL_checknumber(L, 1);
-    g->hp = clampf(g->hp + amt, 0.0f, g->max_hp);
+    g->hp = clampf(g->hp + (float)amount, 0.0f, g->max_hp);
+}
+
+static int l_arena_heal(tk_State *L)
+{
+    arena_heal(L, tkL_checknumber(L, 1));
     return 0;
 }
 
@@ -404,12 +413,17 @@ static int arena_stats(tk_State *L)
     return 6;
 }
 
-static int arena_set_wave(tk_State *L)
+void arena_set_wave(tk_State *L, double wave)
 {
     Game *g = get_game(L);
-    int w = (int)tkL_checknumber(L, 1);
+    int w = (int)wave;
     if (w < 1) w = 1;
     g->wave = w;
+}
+
+static int l_arena_set_wave(tk_State *L)
+{
+    arena_set_wave(L, tkL_checknumber(L, 1));
     return 0;
 }
 
@@ -422,12 +436,17 @@ static int arena_announce(tk_State *L)
     return 0;
 }
 
-static int arena_enemy_count(tk_State *L)
+double arena_enemy_count(tk_State *L)
 {
     Game *g = get_game(L);
     int i, n = 0;
     for (i = 0; i < MAX_ENEMIES; i++) if (g->enemies[i].active) n++;
-    tk_pushnumber(L, n);
+    return (double)n;
+}
+
+static int l_arena_enemy_count(tk_State *L)
+{
+    tk_pushnumber(L, arena_enemy_count(L));
     return 1;
 }
 
@@ -532,11 +551,16 @@ static int arena_burst(tk_State *L)
 }
 
 /* Arena.shake(amount) */
-static int arena_shake(tk_State *L)
+void arena_shake(tk_State *L, double amount)
 {
     Game *g = get_game(L);
-    float a = (float)tkL_checknumber(L, 1);
+    float a = (float)amount;
     if (a > g->shake) g->shake = clampf(a, 0.0f, 24.0f);
+}
+
+static int l_arena_shake(tk_State *L)
+{
+    arena_shake(L, tkL_checknumber(L, 1));
     return 0;
 }
 
@@ -545,7 +569,7 @@ static int open_arena(tk_State *L)
     tk_newtable(L);
     tk_pushcfunction(L, arena_set_player, "setPlayer(speed:maxHp:)");
     tk_setfield(L, -2, "setPlayer");
-    tk_pushcfunction(L, arena_heal, "heal");
+    tk_pushcfunction(L, l_arena_heal, "heal");
     tk_setfield(L, -2, "heal");
     tk_pushcfunction(L, arena_player_pos, "playerPos");
     tk_setfield(L, -2, "playerPos");
@@ -557,11 +581,11 @@ static int open_arena(tk_State *L)
     tk_setfield(L, -2, "ringPos");
     tk_pushcfunction(L, arena_stats, "stats");
     tk_setfield(L, -2, "stats");
-    tk_pushcfunction(L, arena_set_wave, "setWave");
+    tk_pushcfunction(L, l_arena_set_wave, "setWave");
     tk_setfield(L, -2, "setWave");
     tk_pushcfunction(L, arena_announce, "announce");
     tk_setfield(L, -2, "announce");
-    tk_pushcfunction(L, arena_enemy_count, "enemyCount");
+    tk_pushcfunction(L, l_arena_enemy_count, "enemyCount");
     tk_setfield(L, -2, "enemyCount");
     tk_pushcfunction(L, arena_spawn_enemy, "spawnEnemy(kind:x:y:hp:speed:radius:)");
     tk_setfield(L, -2, "spawnEnemy");
@@ -571,7 +595,7 @@ static int open_arena(tk_State *L)
     tk_setfield(L, -2, "setOrbitals");
     tk_pushcfunction(L, arena_burst, "burst(x:y:count:color:)");
     tk_setfield(L, -2, "burst");
-    tk_pushcfunction(L, arena_shake, "shake");
+    tk_pushcfunction(L, l_arena_shake, "shake");
     tk_setfield(L, -2, "shake");
     return 1;
 }
@@ -783,7 +807,13 @@ EMSCRIPTEN_KEEPALIVE int swarm_reload(const char *src, int keep_run)
         return 0;
     }
 
+#ifdef TORK_AOT_SWARM
+    (void)src;
+    tork_aot_mod_0_load(nL, TK_GLOBALSINDEX);
+    status = TK_OK;
+#else
     status = tk_loadstring(nL, "=swarm.tork", src, strlen(src), TK_GLOBALSINDEX);
+#endif
     if (status == TK_OK)
         status = tk_pcall(nL, 0, 1, TK_NOHANDLER);
     if (status != TK_OK) {

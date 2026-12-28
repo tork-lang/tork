@@ -866,7 +866,6 @@ void tki_errorv(tk_State *L)
     tki_throw(L, TK_ERRRUN);
 }
 
-/* "chunk:line: " for the innermost Tork frame at or below level. */
 TKI_COLD void tki_where(tk_State *L, tki_Frame *ci, char *buf, size_t n)
 {
     buf[0] = 0;
@@ -880,6 +879,12 @@ TKI_COLD void tki_where(tk_State *L, tki_Frame *ci, char *buf, size_t n)
             snprintf(buf, n, "%s#%u+%u: ", id, (unsigned)p->bcid, (unsigned)(pc ? pc - 1 : 0));
         else
             snprintf(buf, n, "%s:%d: ", id, tki_getline(p, pc ? pc - 1 : 0));
+    } else if (ci > L->frames && tki_aotline(L, ci) > 0) {
+        char id[TKI_IDSIZE];
+        tk_Debug ar;
+        L->g->aotinfo((const tki_CClosure *)tki_clv(L->stack + ci->func), &ar);
+        tki_chunkidz(id, ar.source, strlen(ar.source));
+        snprintf(buf, n, "%s:%d: ", id, tki_aotline(L, ci));
     }
 }
 

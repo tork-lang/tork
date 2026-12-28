@@ -133,3 +133,78 @@ func fields(_ a: [String: Any], _ b: [String: Any]) -> String {
 let same = [x: 0, y: 0]
 check(fields(same, same), "2 43 40", "a store through another name")
 check(fields([x: 0, y: 0], [x: 0]), "1 43 40", "stores to two tables")
+
+// Arrays that grow while a loop reads them, under any name.
+func sumGrowing(_ xs: [Double], _ ys: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        s += xs[i]
+        ys[#ys + 1] = 2.0
+        ys.append(2.0)
+    }
+    return s
+}
+func pushTwo(_ xs: [Double]) { xs.append(2.0); xs.append(2.0) }
+func sumLocal(_ n: Double) -> Double {
+    let xs = Array(repeating: 1.0, count: 1)
+    let alias = xs
+    var s = 0.0
+    for i in 1...n {
+        s += xs[i]
+        alias.append(2.0)
+        pushTwo(xs)
+    }
+    return s
+}
+func twoMore(_ xs: [Double]) -> Double {
+    pushTwo(xs)
+    return 9.0
+}
+var grown: [Double] = []
+grown.append(1.0)
+check(sumGrowing(grown, grown, 5000), 9999, "two names of a growing array")
+check(sumLocal(5000), 9999, "a growing local array")
+func lateStores() -> Double {
+    var late: [Double] = []
+    late.append(1.0)
+    for _ in 1...3 { late[#late + 1] = twoMore(late) }
+    return #late
+}
+check(lateStores(), 7, "a length read before the value grows the array")
+
+// A read past the end of a typed array gives nil where the result is tested.
+func untilNil(_ xs: [Double]) -> Double {
+    var i = 1.0
+    while xs[i] != nil { i += 1 }
+    return i
+}
+func orElse(_ xs: [Double], _ i: Double) -> Double {
+    if let v = xs[i] { return v }
+    return xs[i] ?? 0.5
+}
+func testLater(_ xs: [Double], _ i: Double) -> String {
+    let v = xs[i]
+    let w = v
+    return w == nil ? "none" : "\(w)"
+}
+check(untilNil(grown), #grown + 1, "a loop until nil")
+check(orElse(grown, 1) + orElse(grown, #grown + 1) + orElse(grown, 1.5), 2, "optional reads past the end")
+check("\(testLater(grown, 1)) \(testLater(grown, 0))", "1 none", "a read tested later")
+
+// What a loop did before it reads past the end stays done.
+func fillUntil(_ out: [Double], _ xs: [Double], _ n: Double) -> Double {
+    var s = 0.0
+    for i in 1...n {
+        out[1] = i
+        s += xs[i]
+    }
+    return s
+}
+var reached: [Double] = []
+reached.append(0.0)
+var few: [Double] = []
+few.append(1.0)
+few.append(2.0)
+let (filled, _) = pcall(fillUntil, reached, few, 5.0)
+check(filled, false, "a loop past the end fails")
+check(reached[1], 3, "the loop fails where it reads past the end")

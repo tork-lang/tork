@@ -103,7 +103,7 @@ static const char *const binspell[] = {
     "=", "+", "-", "*", "/", "~/", "%", "^", "..", "==", "!=", "<", "<=", ">",
     ">=", "&&", "||", "??"
 };
-static const char *const unspell[] = {"neg", "not", "len", "try", "try?", "await", "force"};
+static const char *const unspell[] = {"neg", "not", "len", "try", "try?", "await", "force", "copy"};
 static const char *const callspell[] = {"plain", "method", "ctor", "super", "case"};
 static const char *const btypes[] = {
     "Nil", "Bool", "Double", "Int", "Vector", "LightUserdata", "String", "Table",
@@ -525,7 +525,7 @@ static void dstmt(D *d, const tkc_Node *s, int ind)
         static const char *const kinds[] = {"class", "enum", "extension", "protocol"};
         const tkc_SType *x = (const tkc_SType *)(const void *)s;
         const tkc_TypeInfo *t = x->info;
-        out(d, "%s ", kinds[x->h.op]);
+        out(d, "%s ", x->h.op == TKC_TCLASS && x->is_value ? "struct" : kinds[x->h.op]);
         dbind(d, &x->b);
         if (t && t->parent)
             out(d, " parent %s", t->parent->name->data);
