@@ -256,6 +256,7 @@ static tka_ModState *get_or_init_modstate(tk_State *L, const tka_ModuleDesc *des
                 jm->pad = 0;
                 for (e = 0; e < kd->jump_nentries; e++) {
                     tki_JumpEntry ent;
+                    memset(&ent, 0, sizeof ent);
                     init_simple_k(ms, &kd->jump_entries[e].key, &ent.key);
                     ent.off = kd->jump_entries[e].target_bb;
                     ent.hash = ent.key.tag == TKI_TSTRING ? tki_strv(&ent.key)->hash : 0;

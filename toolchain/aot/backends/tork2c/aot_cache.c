@@ -53,10 +53,10 @@ static int find_lib_dir(const char *root, char *libdir, size_t cap)
 /* The path of a library in libdir, which has a folder per layer or, in a kit, none. */
 static int find_lib(const char *libdir, const char *layer, const char *name, char *path, size_t cap)
 {
-    snprintf(path, cap, "%s/%s/%s", libdir, layer, name);
+    cli_path(path, cap, "%s/%s/%s", libdir, layer, name);
     if (cli_isfile(path))
         return 1;
-    snprintf(path, cap, "%s/%s", libdir, name);
+    cli_path(path, cap, "%s/%s", libdir, name);
     return cli_isfile(path);
 }
 

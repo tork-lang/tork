@@ -25,7 +25,7 @@ static void shape_name(const char *path, char *out, size_t cap)
 {
     const char *slash = strrchr(path, '/');
     size_t n;
-    snprintf(out, cap, "%s", slash ? slash + 1 : path);
+    snprintf(out, cap, "%.*s", (int)cap - 1, slash ? slash + 1 : path);
     n = strlen(out);
     if (n > 5 && strcmp(out + n - 5, ".tork") == 0)
         out[n - 5] = '\0';

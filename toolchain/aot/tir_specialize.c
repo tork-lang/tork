@@ -1153,8 +1153,11 @@ static void scan_local_packed_arrays(const tkt_TirModule *m, const tkt_TirProto 
             if (in->c == 0) {
                 for (r = in->a; r < p->maxregs; r++) rkind[r] = 0;
             } else {
-                for (r = in->a; r < (uint32_t)in->a + (uint32_t)in->c - 1u && r < p->maxregs; r++)
-                    rkind[r] = 0;
+                uint32_t rend = (uint32_t)in->a + (uint32_t)in->c - 1u;
+                if (rend > p->maxregs)
+                    rend = p->maxregs;
+                if (rend > in->a)
+                    memset(rkind + in->a, 0, rend - in->a);
                 if (in->c == 2 && fn_k == 5)
                     rkind[in->a] = 4; /* String.format / String.bytes returns String */
                 else if (in->c == 2 && fn_k == 8 && in->b == 3 && arg0_k == 7 && !captured[in->a])

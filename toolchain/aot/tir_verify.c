@@ -361,8 +361,10 @@ int aot_verify_noalloc(const tkt_TirModule *m, char *err, size_t errcap)
         changed = 0;
         for (pi = 0; pi < m->nprotos; pi++) {
             const tkt_TirProto *p = &m->protos[pi];
-            if (!allocs[pi] && !p->forbid_alloc && first_alloc(m, p, allocs) < p->ninsts)
-                allocs[pi] = changed = 1;
+            if (!allocs[pi] && !p->forbid_alloc && first_alloc(m, p, allocs) < p->ninsts) {
+                allocs[pi] = 1;
+                changed = 1;
+            }
         }
     }
     for (pi = 0; pi < m->nprotos && ok; pi++) {
