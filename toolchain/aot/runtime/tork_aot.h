@@ -831,7 +831,7 @@ static inline int tka_eq(tk_State *L, tk_Value **basep, uint8_t a, uint8_t b)
         return ra->u.num == rb->u.num;
     if (ra->tag != rb->tag)
         return 0;
-    if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && ra->u.obj != rb->u.obj) {
+    if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && (ra->u.obj != rb->u.obj || tki_valisstruct(ra))) {
         int r = tka_eq_slow(L, ra, rb);
         *basep = L->stack + L->ci->base;
         return r;

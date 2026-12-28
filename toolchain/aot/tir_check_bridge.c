@@ -31,6 +31,17 @@ static char *dup_str(const char *s)
     return p;
 }
 
+static tkt_TirDefault *dup_defaults(const tkt_TirDefault *src, uint32_t n)
+{
+    tkt_TirDefault *d = n ? (tkt_TirDefault *)malloc(n * sizeof *d) : NULL;
+    uint32_t i;
+    for (i = 0; d && i < n; i++) {
+        d[i] = src[i];
+        d[i].path = dup_str(src[i].path);
+    }
+    return d;
+}
+
 /* Strip leading "(...)" parameter label suffix from a Tork prototype name. */
 static int proto_name_matches(const char *proto_name, const char *fact_name)
 {
@@ -465,6 +476,7 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                     if (can_flat_cls && psid >= 0)
                         p_nfields = m->structs[psid].nfields;
 
+                    st->runs_defaults = cf->runs_defaults || (psid >= 0 && m->structs[psid].runs_defaults);
                     if (p_nfields + cf->nfields > 0) {
                         st->fields = (tkt_TirStructField *)calloc(p_nfields + cf->nfields, sizeof(tkt_TirStructField));
                         if (st->fields) {
@@ -475,6 +487,8 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                                 uint32_t fsz = 8, fal = 8;
                                 *df = *pf;
                                 df->name = dup_str(pf->name);
+                                df->defs = dup_defaults(pf->defs, pf->ndefs);
+                                df->ndefs = df->defs ? pf->ndefs : 0;
                                 field_size_align(m, df, &fsz, &fal);
                                 off = align_up(off, fal);
                                 df->c_offset = off;
@@ -491,11 +505,10 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                                                  ? old_to_new[sf->nested_class] : -1;
                                 df->ty = (can_flat_cls && df->nested_sid >= 0 && tkt_struct_is_flat(&m->structs[df->nested_sid]))
                                          ? TKT_TIR_STRUCT : sf->ty;
-                                df->has_default = sf->has_default;
-                                df->def_num = sf->def_num;
-                                df->def_i64 = sf->def_i64;
-                                df->def_bool = sf->def_bool;
-                                memcpy(df->def_vec, sf->def_vec, sizeof df->def_vec);
+                                df->defs = dup_defaults(sf->defs, sf->ndefs);
+                                df->ndefs = df->defs ? sf->ndefs : 0;
+                                if (df->nested_sid >= 0 && m->structs[df->nested_sid].runs_defaults)
+                                    st->runs_defaults = 1;
                                 if (st->is_value || st->is_flat_class) {
                                     field_size_align(m, df, &fsz, &fal);
                                     off = align_up(off, fal);

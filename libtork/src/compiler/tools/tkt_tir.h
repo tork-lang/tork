@@ -384,17 +384,27 @@ typedef struct tkt_TirProto {
     uint16_t boxed_struct_op[64];   /* tkt_TirOp where struct sid escaped */
 } tkt_TirProto;
 
+/* One value of a property's constant default: the property itself (path ""),
+   or a property inside its struct ("pos.x"). */
+typedef struct tkt_TirDefault {
+    char *path;
+    uint8_t ty;
+    double num;
+    int64_t i64;
+    int b;
+    float vec[3];
+} tkt_TirDefault;
+
 typedef struct tkt_TirStructField {
     char *name;
     uint8_t ty;          /* DOUBLE, INT, BOOL, VECTOR, STRUCT */
     int16_t nested_sid;  /* struct index when ty == TKT_TIR_STRUCT, else -1 */
     uint32_t c_offset;   /* natural-aligned C99 byte offset */
-    uint8_t has_default;
-    double def_num;
-    int64_t def_i64;
-    int def_bool;
-    float def_vec[3];
+    uint32_t ndefs;
+    tkt_TirDefault *defs;
 } tkt_TirStructField;
+
+void tkt_tir_freefield(char *name, tkt_TirDefault *defs, uint32_t n);
 
 /* Structs and classes with a flat C layout per module (the reg_*_mask width). */
 #define TKT_TIR_MAX_FLAT 64
@@ -409,6 +419,7 @@ typedef struct tkt_TirStruct {
     uint8_t is_struct_eligible;
     uint8_t is_leaf;
     uint8_t is_public;
+    uint8_t runs_defaults;   /* a default is not constant: only __fill gives it */
     uint32_t nfields;
     tkt_TirStructField *fields;
     uint32_t c_size;

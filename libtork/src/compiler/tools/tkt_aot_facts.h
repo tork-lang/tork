@@ -16,11 +16,8 @@ typedef struct tkt_AotFieldFact {
     char *name;
     uint8_t ty;              /* tkt_TirTypeKind */
     int16_t nested_class;    /* index into facts.classes if ty == TKT_TIR_STRUCT, else -1 */
-    uint8_t has_default;
-    double def_num;
-    int64_t def_i64;
-    int def_bool;
-    float def_vec[3];
+    uint32_t ndefs;
+    tkt_TirDefault *defs;    /* its constant default */
 } tkt_AotFieldFact;
 
 typedef struct tkt_AotMethodFact {
@@ -72,6 +69,7 @@ typedef struct tkt_AotClassFact {
     uint8_t is_leaf;
     uint8_t has_open_parent;
     uint8_t has_deinit;
+    uint8_t runs_defaults;   /* a default is not constant */
     uint8_t has_sub;
     uint8_t is_value;
     uint8_t is_struct_eligible;

@@ -14,7 +14,11 @@ HEAD = """struct P { var x: Double = 0.0
     var y: Double = 1.0
     func sum() -> Double { return x + y }
     func me() { return self }
-    mutating func bump(_ d: Double) { self.x += d } }
+    mutating func bump(_ d: Double) { self.x += d }
+    mutating func more(_ d: Double = 4.0) { x += d }
+    mutating func moreA(_ d) { x += d }
+    mutating func count(...) { x += select("#", ...) }
+    mutating func reset() { self = P(x: y) } }
 struct B { var p: P = P()
     var q: P = P(x: 2.0)
     var n: Double = 3.0
@@ -32,6 +36,15 @@ func editA(v) { var v = v
     v.x = 55.0
     return v }
 func pick(_ a, _ b) { return a ?? b }
+func idV(...) { var (v) = ...
+    v.x += 1.0
+    return ... }
+func idY(_ v: P) -> P { let c = Coroutine.wrap({ var w = v
+        Coroutine.yield(w)
+        w.y += 0.0
+        return w })
+    c().x = 77.0
+    return c() }
 """
 def P(x=0., y=1.): return {"x": x, "y": y}
 def B(): return {"p": P(), "q": P(2.), "n": 3.}
@@ -45,7 +58,10 @@ def plain(src):
     """The same program with structs that have no methods: their types are declared differently."""
     src = PLAIN + src[src.index("class H"):]
     src = re.sub(r"(\S+)\.shift\(([^)]*)\)", r"\1.p.x += \2; \1.n += 1.0", src)
-    src = re.sub(r"(\S+)\.bump\(([^)]*)\)", r"\1.x += \2", src)
+    src = re.sub(r"(\S+)\.more\(\)", r"\1.x += 4.0", src)
+    src = re.sub(r"(\S+)\.count\(1, nil\)", r"\1.x += 2.0", src)
+    src = re.sub(r"(\S+)\.reset\(\)", r"\1 = P(x: \1.y)", src)
+    src = re.sub(r"(\S+)\.(?:bump|moreA?)\(([^)]*)\)", r"\1.x += \2", src)
     return src.replace(".me()", "").replace(".getp()", ".p")
 def gen(rng, k):
     """One function: straight code with branches and loops over P/B places, run on a model alongside."""
@@ -71,7 +87,7 @@ def gen(rng, k):
     def get(p): return p[1][p[2]]
     def expr():
         """a P-valued expression and its value"""
-        ps = places("P"); c = rng.randint(0, 11)
+        ps = places("P"); c = rng.randint(0, 13)
         if not ps or c == 0:
             a, b = num(), num(); return "P(x: %s, y: %s)" % (lit(a), lit(b)), P(a, b)
         s = rng.choice(ps); v = copy.deepcopy(get(s)); t = s[0]
@@ -82,6 +98,7 @@ def gen(rng, k):
         if c == 8: return "pick(nil, %s)" % t, v
         if c == 9: return "%s.me()" % t, v
         if c == 10: return "(%s ? %s : P())" % (rng.choice(["true", "1.0 < 2.0"]), t), v
+        if c >= 12: return "%s(%s)" % (("idV", "idY")[c - 12], t), v
         bs = places("B")
         if bs: b = rng.choice(bs); return b[0] + ".getp()", copy.deepcopy(get(b)["p"])
         return t, v
@@ -139,7 +156,12 @@ def gen(rng, k):
         p = rng.choice(ps); d = num()
         if c == 18: out.append("%sacc = %s?.x ?? 0.0" % (pad, p[0])); env["acc"] = ("N", get(p)["x"]); return
         if c <= 10: f = rng.choice("xy"); out.append("%s%s.%s += %s" % (pad, p[0], f, lit(d))); get(p)[f] += d
-        elif c == 11: out.append("%s%s.bump(%s)" % (pad, p[0], lit(d))); get(p)["x"] += d
+        elif c == 11:
+            m = rng.choice(["bump", "more", "moreA", "count", "reset"]); arg = lit(d); v = get(p)
+            if m == "more" and d < 0: arg, d = "", 4.
+            if m == "count": arg, d = "1, nil", 2.
+            if m == "reset": arg, d = "", 0.; v["x"], v["y"] = v["y"], 1.
+            out.append("%s%s.%s(%s)" % (pad, p[0], m, arg)); v["x"] += d
         elif c == 12:
             t = get(p)["x"] + 100.; out.append("%sprint(editP(%s))" % (pad, p[0])); logs.append((len(out) - 1, t)); out[-1] = "%sacc = editP(%s)" % (pad, p[0]); env["acc"] = ("N", t)
         else: e, v = expr(); out.append("%s%s = %s" % (pad, p[0], e)); p[1][p[2]] = v

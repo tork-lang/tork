@@ -4828,16 +4828,28 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
         emitf(b, "    tork_s_%u s;\n    memset(&s, 0, sizeof s);\n", (unsigned)i);
         for (j = 0; j < st->nfields; j++) {
             const tkt_TirStructField *fld = &st->fields[j];
+            uint32_t di;
             if (fld->ty == TKT_TIR_STRUCT && fld->nested_sid >= 0) {
                 emitf(b, "    s."); emit_c_field_name(b, fld->name);
                 emitf(b, " = tka_init_s%d();\n", (int)fld->nested_sid);
-            } else if (fld->has_default) {
-                emitf(b, "    s."); emit_c_field_name(b, fld->name); emitf(b, " = ");
-                if (fld->ty == TKT_TIR_DOUBLE) emit_double_expr(b, fld->def_num);
-                else if (fld->ty == TKT_TIR_INT) emit_i64_lit(b, fld->def_i64);
-                else if (fld->ty == TKT_TIR_BOOL) emitf(b, "%d", fld->def_bool ? 1 : 0);
-                else emitf(b, "tka_v3_make((float)%g, (float)%g, (float)%g)",
-                           (double)fld->def_vec[0], (double)fld->def_vec[1], (double)fld->def_vec[2]);
+            }
+            for (di = 0; di < fld->ndefs; di++) {
+                const tkt_TirDefault *d = &fld->defs[di];
+                char seg[256];
+                const char *p = d->path;
+                emitf(b, "    s."); emit_c_field_name(b, fld->name);
+                while (*p) {
+                    size_t n = strcspn(p, ".");
+                    snprintf(seg, sizeof seg, "%.*s", (int)n, p);
+                    emitf(b, "."); emit_c_field_name(b, seg);
+                    p += n + (p[n] == '.');
+                }
+                emitf(b, " = ");
+                if (d->ty == TKT_TIR_DOUBLE) emit_double_expr(b, d->num);
+                else if (d->ty == TKT_TIR_INT) emit_i64_lit(b, d->i64);
+                else if (d->ty == TKT_TIR_BOOL) emitf(b, "%d", d->b ? 1 : 0);
+                else emitf(b, "tka_v3_make((float)%.9g, (float)%.9g, (float)%.9g)",
+                           (double)d->vec[0], (double)d->vec[1], (double)d->vec[2]);
                 emitf(b, ";\n");
             }
         }

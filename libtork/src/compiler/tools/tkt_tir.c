@@ -788,6 +788,15 @@ fail:
 
 /* ---- Top-level chunk decoder ---- */
 
+void tkt_tir_freefield(char *name, tkt_TirDefault *defs, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        free(defs[i].path);
+    free(defs);
+    free(name);
+}
+
 void tkt_tir_free(tkt_TirModule *m)
 {
     uint32_t i, j;
@@ -826,7 +835,8 @@ void tkt_tir_free(tkt_TirModule *m)
     for (i = 0; i < m->nstructs; i++) {
         free(m->structs[i].name);
         for (j = 0; j < m->structs[i].nfields; j++)
-            free(m->structs[i].fields[j].name);
+            tkt_tir_freefield(m->structs[i].fields[j].name, m->structs[i].fields[j].defs,
+                              m->structs[i].fields[j].ndefs);
         free(m->structs[i].fields);
         for (j = 0; j < m->structs[i].nmethods; j++)
             free(m->structs[i].method_names[j]);

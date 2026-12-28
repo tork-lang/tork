@@ -140,27 +140,25 @@ func stepBullets(_ bs: [Bullet], _ count: Double, _ dt: Double) {
 }
 ```
 
-Rules for `struct`:
-- Stored properties must be scalar value types (`Double`, `Int`, `Bool`,
-  `Vector`) or other `struct` types (no cycles, no `String`/table/class fields).
-- No inheritance (`E1130`), no `deinit` (`E1125`), and no `override` (`E1175`).
-- Methods, default property values, and memberwise labeled initializers work
-  just like `class`.
-
-Semantics and lowering:
-- **Value-copy semantics everywhere:** The rules are those of the language
-  ([Types](../language/types.md)), the same in `tork run` (VM) and
-  `tork build --aot`: a `struct` is copied whenever it gets a new home, and a
-  path (`bs[i].pos.x += ...`) changes the original in place. A copy whose type
-  is known is a C struct assignment; otherwise the value is tested at run time
-  and copied if it is a struct.
+What a `struct` can declare, when it is copied and what is constant are rules of
+the language, the same in the VM and in AOT: see
+[`struct`](../language/types.md#struct). This section covers how AOT stores
+them:
+- **Copies:** a copy whose type is known is a C struct assignment; otherwise the
+  value is tested at run time and copied if it is a struct.
 - **Stack allocation in AOT:** Local `struct` values compile directly to C99
   `typedef struct` stack variables with zero heap allocation and C11
-  `_Static_assert` layout verification.
+  `_Static_assert` layout verification. A struct is a heap object, as in the VM,
+  where untyped code uses it, and in the functions that build one whose default
+  has to run (`var seed: Double = roll()`); constant defaults, nested ones
+  included, keep it on the stack.
 - **Contiguous packed arrays:** Typed `[Bullet]` arrays lower to contiguous
   packed C99 buffers (`tka_PackedArr`, one contiguous allocation for all
   elements) with direct in-place indexed field access (`bs[i].pos.x += ...`),
-  `append`, `#bs`, `removeLast`, and `removeAll`. Passing `[Bullet]` across an
+  `append`, `#bs`, `removeLast`, `removeAll` and `sort`. Every other
+  [table method](../language/values.md#table-methods) works too, through a
+  lookup by name; those that return a new array, such as `map` and `filter`,
+  return an ordinary table. Passing `[Bullet]` across an
   `Any` boundary works transparently through the packed buffer's metamethods:
   untyped code gets a boxed element, and what it writes through a path
   (`xs[i].x = 1`, `xs[i].move()`) is stored back in the buffer.
@@ -172,6 +170,12 @@ Semantics and lowering:
     other read past the end is a runtime error, where the VM goes on with nil.
   - An array may grow while a loop or a path uses it, under any name: elements
     are looked up again after a call that may have moved them.
+  - It holds only what fits its type: storing an element with a property of
+    another type is a runtime error, and so is `xs[i] = nil` before the last
+    element. `xs[#xs] = nil` removes the last one, as in the VM.
+  - It is not a table to code that asks: `type(xs)` is `"userdata"`, `xs is Table`
+    is false, and functions that take the table itself, such as `pairs(xs)` and
+    `JSON.encode(xs)`, reject it. `xs.copy()` gives an ordinary table.
 
 ---
 

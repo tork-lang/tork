@@ -5,6 +5,7 @@
 ** declared Classes (including value struct layouts & leaf methods), and
 ** typed array local hints without mutating checker state.
 */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -129,66 +130,131 @@ static int fn_is_exported(K *k, const File *target, const Fn *fn)
     return 0;
 }
 
-static int extract_num_lit(const tkc_Node *n, double *out)
+/* What a property starts with, when it is known before the program runs. */
+typedef struct DefVal { uint8_t ty; double num; int64_t i64; int b; float vec[3]; } DefVal;
+
+static int const_default(const tkc_Node *n, DefVal *v)
 {
+    DefVal x, y;
     if (!n)
         return 0;
-    if (n->kind == TKC_ENUMBER) {
-        *out = ((const tkc_ENumber *)n)->n;
+    memset(v, 0, sizeof *v);
+    switch (n->kind) {
+    case TKC_EPAREN:
+        return const_default(((const tkc_EUnary *)n)->e, v);
+    case TKC_ENUMBER:
+        v->ty = TKT_TIR_DOUBLE;
+        v->num = ((const tkc_ENumber *)n)->n;
+        return 1;
+    case TKC_EINTEGER:
+        v->ty = TKT_TIR_INT;
+        v->i64 = ((const tkc_EInteger *)n)->i;
+        return 1;
+    case TKC_ETRUE: case TKC_EFALSE:
+        v->ty = TKT_TIR_BOOL;
+        v->b = n->kind == TKC_ETRUE;
+        return 1;
+    case TKC_ENAME: {
+        const tkc_Local *l = ((const tkc_EName *)n)->local;
+        return l && (l->flags & TKC_LF_CONST) && const_default(l->value.konst, v);
+    }
+    case TKC_EUNARY:
+        if (n->op != TKC_UNEG || !const_default(((const tkc_EUnary *)n)->e, v))
+            return 0;
+        v->num = -v->num;
+        v->i64 = (int64_t)(0ULL - (uint64_t)v->i64);
+        return v->ty == TKT_TIR_DOUBLE || v->ty == TKT_TIR_INT;
+    case TKC_EBINARY:
+        if (!const_default(((const tkc_EBinary *)n)->l, &x) || !const_default(((const tkc_EBinary *)n)->r, &y) ||
+            x.ty != TKT_TIR_DOUBLE || y.ty != TKT_TIR_DOUBLE)
+            return 0;
+        v->ty = TKT_TIR_DOUBLE;
+        switch (n->op) {
+        case TKC_BADD: v->num = x.num + y.num; return 1;
+        case TKC_BSUB: v->num = x.num - y.num; return 1;
+        case TKC_BMUL: v->num = x.num * y.num; return 1;
+        case TKC_BDIV: v->num = x.num / y.num; return 1;
+        default: return 0;
+        }
+    case TKC_ECALL: {
+        const tkc_ECall *c = (const tkc_ECall *)n;
+        const tkc_EName *en = (const tkc_EName *)c->fn;
+        uint32_t i;
+        if (c->n != 3 || !en || en->h.kind != TKC_ENAME || en->local || strcmp(en->name->data, "Vector") != 0)
+            return 0;
+        for (i = 0; i < 3; i++) {
+            if (!const_default(c->args[i], &x) || x.ty != TKT_TIR_DOUBLE)
+                return 0;
+            v->vec[i] = (float)x.num;
+        }
+        v->ty = TKT_TIR_VECTOR;
         return 1;
     }
-    if (n->kind == TKC_EUNARY && n->op == TKC_UNEG) {
-        const tkc_Node *sub = ((const tkc_EUnary *)n)->e;
-        if (sub && sub->kind == TKC_ENUMBER) {
-            *out = -((const tkc_ENumber *)sub)->n;
-            return 1;
-        }
+    default:
+        return 0;
     }
-    return 0;
 }
 
-static void extract_const_default(const tkc_Node *val, tkt_AotFieldFact *ff)
+static int add_default(tkt_AotFieldFact *ff, const char *path, const DefVal *v)
 {
-    if (!val)
-        return;
-    if (val->kind == TKC_ENUMBER) {
-        ff->has_default = 1;
-        ff->def_num = ((const tkc_ENumber *)val)->n;
-    } else if (val->kind == TKC_EINTEGER) {
-        ff->has_default = 1;
-        ff->def_i64 = ((const tkc_EInteger *)val)->i;
-    } else if (val->kind == TKC_ETRUE) {
-        ff->has_default = 1;
-        ff->def_bool = 1;
-    } else if (val->kind == TKC_EFALSE) {
-        ff->has_default = 1;
-        ff->def_bool = 0;
-    } else if (val->kind == TKC_EUNARY && val->op == TKC_UNEG) {
-        const tkc_Node *sub = ((const tkc_EUnary *)val)->e;
-        if (sub && sub->kind == TKC_ENUMBER) {
-            ff->has_default = 1;
-            ff->def_num = -((const tkc_ENumber *)sub)->n;
-        } else if (sub && sub->kind == TKC_EINTEGER) {
-            int64_t v = ((const tkc_EInteger *)sub)->i;
-            ff->has_default = 1;
-            ff->def_i64 = (int64_t)(0ULL - (uint64_t)v);
-        }
-    } else if (val->kind == TKC_ECALL) {
-        const tkc_ECall *call = (const tkc_ECall *)val;
-        double x, y, z;
-        if (call->n == 3 && call->fn && call->fn->kind == TKC_ENAME) {
-            const tkc_EName *en = (const tkc_EName *)call->fn;
-            if (en->name && en->name->len == 6 && memcmp(en->name->data, "Vector", 6) == 0 &&
-                extract_num_lit(call->args[0], &x) &&
-                extract_num_lit(call->args[1], &y) &&
-                extract_num_lit(call->args[2], &z)) {
-                ff->has_default = 1;
-                ff->def_vec[0] = (float)x;
-                ff->def_vec[1] = (float)y;
-                ff->def_vec[2] = (float)z;
-            }
-        }
+    tkt_TirDefault *d = (tkt_TirDefault *)realloc(ff->defs, (ff->ndefs + 1u) * sizeof *d);
+    if (!d)
+        return 0;
+    ff->defs = d;
+    d += ff->ndefs;
+    memset(d, 0, sizeof *d);
+    if ((d->path = dup_cstr(path)) == NULL)
+        return 0;
+    d->ty = v->ty;
+    d->num = v->num;
+    d->i64 = v->i64;
+    d->b = v->b;
+    memcpy(d->vec, v->vec, sizeof d->vec);
+    ff->ndefs++;
+    return 1;
+}
+
+/* The default val of the property ff, or of the property path inside it, of
+   type ty: 0 when only running the program tells it. */
+static int extract_default(K *k, const tkc_Node *val, Ty *t, uint8_t ty, const char *path, tkt_AotFieldFact *ff)
+{
+    DefVal v;
+    const tkc_ECall *c;
+    const Class *cls;
+    uint32_t i, j;
+    while (val->kind == TKC_EPAREN)
+        val = ((const tkc_EUnary *)val)->e;
+    t = tresolve(k, t);
+    if (ty != TKT_TIR_STRUCT && t->k != K_CLASS)
+        return const_default(val, &v) && v.ty == ty && add_default(ff, path, &v);
+    /* Type(name: constant, ...), which starts from Type's own defaults. */
+    if (val->kind != TKC_ECALL || t->k != K_CLASS)
+        return 0;
+    c = (const tkc_ECall *)val;
+    cls = t->u.cls.c;
+    if (!c->fn || c->fn->kind != TKC_ENAME || strcmp(((const tkc_EName *)c->fn)->name->data, cls->name->s) != 0 ||
+        cls->parent || cls->openparent)
+        return 0;
+    for (i = 0; i < cls->nmem; i++)
+        if (cls->mems[i].kind == M_INIT)
+            return 0;
+    for (i = 0; i < c->n; i++) {
+        const Mem *m = NULL;
+        char sub[256];
+        Ty *mt;
+        if (!c->labels || !c->labels[i])
+            return 0;
+        for (j = 0; j < cls->nmem && !m; j++)
+            if (cls->mems[j].kind == M_PROP && strcmp(cls->mems[j].name->s, c->labels[i]->data) == 0)
+                m = &cls->mems[j];
+        if (!m || (size_t)snprintf(sub, sizeof sub, "%s%s%s", path, *path ? "." : "", m->name->s) >= sizeof sub)
+            return 0;
+        mt = tresolve(k, m->t);
+        if (!extract_default(k, c->args[i], mt,
+                             mt->k == K_CLASS && mt->u.cls.c->is_value ? (uint8_t)TKT_TIR_STRUCT : ty_to_tir(k, mt), sub, ff))
+            return 0;
     }
+    return 1;
 }
 
 static int add_host_fn_fact(K *k, tkt_AotFacts *out, uint32_t *cap,
@@ -372,8 +438,8 @@ int tkt_export_aot_facts(tkt_Checker *K, const char *chunkname, tkt_AotFacts *ou
                     goto oom;
                 ff->ty = ty_to_tir_ext(K, m->t, cls_ptrs, out->nclasses, &ncls, NULL);
                 ff->nested_class = (ncls >= 0 && (ff->ty == TKT_TIR_STRUCT || ff->ty == TKT_TIR_TABLE)) ? ncls : -1;
-                if (m->m && m->m->value)
-                    extract_const_default(m->m->value, ff);
+                if (m->m && m->m->value && !extract_default(K, m->m->value, m->t, ff->ty, "", ff))
+                    cf->runs_defaults = 1;
                 cf->nfields++;
             }
         }
@@ -560,7 +626,8 @@ void tkt_free_aot_facts(tkt_AotFacts *facts)
         free(facts->classes[i].chunkname);
         free(facts->classes[i].name);
         for (j = 0; j < facts->classes[i].nfields; j++)
-            free(facts->classes[i].fields[j].name);
+            tkt_tir_freefield(facts->classes[i].fields[j].name, facts->classes[i].fields[j].defs,
+                              facts->classes[i].fields[j].ndefs);
         free(facts->classes[i].fields);
         for (j = 0; j < facts->classes[i].nmethods; j++)
             free(facts->classes[i].methods[j].name);

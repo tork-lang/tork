@@ -1196,8 +1196,11 @@ void tka_vararg(tk_State *L, uint8_t a, uint8_t b, uint32_t npath)
         }
         L->top = base + a + n;
     }
-    for (j = 0; j < n && j < nvar; j++)
+    for (j = 0; j < n && j < nvar; j++) {
         base[a + j] = base[j - nvar];
+        if (tki_unlikely(tki_valisstruct(base + a + j)))
+            tki_settab(base + a + j, tki_copystruct(L, tki_tabv(base + a + j)));
+    }
     for (; j < n; j++)
         tki_setnil(base + a + j);
 }
@@ -1828,6 +1831,141 @@ static int packed_mt_removelast(tk_State *L)
     return 1;
 }
 
+static void *packed_at(const tka_PackedArr *pa, uint32_t i)
+{
+    return (uint8_t *)pa->data + (size_t)i * pa->elem_size;
+}
+
+/* insert(v, at: i) */
+static int packed_mt_insert(tk_State *L)
+{
+    tka_PackedArr *pa = check_packed_arg(L, 1);
+    int pos;
+    void *v;
+    tkL_checkany(L, 2);
+    pos = tkL_checkint(L, 3);
+    tkL_argcheck(L, 1 <= pos && (uint32_t)pos <= pa->len + 1u, 3, "position out of bounds");
+    packed_append_value(L, pa, 2); /* at the end, then moved into place */
+    if ((uint32_t)pos < pa->len) {
+        v = tk_newuserdata(L, pa->elem_size);
+        memcpy(v, packed_at(pa, pa->len - 1u), pa->elem_size);
+        memmove(packed_at(pa, (uint32_t)pos), packed_at(pa, (uint32_t)pos - 1u),
+                (size_t)(pa->len - (uint32_t)pos) * pa->elem_size);
+        memcpy(packed_at(pa, (uint32_t)pos - 1u), v, pa->elem_size);
+    }
+    return 0;
+}
+
+static int packed_removeat(tk_State *L, tka_PackedArr *pa, uint32_t i)
+{
+    pa->ops->box_elem(L, packed_at(pa, i));
+    memmove(packed_at(pa, i), packed_at(pa, i + 1u), (size_t)(pa->len - i - 1u) * pa->elem_size);
+    pa->len--;
+    return 1;
+}
+
+static int packed_mt_remove(tk_State *L)
+{
+    tka_PackedArr *pa = check_packed_arg(L, 1);
+    int pos = tkL_checkint(L, 2);
+    tkL_argcheck(L, 1 <= pos && (uint32_t)pos <= pa->len, 2, "position out of bounds");
+    return packed_removeat(L, pa, (uint32_t)pos - 1u);
+}
+
+static int packed_mt_removefirst(tk_State *L)
+{
+    tka_PackedArr *pa = check_packed_arg(L, 1);
+    if (pa->len == 0)
+        tkL_error(L, "'removeFirst' on an empty table");
+    return packed_removeat(L, pa, 0);
+}
+
+/* Every other table method works on a table of the elements. Structs are
+   values, so only a method that changes its table needs them stored back. */
+static void packed_totable(tk_State *L, int idx)
+{
+    tka_PackedArr *pa = check_packed_arg(L, idx);
+    uint32_t i;
+    idx = tk_absindex(L, idx);
+    tkL_checkstack(L, 8, "too many arguments");
+    tk_createtable(L, (int)pa->len, 0);
+    for (i = 0; i < pa->len; i++) {
+        pa->ops->box_elem(L, packed_at(pa, i));
+        tk_rawseti(L, -2, (int64_t)i + 1);
+    }
+    tk_replace(L, idx);
+}
+
+/* Stack: the array, its table, the results. */
+static int packed_viatable_end(tk_State *L, int status)
+{
+    tka_PackedArr *pa = check_packed_arg(L, 1);
+    const char *name = tk_tostring(L, tk_upvalueindex(1));
+    int i, top = tk_gettop(L);
+    (void)status;
+    if (strcmp(name, "sort") == 0 || strcmp(name, "appendContents") == 0) {
+        size_t n = tk_objlen(L, 2), j;
+        uint8_t *buf = (uint8_t *)tk_newuserdata(L, n * pa->elem_size + 1u);
+        memset(buf, 0, n * pa->elem_size);
+        for (j = 0; j < n; j++) {
+            tk_rawgeti(L, 2, (int64_t)j + 1);
+            if (!pa->ops->unbox_elem(L, -1, buf + j * pa->elem_size))
+                tkL_error(L, "'%s': incompatible value for packed array", name);
+            tk_pop(L, 1);
+        }
+        if (n > pa->cap)
+            tka_packed_grow(L, pa, n);
+        if (n)
+            memcpy(pa->data, buf, n * pa->elem_size);
+        pa->len = (uint32_t)n;
+        tk_settop(L, top);
+    }
+    for (i = 3; i <= top; i++) {
+        if (tk_rawequal(L, i, 2)) {
+            tk_pushvalue(L, 1);
+            tk_replace(L, i);
+        }
+    }
+    return top - 2;
+}
+
+static int packed_viatable(tk_State *L)
+{
+    int i, n = tk_gettop(L);
+    check_packed_arg(L, 1);
+    tkL_checkstack(L, 8, "too many arguments");
+    tk_pushvalue(L, 1);
+    tk_insert(L, 1);
+    for (i = 2; i <= n + 1; i++) {
+        const tka_PackedArr *a = tk_type(L, i) == TK_TUSERDATA ? (const tka_PackedArr *)tk_touserdata(L, i) : NULL;
+        if (a && a->magic == TKA_PACKED_MAGIC)
+            packed_totable(L, i);
+    }
+    tk_gettablemethods(L);
+    tk_getfield(L, -1, tk_tostring(L, tk_upvalueindex(1)));
+    tk_replace(L, -2);
+    tk_insert(L, 2);
+    tk_pushvalue(L, 3); /* the table, kept below the call */
+    tk_insert(L, 2);
+    return tk_callyieldable(L, n, TK_MULTRET);
+}
+
+/* The function for method k, made once and kept in the metatable. */
+static int packed_push_viatable(tk_State *L, const char *k)
+{
+    if (tk_getmetatable(L, 1) && tk_getfield(L, -1, k) == TK_TFUNCTION)
+        return 1;
+    if (tk_gettablemethods(L) != TK_TTABLE || tk_getfield(L, -1, k) != TK_TFUNCTION)
+        return 0;
+    tk_pushstring(L, k);
+    tk_pushcclosurek(L, packed_viatable, k, 1, packed_viatable_end);
+    tk_getmetatable(L, 1);
+    tk_pushvalue(L, -2);
+    tk_setfield(L, -2, k);
+    tk_pop(L, 1);
+    return 1;
+}
+
 static int packed_mt_index(tk_State *L)
 {
     tka_PackedArr *pa = check_packed_arg(L, 1);
@@ -1852,6 +1990,10 @@ static int packed_mt_index(tk_State *L)
         if (strcmp(k, "append") == 0) { tk_pushcfunction(L, packed_mt_append, "append"); return 1; }
         if (strcmp(k, "removeAll") == 0) { tk_pushcfunction(L, packed_mt_removeall, "removeAll"); return 1; }
         if (strcmp(k, "removeLast") == 0) { tk_pushcfunction(L, packed_mt_removelast, "removeLast"); return 1; }
+        if (strcmp(k, "insert") == 0) { tk_pushcfunction(L, packed_mt_insert, "insert"); return 1; }
+        if (strcmp(k, "remove") == 0) { tk_pushcfunction(L, packed_mt_remove, "remove"); return 1; }
+        if (strcmp(k, "removeFirst") == 0) { tk_pushcfunction(L, packed_mt_removefirst, "removeFirst"); return 1; }
+        if (k[0] != '_' && packed_push_viatable(L, k)) return 1;
     }
     tk_pushnil(L);
     return 1;
@@ -1864,6 +2006,10 @@ static int packed_mt_newindex(tk_State *L)
     uint32_t i = (uint32_t)((int64_t)idx - 1);
     if (idx < 1.0 || (double)(i + 1u) != idx || i > pa->len)
         tka_packed_bounds_err(L, idx, pa->len, 0);
+    if (tk_type(L, 3) == TK_TNIL && i + 1u >= pa->len) { /* xs[#xs] = nil removes the last */
+        pa->len = i;
+        return 0;
+    }
     if (i == pa->cap)
         tka_packed_grow(L, pa, (uint64_t)pa->len + 1u);
     if (!pa->ops || !pa->ops->unbox_elem ||

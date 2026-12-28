@@ -497,6 +497,8 @@ typedef struct ProtoAnalysis {
     uint64_t val_mask[256];      /* bit sid: reg holds stack value struct s<sid>_r<r> */
     uint64_t ptr_mask[256];      /* bit sid: reg holds struct pointer p<sid>_r<r> */
     uint64_t boxed_struct_sids;  /* bit sid: struct sid escapes to boxed ops in this proto */
+    uint64_t heap_struct_sids;   /* bit sid: a call changes one through its heap object, so none is a C local */
+    uint8_t settled;             /* the fast functions are known, so heap_struct_sids can be */
     uint32_t boxed_struct_line[64];
     uint16_t boxed_struct_op[64];
     uint8_t is_fast_pass;        /* 1 during fast-ABI specialization pass, 0 for boxed body */
@@ -523,6 +525,24 @@ static void mark_boxed_struct(ProtoAnalysis *pa, RegVal v, uint32_t line, uint16
         }
         pa->boxed_struct_sids |= bit;
     }
+}
+
+/* Both sets only grow, so this tells whether either has. */
+static int boxed_count(const ProtoAnalysis *pa)
+{
+    uint64_t a = pa->boxed_struct_sids, b = pa->heap_struct_sids;
+    int n = 0;
+    for (; a; a &= a - 1u)
+        n++;
+    for (; b; b &= b - 1u)
+        n++;
+    return n;
+}
+
+/* Values of struct sid live in the heap in this function, not in C locals. */
+static int struct_in_heap(const tkt_TirProto *p, const ProtoAnalysis *pa, int32_t sid)
+{
+    return p->has_try || (sid >= 0 && sid < 64 && (pa->heap_struct_sids & (1ULL << (unsigned)sid)) != 0);
 }
 
 #define SRC_PARAM (-3)   /* RV_STRUCT_PTR.src: an argument, which the caller copied */
@@ -2394,7 +2414,7 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                     !p->has_try && !pa->upref_reg[a] && !struct_is_boxed(pa, (int16_t)st[in->b].id)) {
                     const tkt_TirStruct *ts = &m->structs[st[in->b].id];
                     const tkt_TirConst *kc = &p->consts[in->imm];
-                    int tmpl_ok = (kc->kind == TKT_TIR_KTEMPLATE);
+                    int tmpl_ok = (kc->kind == TKT_TIR_KTEMPLATE && !ts->runs_defaults);
                     uint32_t ti;
                     for (ti = 0; tmpl_ok && ti < kc->u.tmpl.nfields; ti++) {
                         const tkt_TirString *ks = &m->strings[kc->u.tmpl.fields[ti].key_str];
@@ -2421,6 +2441,8 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                         sid = (!p->has_try && !pa->upref_reg[a]) ? resolve_value_struct(m, p, in, st[in->b]) : -1;
                         if (sid >= 0)
                             in->struct_id = sid;
+                        if (sid >= 0 && m->structs[sid].runs_defaults)
+                            mark_boxed_struct(pa, rv_struct(sid), in->line, in->op); /* __fill runs them */
                         if (sid >= 0 && !struct_is_boxed(pa, sid)) {
                             in->ty = TKT_TIR_STRUCT;
                             res = rv_struct(sid);
@@ -2451,6 +2473,11 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                             RegVal srcv = (ch->upvals[u].idx == a) ? rv_proto((int32_t)cid) : st[ch->upvals[u].idx];
                             if (pa->upref_reg[ch->upvals[u].idx])
                                 srcv = rv_any();
+                            if (is_struct_rv(srcv) || srcv.kind == RV_STALE_PTR) {
+                                /* The closure holds the heap object, not a C struct. */
+                                mark_boxed_struct(pa, srcv, in->line, in->op);
+                                srcv = rv_any();
+                            }
                             cpa->uv_in[u] = rv_join(cpa->uv_in[u], srcv);
                         } else if (ch->upvals[u].kind == TKT_TIR_UPUP) {
                             RegVal srcv = pa->uv_in[ch->upvals[u].idx];
@@ -3199,7 +3226,8 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                             }
                         }
                         if ((tp->has_fast_abi || self_tentative) && nargs == tp->nparams && c_ok && uvs_ok) {
-                            int args_ok = 1;
+                            int args_ok = !(tp->nrets == 1 && tp->ret_ty == TKT_TIR_STRUCT &&
+                                            struct_in_heap(p, pa, tp->ret_struct));
                             uint8_t arg_ptr_mask = 0;
                             uint8_t k;
                             for (k = 0; k < nargs; k++) {
@@ -3216,7 +3244,8 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                                     if (!(av.kind == RV_PACKED_ARR && av.id == tp->param_struct[k])) { args_ok = 0; break; }
                                 } else if (tp->param_ty[k] == TKT_TIR_STRUCT) {
                                     if (!((av.kind == RV_STRUCT || av.kind == RV_STRUCT_PTR) &&
-                                          av.id >= 0 && !struct_is_boxed(pa, (int16_t)av.id) &&
+                                          av.id >= 0 &&
+                                          (m->structs[av.id].is_value || !struct_is_boxed(pa, (int16_t)av.id)) &&
                                           (av.id == tp->param_struct[k] || is_ancestor(m, tp->param_struct[k], (int16_t)av.id)))) {
                                         args_ok = 0;
                                         break;
@@ -3467,6 +3496,9 @@ static int analyze_proto_once(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *
                     /* Dynamic call uses st[a] as a runtime value: taint a if it was a static callee reg. */
                     if (callee.kind == RV_PROTO || callee.kind == RV_EXTERN || callee.kind == RV_MATH)
                         pa->tainted_reg[a] = 1;
+                    if (pa->settled && callee.kind == RV_PROTO && in->b != 1 && st[a + 1].kind == RV_STRUCT_PTR && st[a + 1].id >= 0 &&
+                        st[a + 1].id < 64 && m->structs[st[a + 1].id].is_value)
+                        pa->heap_struct_sids |= 1ULL << (unsigned)st[a + 1].id; /* self, which a method may change */
                     {
                         uint32_t aend = (in->b == 0) ? p->maxregs : (uint32_t)a + (uint32_t)in->b;
                         for (r = (uint32_t)a + 1u; r < aend && r < p->maxregs; r++)
@@ -4404,7 +4436,7 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
         int changed = 0;
         int fast_abi_grew = 0;
         int synth_added = 0;
-        uint64_t old_bs;
+        int old_bs;
 
         for (pi = 0; pi < m->nprotos; pi++) {
             all_pa[pi].has_call_args = 0;
@@ -4412,16 +4444,16 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
         }
 
         /* Top-down / parent-before-child pass order: main_proto first, then all protos. */
-        old_bs = all_pa[m->main_proto].boxed_struct_sids;
+        old_bs = boxed_count(&all_pa[m->main_proto]);
         analyze_proto(m, &m->protos[m->main_proto], all_pa, 0);
-        if (all_pa[m->main_proto].boxed_struct_sids != old_bs)
+        if (boxed_count(&all_pa[m->main_proto]) != old_bs)
             changed = 1;
         for (pi = 0; pi < m->nprotos; pi++) {
             if (pi == m->main_proto)
                 continue;
-            old_bs = all_pa[pi].boxed_struct_sids;
+            old_bs = boxed_count(&all_pa[pi]);
             analyze_proto(m, &m->protos[pi], all_pa, 1);
-            if (all_pa[pi].boxed_struct_sids != old_bs)
+            if (boxed_count(&all_pa[pi]) != old_bs)
                 changed = 1;
         }
 
@@ -4511,19 +4543,21 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
        tentative pass-0 escape marks only if no proto uses fast_abi on them, then
        re-analyze every proto using only confirmed tp->has_fast_abi, repeating if
        boxed_struct_sids grows. */
+    for (pi = 0; pi < m->nprotos; pi++)
+        all_pa[pi].settled = 1;
     for (;;) { /* ends: boxed structs only grow, fast functions only shrink */
         int grown = 0;
-        uint64_t old_bs = all_pa[m->main_proto].boxed_struct_sids;
+        int old_bs = boxed_count(&all_pa[m->main_proto]);
         analyze_proto(m, &m->protos[m->main_proto], all_pa, 0);
-        if (all_pa[m->main_proto].boxed_struct_sids != old_bs)
+        if (boxed_count(&all_pa[m->main_proto]) != old_bs)
             grown = 1;
         for (pi = 0; pi < m->nprotos; pi++) {
             tkt_TirProto *p = &m->protos[pi];
             if (pi == m->main_proto)
                 continue;
-            old_bs = all_pa[pi].boxed_struct_sids;
+            old_bs = boxed_count(&all_pa[pi]);
             analyze_proto(m, p, all_pa, p->has_fast_abi ? 1 : 0);
-            if (all_pa[pi].boxed_struct_sids != old_bs)
+            if (boxed_count(&all_pa[pi]) != old_bs)
                 grown = 1;
         }
         if (propagate_boxed_structs(m, all_pa))

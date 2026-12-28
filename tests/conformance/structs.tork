@@ -2,6 +2,8 @@
 // flat fields, defaults, methods, value-copy semantics in VM and AOT,
 // nested struct mutation vs copy, optionals, closures, and packed [Struct] arrays.
 
+import Math
+
 func check(_ got: Any, _ want: Any, _ what: String) {
     if got != want {
         error(what .. ": got " .. String(got) .. ", want " .. String(want), 2)
@@ -344,3 +346,195 @@ let growing = Coroutine.create({ growItems({ v in Coroutine.yield(v) }) })
 Coroutine.resume(growing)
 Coroutine.resume(growing, 8.0)
 check(select("#", Coroutine.resume(growing, 10.0)), 1, "and yields")
+
+// 13. What a struct can declare: init, statics, operators, protocols, extensions.
+protocol Movable {
+    func at() -> Double
+    mutating func go(_ d: Double)
+}
+struct Money: Movable {
+    var cents: Double = 0.0
+    let unit: Double = 100.0
+    init(_ amount: Double) { self.cents = amount * 100.0 }
+    static let free = Money(0.0)
+    static func of(_ cents: Double) -> Money {
+        var m = Money(0.0)
+        m.cents = cents
+        return m
+    }
+    static func + (a: Money, b: Money) -> Money { return Money.of(a.cents + b.cents) }
+    static func < (a: Money, b: Money) -> Bool { return a.cents < b.cents }
+    static func == (a: Money, b: Money) -> Bool { return Math.floor(a.cents) == Math.floor(b.cents) }
+    func description() -> String { return "$" .. String(cents / unit) }
+    func callAsFunction(_ k: Double) -> Double { return cents * k }
+    func at() -> Double { return cents }
+    mutating func go(_ d: Double) { cents += d }
+}
+extension Money {
+    mutating func twice(_ d: Double) { go(d); go(d) }
+    static prefix func - (a: Money) -> Money { return Money.of(-a.cents) }
+}
+struct Purse { var m: Money = Money(1.0) }
+func moved(_ m: Movable) -> Double {
+    var m = m
+    m.go(5.0)
+    return m.at()
+}
+var cash = Money(1.5) + Money.of(25.0)
+let before = cash
+cash += Money(2.0)
+cash.twice(10.0)
+check(String(cash) .. " \(before)", "$3.95 $1.75", "init, operators and description")
+check(moved(cash), 400, "a protocol value is a copy")
+check(cash.at(), 395, "and the original is unchanged")
+check(before < cash && cash > before, true, "comparison operators")
+check((-cash)(2.0), -790, "prefix operator and callAsFunction")
+check(Money.of(1.2) == Money.of(1.9), true, "a declared == ")
+check(Purse(m: Money.of(100.4)) == Purse(), true, "and of a nested struct")
+check(Money.free.cents, 0, "static property")
+
+// 14. == without a declaration compares the properties.
+struct Mixed {
+    var i: Int = 3i
+    var b: Bool = true
+    var v: Vector = Vector(1, 2, 3)
+    var d: Vec2 = Vec2(x: 1.0)
+}
+struct Vec2Like { var x: Double = 0.0; var y: Double = 0.0 }
+func same(_ p: Any, _ q: Any) -> Bool { return p == q }
+check(Mixed() == Mixed(), true, "equal properties")
+check(Mixed(i: 4i) == Mixed() || Mixed(b: false) == Mixed() || Mixed(v: Vector(1, 2, 4)) == Mixed()
+        || Mixed(d: Vec2()) == Mixed(), false, "each property counts")
+check(same(Vec2(), Vec2Like()) || same(Vec2(), nil) || same(Vec2(), 1), false, "other types are not equal")
+let nanv = Vec2(x: 0.0 / 0.0)
+check(nanv == nanv || same(nanv, nanv), false, "NaN is not equal to itself, in a struct either")
+check([Vec2(x: 1.0), Vec2(x: 2.0)].contains(Vec2(x: 2.0)), true, "contains uses ==")
+
+// 15. Defaults that are not one literal, also nested.
+func three() -> Double { return 3.0 }
+struct Inner { var x: Double = 1.0; var y: Double = 1.0 + 1.0 }
+struct Outer {
+    var a: Inner = Inner(x: 2.0)
+    var n: Double = -2.0 * 3.0
+}
+struct Runs { var n: Double = three(); var a: Inner = Inner(x: three()) }
+func defaults() -> Double {
+    let o = Outer()
+    var r = Runs()
+    let s = r
+    r.a.x += 1.0
+    return o.a.x * 1000 + o.a.y * 100 + o.n + s.n * 10 + r.a.x + s.a.x
+}
+check(defaults(), 2231, "computed defaults")
+
+// 16. Copies through varargs, several results, swaps, classes and closures.
+func spread(...) -> Double {
+    var (p, q) = ...
+    p.x = 9.0
+    var t = [...]
+    t[2].x = 8.0
+    let (r, s) = ...
+    return p.x * 1000 + t[2].x * 100 + r.x * 10 + s.x + q.x
+}
+var one = Vec2(x: 1.0)
+var two = Vec2(x: 2.0)
+check(spread(one, two), 9814, "each use of ... copies")
+func both() { return one, two }
+var (m1, m2) = both()
+m1.x = 7.0
+m1, m2 = m2, m1
+check(m1.x * 100 + m2.x * 10 + one.x, 271, "results and a swap")
+class Holder { var v: Vec2 = Vec2(x: 1.0) }
+class Child: Holder { }
+let kid1 = Child()
+let kid2 = Child()
+kid1.v.x = 5.0
+check(kid1.v.x * 10 + kid2.v.x, 51, "instances do not share a default")
+struct Counter {
+    var n: Double = 0.0
+    func reader() -> Any { return { () -> Double in self.n } }
+    func snapshot() -> Any { let me = self; return { () -> Double in me.n } }
+    mutating func reset(_ n: Double) { self = Counter(n: n) }
+    mutating func up(_ d: Double = 1.0) { n += d }
+    mutating func many(...) { n += select("#", ...) }
+    mutating func any(_ v: Any) { n += v }
+    mutating func yielding() { n += 1.0; Coroutine.yield(n); n += 1.0 }
+    mutating func fails() throws { n += 1.0; throw "no" }
+}
+func counts() -> Double {
+    var c = Counter(n: 4.0)
+    let read = c.reader()
+    let first = c.snapshot()
+    let kept = c
+    c.reset(7.0)
+    return c.n * 1000 + kept.n * 100 + read() * 10 + first()
+}
+check(counts(), 7474, "self = value changes no copy; a closure shares self")
+
+// 17. A change made by a mutating method is kept, whatever the call looks like.
+func counter() -> Counter { return Counter() }
+func calls(_ cs: [Counter], _ v: Any) -> Double {
+    var c = counter()
+    c.up()
+    c.up(v)
+    c.many(1, v)
+    c.any(v)
+    cs[1].up()
+    cs[1].up(v)
+    cs[1].many(1, v)
+    cs[1].any(v)
+    var last = cs.removeLast()
+    last.many(1)
+    return c.n * 100 + cs[1].n * 10 + last.n
+}
+check(calls([Counter(), Counter(n: 5.0)], 3.0), 996, "missing, untyped and variadic arguments")
+var topc = counter()
+topc.up()
+check(topc.n, 1, "a struct returned by a function, at the top level")
+do { try topc.fails() } catch { topc.up() }
+try? topc.fails()
+check(topc.n, 4, "a change made before an error")
+let yields = Coroutine.wrap({
+    var c = counter()
+    c.yielding()
+    let cs: [Counter] = [Counter(n: 10.0)]
+    cs[1].yielding()
+    return c.n * 100 + cs[1].n
+})
+yields()
+yields()
+check(yields(), 212, "a change around a yield")
+
+// 18. Every array method works on an array of structs.
+func arrays(_ xs: [Vec2]) -> String {
+    var out: [String] = []
+    xs.insert(Vec2(x: 7.0), at: 1)
+    out.append(String(xs.remove(at: 2)?.x ?? 0))
+    out.append(String(xs.map({ v in v.x }).reduce(0, { a, b in a + b })))
+    out.append(String(#xs.filter({ v in v.x > 2.0 })))
+    var f = xs.removeFirst() ?? Vec2()
+    f.x += 1.0
+    out.append(String(f.x))
+    xs.sort { a, b in a.x > b.x }
+    out.append(String(xs[1].x))
+    xs[#xs] = nil
+    out.append(String(#xs))
+    let c = xs.copy()
+    c[1].x = 50.0
+    out.append(String(xs[1].x))
+    return out.joined(separator: " ")
+}
+check(arrays([Vec2(x: 1.0), Vec2(x: 2.0), Vec2(x: 3.0)]), "1 12 2 8 3 1 3", "array methods")
+
+// 19. Untyped code: properties by name, and none can be added.
+func rename(_ v: Any) -> Any {
+    var v = v
+    v["x"] = 6.0
+    return v
+}
+check(rename(one).x + one.x, 7, "an untyped copy")
+for f in [{ v in var v = v; v.other = 1 }, { v in var v = v; v[1] = 1 }] {
+    let (ok, message) = pcall(f, Vec2())
+    check(ok, false, "a struct cannot gain a property")
+    check(message.contains("cannot gain a property"), true, "and says so")
+}
