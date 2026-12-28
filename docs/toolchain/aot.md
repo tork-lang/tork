@@ -357,6 +357,20 @@ tork kit clean
 On Windows, `tork` runs and builds bytecode; `tork build --aot` can still write
 the C sources with `--emit-c`.
 
+### The C compiler
+
+A plain build takes the first of `--cc`, `TORK_AOT_CC`, `CC` and `cc`. A build
+with `--target` or `--release` uses the compiler `tork doctor` lists for the
+target (Xcode's clang, the NDK's, `emcc`; `CC` or `cc` for a Linux host) and
+ignores `--cc` and `TORK_AOT_CC`. `TORK_AOT_CFLAGS` adds flags.
+
+| Tork level | C compiler flags |
+|---|---|
+| `-O 0` | `-O0 -g` |
+| `-O 1` (default) | `-O1` |
+| `-O 2` | `-O3` |
+| `--release` | `-O3` at any level; `-O` still sets Tork's own optimizer |
+
 ### Where the runtime comes from
 
 An installed `tork` carries the C sources of the runtime and the batteries. The
@@ -511,7 +525,7 @@ across four layers without adding extra annotations to your code:
 | Flag | Effect |
 |---|---|
 | `--aot` | Compiles via `Tork → TIR → C99` |
-| `-O 0\|1\|2` | Optimization level (bytecode + C compiler `-O`) |
+| `-O 0\|1\|2` | Optimization level of Tork and of [the C compiler](#the-c-compiler) (default 1) |
 | `--target <id>` | Target profile from `tork targets` (default: host) |
 | `--kind <kind>` | Output kind: `exe`, `lib`, `shared`, `xcframework`, `web`, `c-project` |
 | `--debug` / `--release` | Dev build (default) vs locked compiler-free ship build |
