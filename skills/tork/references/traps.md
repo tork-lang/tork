@@ -47,6 +47,19 @@ assert(next == 15.0)
 - No inheritance, no `deinit`, no `subscript`, no `override`.
 - Need reference semantics or string/collection fields? Use `class`.
 
+### Changing a `struct` parameter, `let` or loop variable (`E1183`, `E1184`)
+These are constant copies. Change an element through its path, or copy it into a `var`:
+```tork
+struct Bullet {
+    var x: Double = 0.0
+    var vx: Double = 1.0
+}
+func step(_ bullets: [Bullet]) {
+    for i in 1...#bullets { bullets[i].x += bullets[i].vx }   // not: for b in bullets { b.x += b.vx }
+}
+```
+A method that changes `self` is declared `mutating func`.
+
 ### `public` is module-level only (`E1139`)
 Inside `class`, `struct`, or `enum`, members are public by default. Writing `public func foo()` inside a type body is a syntax error (`E1139`); only `private` is valid on members.
 

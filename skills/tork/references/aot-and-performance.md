@@ -42,7 +42,7 @@ struct Bullet {
 
 - **Allowed field types:** `Double`, `Int`, `Bool`, `Vector`, and nested `struct` (no cycles, no `String`/table/class/function fields).
 - **Disallowed on `struct`:** superclass inheritance (`E1130`), `deinit` (`E1125`), `subscript`, and `override` (`E1175`).
-- **Semantics:** Value-copy on assignment (`var b = a`), argument pass, return, and `var item = arr[i]` in **both** VM and AOT. Indexed field updates (`arr[i].pos.x += dt`) mutate in place without copying.
+- **Semantics:** Copied whenever it gets a new home (`var b = a`, argument, return, `var item = arr[i]`), the same in VM and AOT. Paths (`arr[i].pos.x += dt`) mutate in place without copying.
 - **AOT lowering:** Local `struct`s compile to C99 stack structs (0 B GC); typed `[Bullet]` arrays compile to contiguous `tka_PackedArr` buffers with direct `append`, `#arr`, `removeLast`, `removeAll`, and transparent `Any` boundary metamethods.
 - **Size rule of thumb:** Keep hot-path structs `<= 64 B` (<= 8 `Double`s). Structs over 64 B are flagged in `tork lsp` hover and `tork build --aot --report=alloc` when copied or passed by value inside loops; prefer in-place updates inside `[MyStruct]` or a closed `class` for large objects. See [`../examples/structs_aot.tork`](../examples/structs_aot.tork).
 

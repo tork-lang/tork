@@ -76,6 +76,7 @@ check(a.pos.x, 15.0, "in-place nested field compound assignment")
 
 // 3. Value-copy semantics on function calls and return values.
 func mutateArg(_ p: Body) -> Double {
+    var p = p
     p.vx = -999.0
     p.pos.x = -888.0
     return p.vx + p.pos.x
@@ -86,7 +87,7 @@ func cloneBody(_ p: Body) -> Body {
 }
 
 let mutSum = mutateArg(a)
-check(mutSum, -1887.0, "callee sees mutated parameter copy")
+check(mutSum, -1887.0, "callee sees its own copy")
 check(a.vx, 2.0, "caller vx unchanged after call")
 check(a.pos.x, 15.0, "caller nested pos.x unchanged after call")
 
@@ -170,3 +171,125 @@ check(#fleet, 4, "count after removeLast")
 check(popped.pos.x, 51.0, "popped element value")
 fleet.removeAll()
 check(#fleet, 0, "count after removeAll")
+
+// 8. A copy wherever a value gets a new home, whether or not its type is known.
+struct Hull {
+    var pos: Vec2 = Vec2()
+    var hp: Int = 1i
+
+    func place() -> Vec2 { return self.pos }
+    func me() -> Hull { return self }
+    mutating func move(_ dx: Double) { self.pos.x += dx }
+}
+class Ship { var hull = Hull() }
+
+var ship = Ship()
+var h2 = ship.hull
+h2.pos.x = 7.0
+check(ship.hull.pos.x, 0.0, "copy out of a class property")
+ship.hull.pos.x = 3.0
+ship.hull.move(5.0)
+check(ship.hull.pos.x, 8.0, "a path and a mutating method change the original")
+var pos = ship.hull.place()
+pos.x = 0.0
+var me = ship.hull.me()
+me.hp = 42i
+check(ship.hull.pos.x, 8.0, "a returned property is a copy")
+check(ship.hull.hp, 1i, "a returned self is a copy")
+let other = ship
+other.hull.hp = 8i
+check(ship.hull.hp, 8i, "classes are still shared")
+
+func poke(_ v: Any) {
+    var v = v
+    v.x = 99.0
+}
+let pts = [Vec2(x: 1.0), Vec2(x: 2.0)]
+func intact(_ what: String) {
+    check(pts[1].x, 1.0, what)
+    check(pts[2].x, 2.0, what)
+}
+var dict = ["k": Vec2(x: 1.0)]
+var got = dict["k"]
+got.x = 9.0
+poke(dict["k"])
+for (_, v) in dict { poke(v) }
+var vals = dict.values()
+vals[1].x = 9.0
+check(dict.k.x, 1.0, "copy out of a dictionary")
+for p in pts { poke(p) }
+var last = pts.last()
+last.x = 9.0
+var list = pts.copy()
+list[1].x = 9.0
+list = pts.sorted { $0.x < $1.x }
+list[1].x = 9.0
+list = pts.dropFirst()
+list[1].x = 9.0
+list = pts.map { $0 }
+list[1].x = 9.0
+list = pts.filter { $0.x > 0.0 }
+list[1].x = 9.0
+list = []
+list.appendContents(pts)
+list[1].x = 9.0
+var (u1, u2) = pts.unpack()
+u1.x = 9.0
+u2.x = 9.0
+intact("copy out of an array")
+list = Array(repeating: Vec2(), count: 2)
+list[1].x = 9.0
+check(list[2].x, 0.0, "Array(repeating:count:) copies")
+
+enum Shape { case at(p: Vec2), none }
+switch Shape.at(p: pts[1]) {
+    case .at(let p): poke(p)
+    default: error("no match")
+}
+switch pts[1] { case let p: var p2 = p
+    p2.x = 9.0 }
+if let p = pts[1] { var p2 = p
+    p2.x = 9.0 }
+var thrown: Any = nil
+do { throw pts[1] } catch { thrown = error }
+thrown.x = 9.0
+var none: Any = nil
+var either = none ?? pts[1]
+either.x = 9.0
+either = true && pts[1]
+either.x = 9.0
+either = true ? pts[1] : none
+either.x = 9.0
+intact("bindings, throw and logic")
+
+// 9. == compares fields; a struct is not a key.
+check(Vec2(x: 1.0) == Vec2(x: 1.0), true, "equal fields")
+check(Vec2(x: 1.0) != Vec2(x: 2.0), true, "different fields")
+check(Hull() == Hull(), true, "nested fields")
+check(pts.firstIndex(Vec2(x: 2.0)), 2, "firstIndex by value")
+check(pts.contains(Vec2(x: 2.0)), true, "contains by value")
+var keyed = [:]
+var keyError: Any = nil
+do { keyed[Vec2()] = 1 } catch { keyError = error }
+check(keyError != nil, true, "a struct key is an error")
+
+// 10. Values of different types merged by a branch.
+func firstOf(_ a, _ b) { return a ?? b }
+check(firstOf(nil, 2), 2, "?? keeps a number")
+check(firstOf(1, 2), 1, "?? keeps the first")
+
+// 11. Structs without methods; untyped values and optional reads of arrays.
+struct Dot { var x: Double = 1.0 }
+struct Spot { var x: Double = 2.0 }
+func fillDots(_ d: Any) {
+    var ds: [Dot] = [Dot(), d]
+    ds.append(d)
+    for i in 1...3 { ds.append(Dot(x: i)) }
+    d.x = 9.0
+    let last = ds.removeLast()
+    check(last?.x ?? 0.0, 3, "removeLast then an optional read")
+    check(ds[2].x + ds[3].x, 10, "an untyped value is copied into the array")
+    check(ds.count(), 5, "count")
+}
+fillDots(Dot(x: 5.0))
+check(Spot().x, 2, "defaults of a type with the same fields")

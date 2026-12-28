@@ -89,7 +89,7 @@ Tork is a small, fast, embeddable language with Swift-inspired syntax, a pure-C9
 | Need | File |
 |---|---|
 | Idiomatic syntax, "Prefer -> Avoid", types, modules, `Package.tork`, C embedding | [references/language.md](references/language.md) |
-| Exact `E1001`–`E1182` & `W1001`–`W1032` diagnostic lookup and fixes | [references/errors.md](references/errors.md) |
+| Exact `E1001`–`E1185` & `W1001`–`W1032` diagnostic lookup and fixes | [references/errors.md](references/errors.md) |
 | Common syntax, runtime, allocation, and AOT/FTLC pitfalls | [references/traps.md](references/traps.md) |
 | AOT (`--backend c` / `tork2c`, `--cc ftlc`), `struct`, auto-opts, C FFI, kits | [references/aot-and-performance.md](references/aot-and-performance.md) |
 | `@pure`, `@bounded`, `@nothrow`, `@forbid`, `@requires`/`@ensures`, custom `effect` | [references/contracts-and-effects.md](references/contracts-and-effects.md) |

@@ -856,6 +856,7 @@ struct Particle {
 }
 
 func mutateCopy(_ p: Particle) -> Double {
+    var p = p
     p.vx = 999.0
     p.pos.x = 888.0
     return p.vx + p.pos.x
@@ -938,7 +939,7 @@ struct Size {
         self.x = a
         self.y = a * 2
     }
-    func grow() {
+    mutating func grow() {
         self.x += 1
     }
 }
@@ -958,7 +959,7 @@ func fill() {
 }
 func boxed() {
     var s = Size(4)
-    let d: Any = s
+    var d: Any = s
     s.grow()
     d.grow()
     d.grow()
@@ -1005,7 +1006,7 @@ boxed()
     assert chk_old.returncode != 0 and "E1158" in (chk_old.stdout + chk_old.stderr), \
         f"expected E1158 for removed @value attribute, got: {chk_old.stdout + chk_old.stderr}"
 
-    # Boxed/dynamic struct value-copy test (exercises synthesized T.__copy in AOT boxed mode).
+    # Boxed/dynamic struct value-copy test (copies of boxed structs).
     p3_box_src = os.path.join(p3_dir, "boxed_struct_copy.tork")
     with open(p3_box_src, "w") as fh:
         fh.write("""\

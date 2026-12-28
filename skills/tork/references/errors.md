@@ -1,6 +1,6 @@
 # Tork Diagnostic & Error Reference
 
-Complete lookup table of every active source error (`E1001`–`E1182`) and lint rule (`W1001`–`W1032`) emitted by `tork check` and `tork lint`.
+Complete lookup table of every active source error (`E1001`–`E1185`) and lint rule (`W1001`–`W1032`) emitted by `tork check` and `tork lint`.
 
 Inspect any diagnostic in context with:
 
@@ -123,6 +123,9 @@ Configure lint severities (`off`, `warning`, `error`) in `.torkrc` by either cod
 | `E1180` | `@requires(...)` precondition not proven at call site | Establish precondition with `guard`/`if` or matching caller `@requires` |
 | `E1181` | `@ensures(...)` postcondition not proven at `return` | Ensure every return path satisfies the postcondition |
 | `E1182` | Override or protocol conformance strengthens `@requires`, weakens `@ensures`, or adds forbidden effects | Keep subtype contracts no stricter on inputs and no weaker on outputs |
+| `E1183` | Changing a constant `struct`: a `let`, a parameter or a `for` variable, directly or with a `mutating` method | Copy it first: `var p = p` |
+| `E1184` | A `struct` method that is not `mutating` changes `self` | Mark it `mutating func` |
+| `E1185` | `mutating` on something other than an instance method of a `struct` | Remove it (`class` methods may always change `self`) |
 
 ## Lint Rules (`W1001`–`W1032`)
 

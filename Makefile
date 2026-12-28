@@ -84,6 +84,7 @@ fuzz:
 test-aot: all
 	python3 tests/toolchain/aot.py build/make/toolchain/tork build/make/tests/aot
 	python3 tests/toolchain/aot_targets.py build/make/toolchain/tork build/make/tests/aot-targets
+	python3 tests/toolchain/struct_parity.py build/make/toolchain/tork build/make/tests/struct-parity
 
 # Removes every generated file: all output lives under build/.
 clean:
