@@ -57,6 +57,9 @@ static RegVal rv_ty(uint8_t t)
     r.src = -1;
     return r;
 }
+/* A type table with no static handle of its own; `sid` records which declared
+   type it belongs to, so constructors can be matched by identity. */
+static RegVal rv_type_table(int32_t sid) { RegVal r = rv_ty(TKT_TIR_TABLE); r.id = sid; return r; }
 static RegVal rv_proto(int32_t pid) { RegVal r = { RV_PROTO, TKT_TIR_ANY, pid, -1 }; return r; }
 static RegVal rv_extern(int32_t eid) { RegVal r = { RV_EXTERN, TKT_TIR_ANY, eid, -1 }; return r; }
 static RegVal rv_math(uint8_t mop) { RegVal r = { RV_MATH, TKT_TIR_ANY, (int32_t)mop, -1 }; return r; }
@@ -111,6 +114,8 @@ static RegVal rv_join(RegVal a, RegVal b)
     if (b.kind == RV_STALE_PTR) return b;
     if (a.kind == RV_STRUCT_PTR && b.kind == RV_STRUCT_PTR && a.id == b.id)
         return rv_struct_ptr_from(a.id, (a.src == b.src) ? a.src : -1);
+    if (a.kind == RV_TY && b.kind == RV_TY && a.ty == b.ty)
+        return rv_ty(a.ty); /* same type, different type-table identity */
     return rv_any();
 }
 
@@ -246,37 +251,6 @@ static int16_t find_arr_hint(const tkt_TirModule *m, uint32_t line)
     return -1;
 }
 
-static int16_t match_value_struct_tmpl(const tkt_TirModule *m, const tkt_TirConst *kc)
-{
-    uint32_t si, fi, ti;
-    if (!m || !kc || kc->kind != TKT_TIR_KTEMPLATE)
-        return -1;
-    for (si = 0; si < m->nstructs; si++) {
-        const tkt_TirStruct *st = &m->structs[si];
-        int all_ok = 1;
-        if (!st->is_value || st->nfields != kc->u.tmpl.nfields)
-            continue;
-        for (ti = 0; ti < kc->u.tmpl.nfields; ti++) {
-            const tkt_TirString *ks = &m->strings[kc->u.tmpl.fields[ti].key_str];
-            int found = 0;
-            for (fi = 0; fi < st->nfields; fi++) {
-                if (st->fields[fi].name && strlen(st->fields[fi].name) == ks->len &&
-                    memcmp(st->fields[fi].name, ks->data, ks->len) == 0) {
-                    found = 1;
-                    break;
-                }
-            }
-            if (!found) {
-                all_ok = 0;
-                break;
-            }
-        }
-        if (all_ok)
-            return (int16_t)si;
-    }
-    return -1;
-}
-
 static int16_t find_struct_field(const tkt_TirStruct *st, const char *name, uint32_t len)
 {
     uint32_t fi;
@@ -288,6 +262,84 @@ static int16_t find_struct_field(const tkt_TirStruct *st, const char *name, uint
             return (int16_t)fi;
     }
     return -1;
+}
+
+/* Whether kc is the instance template of type sid: exactly its field names. */
+static int tmpl_matches_type(const tkt_TirModule *m, const tkt_TirConst *kc, int16_t sid)
+{
+    uint32_t want = 0, ti;
+    int16_t s;
+    if (kc->kind != TKT_TIR_KTEMPLATE)
+        return 0;
+    for (s = sid; s >= 0; s = m->structs[s].parent_sid) {
+        want += m->structs[s].nfields;
+        if (m->structs[s].is_flat_class)
+            break; /* flat classes already include inherited fields */
+    }
+    if (want != kc->u.tmpl.nfields)
+        return 0;
+    for (ti = 0; ti < kc->u.tmpl.nfields; ti++) {
+        const tkt_TirString *ks = &m->strings[kc->u.tmpl.fields[ti].key_str];
+        for (s = sid; s >= 0; s = m->structs[s].parent_sid) {
+            if (find_struct_field(&m->structs[s], ks->data, ks->len) >= 0)
+                break;
+        }
+        if (s < 0)
+            return 0;
+    }
+    return 1;
+}
+
+/* The value struct instantiated by TOBJ `in`, or -1. Different types may have
+   the same field names, so the type table in register b (or the constructor
+   being compiled) decides; the field names alone decide only when a single
+   declared type has them. */
+static int16_t resolve_value_struct(const tkt_TirModule *m, const tkt_TirProto *p,
+                                    const tkt_TirInst *in, RegVal table)
+{
+    const tkt_TirConst *kc = &p->consts[in->imm];
+    int16_t sid = -1;
+    uint32_t si;
+    int n = 0;
+    if (table.kind == RV_TY && table.ty == TKT_TIR_TABLE && table.id >= 0) {
+        sid = (int16_t)table.id;
+        return (m->structs[sid].is_value && tmpl_matches_type(m, kc, sid)) ? sid : -1;
+    }
+    if (in->b == 0 && p->ctor_tmpl_k >= 0) {
+        for (si = 0; si < m->nstructs; si++) {
+            if (m->structs[si].ctor_proto == (int32_t)p->id && tmpl_matches_type(m, kc, (int16_t)si)) {
+                sid = (int16_t)si;
+                n++;
+            }
+        }
+        if (n == 1)
+            return m->structs[sid].is_value ? sid : -1;
+        n = 0;
+    }
+    for (si = 0; si < m->nstructs; si++) {
+        if (tmpl_matches_type(m, kc, (int16_t)si)) {
+            sid = (int16_t)si;
+            n++;
+        }
+    }
+    return (n == 1 && m->structs[sid].is_value) ? sid : -1;
+}
+
+/* The value struct whose declaration is the only one on this line, or -1. */
+static int16_t find_value_struct_by_line(const tkt_TirModule *m, uint32_t line)
+{
+    int16_t sid = -1;
+    uint32_t si;
+    if (line == 0)
+        return -1;
+    for (si = 0; si < m->nstructs; si++) {
+        if (m->structs[si].linedefined != line)
+            continue;
+        if (sid >= 0)
+            return -1;
+        sid = (int16_t)si;
+    }
+    return (sid >= 0 && m->structs[sid].is_value) ? sid : -1;
 }
 
 static int32_t find_struct_method(const tkt_TirStruct *st, const char *name, uint32_t len)
@@ -1928,12 +1980,17 @@ static void analyze_proto(tkt_TirModule *m, tkt_TirProto *p, ProtoAnalysis *all_
                     if (sub_csid >= 0 && !struct_is_boxed(pa, sub_csid)) {
                         res = rv_class_table(sub_csid);
                     } else {
-                        sid = (!p->has_try && !pa->upref_reg[a]) ? match_value_struct_tmpl(m, &p->consts[in->imm]) : -1;
+                        sid = (!p->has_try && !pa->upref_reg[a]) ? resolve_value_struct(m, p, in, st[in->b]) : -1;
                         if (sid >= 0)
                             in->struct_id = sid;
                         if (sid >= 0 && !struct_is_boxed(pa, sid)) {
                             in->ty = TKT_TIR_STRUCT;
                             res = rv_struct(sid);
+                        } else if (sid < 0 && in->b != 0) {
+                            /* Possibly the type table a declaration creates. */
+                            int16_t dsid = find_value_struct_by_line(m, in->line);
+                            res = (dsid >= 0 && !tmpl_matches_type(m, &p->consts[in->imm], dsid))
+                                      ? rv_type_table(dsid) : rv_ty(TKT_TIR_TABLE);
                         } else {
                             res = rv_ty(TKT_TIR_TABLE);
                         }
@@ -3836,120 +3893,6 @@ static int compute_fast_abi(tkt_TirModule *m, tkt_TirProto *p, const ProtoAnalys
     return 1;
 }
 
-static int const_is_small_int(const tkt_TirConst *kc, int64_t *out)
-{
-    if (kc->kind == TKT_TIR_KNUMBER) {
-        double d = kc->u.num;
-        int64_t iv = (int64_t)d;
-        if ((double)iv == d && iv >= -1000000 && iv <= 1000000) {
-            if (out) *out = iv;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Detect pure strictly-decreasing 1-param Double -> Double recursive fast-ABI functions
-   (e.g. fib) that can run as an entry-guarded int64_t fast path p<id>_fast_i64(int64_t)
-   with zero L / _depth per-call overhead and exact IEEE-754 Double equivalence. */
-static void detect_int_rec_fast(const tkt_TirModule *m, tkt_TirProto *p)
-{
-    uint32_t i;
-    int has_base_cmp = 0;
-    int has_self_call = 0;
-    int all_calls_dec = 1;
-    (void)m;
-
-    p->int_rec_fast = 0;
-    p->int_rec_max_n = 0;
-    if (!p->has_fast_abi || !p->is_recursive || p->nparams != 1 || p->nrets != 1 ||
-        p->param_ty[0] != TKT_TIR_DOUBLE || p->ret_ty != TKT_TIR_DOUBLE)
-        return;
-
-    for (i = 0; i < p->ninsts; i++) {
-        const tkt_TirInst *in = &p->insts[i];
-        switch (in->op) {
-        case TKT_TIROP_MOV:
-        case TKT_TIROP_ADD:
-        case TKT_TIROP_SUB:
-        case TKT_TIROP_JMP:
-        case TKT_TIROP_NOP:
-        case TKT_TIROP_RET:
-        case TKT_TIROP_UGET:
-            break;
-        case TKT_TIROP_KNUM:
-            break;
-        case TKT_TIROP_KCONST:
-            if (!const_is_small_int(&p->consts[in->imm], NULL))
-                return;
-            break;
-        case TKT_TIROP_ADDK:
-        case TKT_TIROP_SUBK:
-            if (!const_is_small_int(&p->consts[in->c], NULL))
-                return;
-            break;
-        case TKT_TIROP_JLT:
-        case TKT_TIROP_JLE:
-        case TKT_TIROP_JNLT:
-        case TKT_TIROP_JNLE:
-        case TKT_TIROP_JEQ:
-        case TKT_TIROP_JNE:
-            if (in->a == 0 && (in->op == TKT_TIROP_JLT || in->op == TKT_TIROP_JLE ||
-                               in->op == TKT_TIROP_JNLT || in->op == TKT_TIROP_JNLE))
-                has_base_cmp = 1;
-            break;
-        case TKT_TIROP_JEQK:
-        case TKT_TIROP_JNEK:
-            if (!const_is_small_int(&p->consts[in->extra], NULL))
-                return;
-            break;
-        case TKT_TIROP_CALL:
-            if (in->direct_proto != (int32_t)p->id)
-                return;
-            has_self_call = 1;
-            /* Check immediately preceding SUBK r_arg = r0 - c with c >= 1. */
-            if (i > 0 && p->insts[i - 1].op == TKT_TIROP_SUBK &&
-                p->insts[i - 1].a == (uint8_t)(in->a + 1u) && p->insts[i - 1].b == 0) {
-                int64_t cv = 0;
-                if (!const_is_small_int(&p->consts[p->insts[i - 1].c], &cv) || cv < 1)
-                    all_calls_dec = 0;
-            } else {
-                all_calls_dec = 0;
-            }
-            break;
-        default:
-            return;
-        }
-    }
-    if (has_base_cmp && has_self_call && all_calls_dec && p->nblocks >= 2) {
-        /* Verify bb_0 guards low values of r0 to a non-calling RET leaf block,
-           guaranteeing bounded recursion depth <= n for all integer n >= 0. */
-        const tkt_TirBlock *b0 = &p->blocks[0];
-        if (b0->ninsts > 0) {
-            const tkt_TirInst *t = &p->insts[b0->first_inst + b0->ninsts - 1u];
-            int32_t base_bb = -1;
-            if (t->a == 0 && (t->op == TKT_TIROP_JNLT || t->op == TKT_TIROP_JNLE))
-                base_bb = b0->succ0;
-            else if (t->a == 0 && (t->op == TKT_TIROP_JLT || t->op == TKT_TIROP_JLE))
-                base_bb = b0->succ1;
-            if (base_bb >= 0 && (uint32_t)base_bb < p->nblocks) {
-                const tkt_TirBlock *bb = &p->blocks[base_bb];
-                uint32_t k;
-                int has_call = 0, ends_ret = 0;
-                for (k = 0; k < bb->ninsts; k++) {
-                    uint16_t op = p->insts[bb->first_inst + k].op;
-                    if (op == TKT_TIROP_CALL) has_call = 1;
-                    if (k + 1u == bb->ninsts && op == TKT_TIROP_RET) ends_ret = 1;
-                }
-                if (!has_call && ends_ret) {
-                    p->int_rec_fast = 1;
-                    p->int_rec_max_n = 75; /* fib(75) = 2.11e15 < 2^53 and depth <= 75 << 12000 */
-                }
-            }
-        }
-    }
-}
-
 void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
 {
     ProtoAnalysis *all_pa;
@@ -4118,8 +4061,6 @@ void aot_specialize_module(tkt_TirModule *m, int interrupts_on)
             break;
     }
     aot_refine_effects(m, interrupts_on);
-    for (pi = 0; pi < m->nprotos; pi++)
-        detect_int_rec_fast(m, &m->protos[pi]);
 
     free(all_pa);
 }

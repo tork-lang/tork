@@ -1275,28 +1275,6 @@ static void emit_direct_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
     int first = 1;
     int ret_is_tkval = (nres == 1 && tp->nrets == 1 && is_tkval_ty(tp->ret_ty));
 
-    if (tp->int_rec_fast && tp->nparams == 1 && tp->nrets == 1 &&
-        tp->param_ty[0] == TKT_TIR_DOUBLE && tp->ret_ty == TKT_TIR_DOUBLE &&
-        nres == 1 && !(in_fast_body && tp->id == p->id)) {
-        uint8_t ar = (uint8_t)(a + 1u);
-        emitf(b, "    { double _fa = ");
-        emit_read_scalar(b, p, ar, TKT_TIR_DOUBLE);
-        emitf(b, "; double _fr = (_fa >= 0.0 && _fa <= %d.0 && (double)(int64_t)_fa == _fa) ? (double)p%u_fast_i64((int64_t)_fa) : p%u_fast(",
-              (int)tp->int_rec_max_n, (unsigned)tp->id, (unsigned)tp->id);
-        if (tp->fast_needs_L) emitf(b, "L, ");
-        if (tp->is_recursive) emitf(b, "%s, ", (in_fast_body && p->is_recursive) ? "_depth + 1" : "0");
-        emitf(b, "_fa); ");
-        if (!is_multret && (in_fast_body || p->reg_is_unboxed[a]))
-            emitf(b, "d_r%u = _fr; }\n", (unsigned)a);
-        else
-            emitf(b, "tki_setnum(base + %u, _fr); }\n", (unsigned)a);
-        if (!in_fast_body && tp->fast_needs_L)
-            emit_reload_base(b);
-        if (is_multret && !in_fast_body)
-            emitf(b, "    L->top = base + %u;\n", (unsigned)(a + 1u));
-        return;
-    }
-
     emitf(b, "    ");
     if (ret_is_tkval) {
         emitf(b, "{ tk_Value _tv = ");
@@ -1443,102 +1421,6 @@ static void emit_extern_call_stmt(Buf *b, const tkt_TirModule *m, const tkt_TirP
         emitf(b, "    tki_setnil(base + %u);\n", (unsigned)a);
     if (!in_fast_body && (ef->pass_state || !ef->is_nothrow))
         emit_reload_base(b);
-}
-
-/* ---- Emit pure bounded int64_t recursive fast path (p<id>_fast_i64) ---- */
-
-static void emit_int_rec_fast_proto(const tkt_TirProto *p, Buf *b)
-{
-    uint32_t r, bi, ii;
-    uint8_t *bb_used = compute_bb_used(p);
-    if (!bb_used) {
-        b->failed = 1;
-        return;
-    }
-
-    emitf(b, "static int64_t p%u_fast_i64(int64_t i_r0)\n{\n", (unsigned)p->id);
-    for (r = 1; r < p->maxregs; r++) {
-        if (p->reg_scalar_mask[r] & 1u)
-            emitf(b, "    int64_t i_r%u = 0;\n", (unsigned)r);
-    }
-    emitf(b, "    (void)i_r0;\n");
-    for (r = 1; r < p->maxregs; r++) {
-        if (p->reg_scalar_mask[r] & 1u)
-            emitf(b, "    (void)i_r%u;\n", (unsigned)r);
-    }
-    for (bi = 0; bi < p->nblocks; bi++) {
-        const tkt_TirBlock *blk = &p->blocks[bi];
-        if (bb_used[bi])
-            emitf(b, "bb_%u:\n", (unsigned)bi);
-        for (ii = 0; ii < blk->ninsts; ii++) {
-            const tkt_TirInst *in = &p->insts[blk->first_inst + ii];
-            switch (in->op) {
-            case TKT_TIROP_NOP:
-            case TKT_TIROP_UGET:
-                break;
-            case TKT_TIROP_MOV:
-                emitf(b, "    i_r%u = i_r%u;\n", (unsigned)in->a, (unsigned)in->b);
-                break;
-            case TKT_TIROP_KNUM:
-                emitf(b, "    i_r%u = %dLL;\n", (unsigned)in->a, (int)in->imm);
-                break;
-            case TKT_TIROP_KCONST:
-                emitf(b, "    i_r%u = ", (unsigned)in->a);
-                emit_i64_lit(b, (int64_t)p->consts[in->imm].u.num);
-                emitf(b, ";\n");
-                break;
-            case TKT_TIROP_ADD:
-                emitf(b, "    i_r%u = i_r%u + i_r%u;\n", (unsigned)in->a, (unsigned)in->b, (unsigned)in->c);
-                break;
-            case TKT_TIROP_SUB:
-                emitf(b, "    i_r%u = i_r%u - i_r%u;\n", (unsigned)in->a, (unsigned)in->b, (unsigned)in->c);
-                break;
-            case TKT_TIROP_ADDK:
-                emitf(b, "    i_r%u = i_r%u + ", (unsigned)in->a, (unsigned)in->b);
-                emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
-                emitf(b, ";\n");
-                break;
-            case TKT_TIROP_SUBK:
-                emitf(b, "    i_r%u = i_r%u - ", (unsigned)in->a, (unsigned)in->b);
-                emit_i64_lit(b, (int64_t)p->consts[in->c].u.num);
-                emitf(b, ";\n");
-                break;
-            case TKT_TIROP_JMP:
-                emitf(b, "    goto bb_%d;\n", (int)in->imm);
-                break;
-            case TKT_TIROP_JEQ: case TKT_TIROP_JNE:
-            case TKT_TIROP_JLT: case TKT_TIROP_JLE:
-            case TKT_TIROP_JNLT: case TKT_TIROP_JNLE: {
-                const char *opstr = "==";
-                if (in->op == TKT_TIROP_JEQ) opstr = "==";
-                else if (in->op == TKT_TIROP_JNE) opstr = "!=";
-                else if (in->op == TKT_TIROP_JLT) opstr = "<";
-                else if (in->op == TKT_TIROP_JLE) opstr = "<=";
-                else if (in->op == TKT_TIROP_JNLT) opstr = ">=";
-                else if (in->op == TKT_TIROP_JNLE) opstr = ">";
-                emitf(b, "    if (i_r%u %s i_r%u) goto bb_%d;\n",
-                      (unsigned)in->a, opstr, (unsigned)in->b, (int)in->imm);
-                break;
-            }
-            case TKT_TIROP_JEQK: case TKT_TIROP_JNEK:
-                emitf(b, "    if (i_r%u %s ", (unsigned)in->a, in->op == TKT_TIROP_JEQK ? "==" : "!=");
-                emit_i64_lit(b, (int64_t)p->consts[in->extra].u.num);
-                emitf(b, ") goto bb_%d;\n", (int)in->imm);
-                break;
-            case TKT_TIROP_CALL:
-                emitf(b, "    i_r%u = p%u_fast_i64(i_r%u);\n",
-                      (unsigned)in->a, (unsigned)p->id, (unsigned)(in->a + 1u));
-                break;
-            case TKT_TIROP_RET:
-                emitf(b, "    return i_r%u;\n", (unsigned)in->a);
-                break;
-            default:
-                break;
-            }
-        }
-    }
-    emitf(b, "    return 0;\n}\n\n");
-    free(bb_used);
 }
 
 /* ---- Emit pure unboxed fast-ABI body (p<id>_fast) ---- */
@@ -2177,8 +2059,17 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
     uint32_t i;
     int first = 1;
     int needs_safeenv = 0;
-    int has_flat_cls_param = 0;
+    int needs_boxed_ref = 0; /* a table argument must be used in place, not copied out */
 
+    if (p->owner_struct >= 0 && p->nparams > 0 && p->param_ty[0] == TKT_TIR_STRUCT &&
+        p->param_struct[0] == p->owner_struct) {
+        /* A method may change `self` directly or through a call. */
+        for (i = 0; i < p->ninsts && !needs_boxed_ref; i++) {
+            uint16_t op = p->insts[i].op;
+            needs_boxed_ref = op == TKT_TIROP_TSETF || op == TKT_TIROP_TSET || op == TKT_TIROP_TSETN ||
+                              op == TKT_TIROP_CALL;
+        }
+    }
     for (i = 0; i < p->ninsts; i++) {
         if (p->insts[i].math_op != TKT_MATH_NONE ||
             (p->insts[i].op == TKT_TIROP_BUILTIN && p->insts[i].ty == TKT_TIR_VECTOR)) {
@@ -2191,13 +2082,14 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
             (uint32_t)p->param_struct[i] < m->nstructs &&
             (m->structs[p->param_struct[i]].is_flat_class ||
              m->structs[p->param_struct[i]].is_synth_record)) {
-            has_flat_cls_param = 1;
+            needs_boxed_ref = 1;
             break;
         }
     }
     emitf(b, "static int p%u_entry(tk_State *L)\n{\n", (unsigned)p->id);
-    if (has_flat_cls_param) {
-        /* Dynamic VM calls to flat-class methods use the boxed table path to preserve reference aliasing. */
+    if (needs_boxed_ref) {
+        /* Dynamic calls to flat-class methods and to struct methods that may change `self`
+           use the boxed table path, so the caller's object is the one updated. */
         emitf(b, "    (void)p%u_fast;\n    return p%u_boxed(L);\n}\n\n", (unsigned)p->id, (unsigned)p->id);
         return;
     }
@@ -2238,15 +2130,6 @@ static void emit_fast_thunk(const tkt_TirModule *m, const tkt_TirProto *p, Buf *
             emitf(b, " && args[%u].tag == %s", (unsigned)i, tki_tag_for_tir(p->param_ty[i]));
     }
     emitf(b, ")) {\n");
-
-    if (p->int_rec_fast && p->nparams == 1 && p->nrets == 1 &&
-        p->param_ty[0] == TKT_TIR_DOUBLE && p->ret_ty == TKT_TIR_DOUBLE) {
-        emitf(b, "        double _fa = args[0].u.num;\n");
-        emitf(b, "        if (tki_likely(_fa >= 0.0 && _fa <= %d.0 && (double)(int64_t)_fa == _fa)) {\n",
-              (int)p->int_rec_max_n);
-        emitf(b, "            tki_setnum(args, (double)p%u_fast_i64((int64_t)_fa));\n", (unsigned)p->id);
-        emitf(b, "            L->top = args + 1;\n            return 1;\n        }\n");
-    }
 
     if (p->nrets == 2) {
         emitf(b, "        return p%u_fast(", (unsigned)p->id);
@@ -2328,9 +2211,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
     uint8_t *bb_used;
     const char *entry_name = p->has_fast_abi ? "boxed" : "entry";
 
-    /* If Dual-ABI fast entrypoint is enabled, emit p<id>_fast_i64 (if any) and p<id>_fast first. */
-    if (p->int_rec_fast)
-        emit_int_rec_fast_proto(p, b);
+    /* If Dual-ABI fast entrypoint is enabled, emit p<id>_fast first. */
     if (p->has_fast_abi)
         emit_fast_proto(m, p, NULL, b);
 
@@ -4703,8 +4584,6 @@ int aot_emit_module_c99(const tkt_TirModule *m, const char *mod_sym,
     for (i = 0; i < m->nprotos; i++) {
         const tkt_TirProto *p = &m->protos[i];
         emitf(b, "static int p%u_entry(tk_State *L);\n", (unsigned)i);
-        if (p->int_rec_fast)
-            emitf(b, "static int64_t p%u_fast_i64(int64_t i_r0);\n", (unsigned)i);
         if (p->has_fast_abi) {
             emit_fast_sig(b, p, NULL);
             emitf(b, ";\n");

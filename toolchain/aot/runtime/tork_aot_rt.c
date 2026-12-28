@@ -815,12 +815,21 @@ void tka_tsetf_slow(tk_State *L, tka_ProtoState *ps, uint8_t a, uint8_t b, uint3
     tki_settable(L, rb, key, base + a);
 }
 
+static void packed_fill(tk_State *L, uint8_t a, uint32_t n);
+
 void tka_tfill(tk_State *L, uint8_t a, uint8_t b, uint8_t c, uint32_t start, uint32_t frame_top)
 {
     tk_Value *base = L->stack + L->ci->base;
     tk_Value *ra = base + a;
-    tki_Table *t = tki_tabv(ra);
+    tki_Table *t;
     uint32_t n = c ? (uint32_t)b : (uint32_t)(L->top - ra - 1), j;
+    if (ra->tag != TKI_TTABLE) {
+        packed_fill(L, a, n);
+        base = L->stack + L->ci->base;
+        L->top = base + (frame_top > L->ci->top - L->ci->base ? frame_top : L->ci->top - L->ci->base);
+        return;
+    }
+    t = tki_tabv(ra);
     if (start + n > t->asize)
         tki_resize(L, t, start + n, tki_nodecap(t));
     base = L->stack + L->ci->base;
@@ -1597,9 +1606,8 @@ static int packed_mt_removeall(tk_State *L)
     return 0;
 }
 
-static int packed_mt_append(tk_State *L)
+static void packed_append_value(tk_State *L, tka_PackedArr *pa, int idx)
 {
-    tka_PackedArr *pa = check_packed_arg(L, 1);
     uint8_t tmp[512];
     void *buf = tmp;
     if (pa->elem_size > sizeof tmp) {
@@ -1608,13 +1616,29 @@ static int packed_mt_append(tk_State *L)
             tki_runerror(L, "not enough memory");
     }
     memset(buf, 0, pa->elem_size);
-    if (!pa->ops || !pa->ops->unbox_elem || !pa->ops->unbox_elem(L, 2, buf)) {
+    if (!pa->ops || !pa->ops->unbox_elem || !pa->ops->unbox_elem(L, idx, buf)) {
         if (buf != tmp) free(buf);
-        tkL_argerror(L, 2, "incompatible value for packed array");
+        tkL_argerror(L, idx, "incompatible value for packed array");
     }
     tka_packed_append(L, pa, buf);
     if (buf != tmp) free(buf);
+}
+
+static int packed_mt_append(tk_State *L)
+{
+    packed_append_value(L, check_packed_arg(L, 1), 2);
     return 0;
+}
+
+/* Array literal of boxed values into the packed array in register a. */
+static void packed_fill(tk_State *L, uint8_t a, uint32_t n)
+{
+    tka_PackedArr *pa = check_packed_arg(L, (int)a + 1);
+    uint32_t j;
+    if (L->top < L->stack + L->ci->base + a + 1 + n)
+        L->top = L->stack + L->ci->base + a + 1 + n;
+    for (j = 0; j < n; j++)
+        packed_append_value(L, pa, (int)(a + 2u + j));
 }
 
 static int packed_mt_removelast(tk_State *L)

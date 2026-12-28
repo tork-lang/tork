@@ -915,6 +915,76 @@ print(#arr)
     aot_p3v = run([p3_val_bin], cwd=repo, env=san_env)
     assert aot_p3v.stdout == vm_p3v.stdout, f"struct parity mismatch:\nVM:  {vm_p3v.stdout!r}\nAOT: {aot_p3v.stdout!r}"
 
+    # Struct identity: types with the same field names keep their own defaults, a custom
+    # init and `self` changes reach the caller, and literals fill packed arrays. The last
+    # case has more structs than the 64 that specialization keeps flat.
+    p3_ident = """\
+struct Pos {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+struct Scale {
+    var x: Double = 1.0
+    var y: Double = 1.0
+}
+class Point {
+    var x: Double = 3.0
+    var y: Double = 4.0
+}
+struct Size {
+    var x: Double = 0.0
+    var y: Double = 0.0
+    init(_ a: Double) {
+        self.x = a
+        self.y = a * 2
+    }
+    func grow() {
+        self.x += 1
+    }
+}
+func typed() -> Double {
+    let s = Scale(x: 3.0)
+    return s.x * 10 + s.y
+}
+func dynamic() -> Any {
+    let s: Any = Scale()
+    return s.x
+}
+func fill() {
+    let v = Scale()
+    var xs: [Scale] = [Scale(x: 2.0), v]
+    xs.append(Scale(y: 3.0))
+    print(#xs, xs[1].x, xs[1].y, xs[2].x, xs[3].y)
+}
+func boxed() {
+    var s = Size(4)
+    let d: Any = s
+    s.grow()
+    d.grow()
+    d.grow()
+    let p = Point()
+    let q = Pos()
+    print(s.x, s.y, d.x, p.x, p.y, q.x)
+}
+print(typed(), dynamic())
+fill()
+boxed()
+"""
+    many = "".join(
+        f"struct S{i} {{\n    var x: Double = {i}.0\n    var y: Double = 1.0\n}}\n" for i in range(70))
+    for i in (0, 63, 64, 69):
+        many += (f"func f{i}(_ v: S{i}, _ xs: [S{i}]) -> S{i} {{\n    var w = v\n    w.x += xs[1].x\n    return w\n}}\n"
+                 f"print(f{i}(S{i}(), [S{i}(x: 2.0)]).x, S{i}().x)\n")
+    for name, code in (("struct_identity", p3_ident), ("struct_many", many)):
+        id_src = os.path.join(p3_dir, name + ".tork")
+        id_bin = os.path.join(p3_dir, name + "_bin")
+        with open(id_src, "w") as fh:
+            fh.write(code)
+        vm_id = run([tork, "run", id_src], cwd=repo, env=env)
+        run([tork, "build", "--aot", "-O", "2", id_src, "-o", id_bin], cwd=repo, env=san_env)
+        aot_id = run([id_bin], cwd=repo, env=san_env)
+        assert aot_id.stdout == vm_id.stdout, f"{name} mismatch:\nVM:  {vm_id.stdout!r}\nAOT: {aot_id.stdout!r}"
+
     # Negative struct validation tests + removed @value check (E1158).
     for idx, (bad_code, want_err) in enumerate([
         ("class Base {}\nstruct Sub: Base { var x: Double = 0.0 }\n", "E1130"),
@@ -1435,10 +1505,23 @@ var ms = testMod()
 var mneg = (-1) % 7
 var mfrac = 1.5 % 7
 
-// Bounded int64 recursive fast path + fractional/negative fallback:
+// Recursion + fractional/negative arguments:
 var f10 = fib(10)
 var ffrac = fib(3.5)
 var fneg = fib(-2)
+
+// Recursive results beyond 2^53 and 2^63 stay Doubles:
+func pow2(_ n: Double) -> Double {
+    if n < 1 { return 1 }
+    let a = pow2(n - 1)
+    return a + a
+}
+func pow3(_ n: Double) -> Double {
+    if n < 1 { return 1 }
+    let a = pow3(n - 1)
+    return a + a + a
+}
+print(pow2(52), pow2(63), pow2(75), pow3(40), pow3(75))
 
 print(s1, sdyn, sb, ls, zsum, ms, mneg, mfrac, f10, ffrac, fneg)
 """)
@@ -1449,7 +1532,6 @@ print(s1, sdyn, sb, ls, zsum, ms, mneg, mfrac, f10, ffrac, fneg)
     with open(os.path.join(opt_cdir, "mod_000.c")) as fh:
         opt_c = fh.read()
     assert "tka_packed_new_filled_d" in opt_c, "expected packed Array(repeating:count:) lowering"
-    assert "_fast_i64(" in opt_c, "expected int64 recursive fast path for fib"
     assert "_il_" in opt_c and "% 7LL" in opt_c, "expected int64 loop counter & modulo narrowing"
     run([tork, "build", "--aot", "-O", "2", opt_src, "-o", opt_bin], cwd=repo, env=san_env)
     aot_opt = run([opt_bin], cwd=repo, env=san_env)
@@ -1469,7 +1551,7 @@ print(s)
     oob_r = run([oob_bin], cwd=repo, env=san_env, check=False)
     assert oob_r.returncode != 0 and "out of bounds" in (oob_r.stdout + oob_r.stderr), \
         f"expected out-of-bounds error on BCE OOB loop, got rc={oob_r.returncode}: {oob_r.stdout + oob_r.stderr}"
-    print("  [PASS] scalar packed arrays, BCE (empty/break/OOB), param propagation, int modulo & int64 recursion", flush=True)
+    print("  [PASS] scalar packed arrays, BCE (empty/break/OOB), param propagation, int modulo & recursion", flush=True)
 
     # 13b. Tier 3 optimizations: flat closed classes, synthesized record arrays + upvalues,
     #      and GC-safe recursive tk_Value fast-ABI (plus sound fallbacks).

@@ -338,8 +338,6 @@ typedef struct tkt_TirProto {
     uint8_t  nfast_uvs;          /* immutable packed-array upvalues passed directly to p_fast */
     uint8_t  fast_uv_idx[4];     /* upvalue slot index */
     int16_t  fast_uv_sid[4];     /* packed-array element struct_id or TKT_PACKED_SID_* */
-    uint8_t  int_rec_fast;     /* 1 if pure bounded integer-domain recursive fast path p<id>_fast_i64 exists */
-    int32_t  int_rec_max_n;    /* max exact-Double safe arg bound (e.g. 75 for fib) */
     uint8_t  reg_ty[256];
     uint8_t  reg_is_unboxed[256];
     uint8_t  reg_int_narrow[256]; /* 1 if Double reg is narrowed to int64_t local i_rN */
@@ -376,6 +374,9 @@ typedef struct tkt_TirStructField {
     int def_bool;
     float def_vec[3];
 } tkt_TirStructField;
+
+/* Structs and classes with a flat C layout per module (the reg_*_mask width). */
+#define TKT_TIR_MAX_FLAT 64
 
 typedef struct tkt_TirStruct {
     char *name;

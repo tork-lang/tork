@@ -413,14 +413,15 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                     st->name = dup_str(cf->name);
                     st->linedefined = cf->linedefined;
                     st->parent_sid = psid;
-                    st->is_value = cf->is_value;
+                    /* Later structs stay boxed: specialization tracks flat ones in 64-bit masks. */
+                    st->is_value = (uint8_t)(cf->is_value && i < TKT_TIR_MAX_FLAT);
                     st->is_struct_eligible = cf->is_struct_eligible;
                     st->is_leaf = cf->is_leaf;
                     st->is_public = cf->is_public;
                     st->ctor_proto = -1;
 
                     /* Determine if a closed non-public class can use flat C struct + pointer layout. */
-                    if (!cf->is_value && !cf->is_public && !cf->has_open_parent &&
+                    if (i < TKT_TIR_MAX_FLAT && !cf->is_value && !cf->is_public && !cf->has_open_parent &&
                         !cf->has_deinit && !cf->has_sub &&
                         (psid < 0 || ((uint32_t)psid < i && m->structs[psid].is_flat_class))) {
                         int all_ok = 1;
@@ -568,7 +569,8 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                     m->arr_hints[m->narr_hints].line = facts.arr_hints[i].line;
                     m->arr_hints[m->narr_hints].struct_id = oc;
                     m->narr_hints++;
-                } else if (old_to_new && oc >= 0 && (uint32_t)oc < facts.nclasses && old_to_new[oc] >= 0) {
+                } else if (old_to_new && oc >= 0 && (uint32_t)oc < facts.nclasses && old_to_new[oc] >= 0 &&
+                           old_to_new[oc] < TKT_TIR_MAX_FLAT) {
                     m->arr_hints[m->narr_hints].line = facts.arr_hints[i].line;
                     m->arr_hints[m->narr_hints].struct_id = old_to_new[oc];
                     m->narr_hints++;
@@ -619,6 +621,10 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
                 p->param_struct[i] = best->param_class[i];
             } else if (old_to_new && best->param_class[i] >= 0 && (uint32_t)best->param_class[i] < facts.nclasses) {
                 int16_t nsid = old_to_new[best->param_class[i]];
+                if (nsid >= TKT_TIR_MAX_FLAT) {
+                    p->param_ty[i] = TKT_TIR_ANY;
+                    continue;
+                }
                 p->param_struct[i] = nsid;
                 if (p->param_ty[i] == TKT_TIR_TABLE && nsid >= 0 && (uint32_t)nsid < m->nstructs &&
                     m->structs[nsid].is_flat_class && !best->param_is_arr[i])
@@ -630,6 +636,10 @@ void aot_attach_checker_facts(tkt_TirModule *m, const char *src, size_t len,
             p->ret_struct = best->ret_class;
         } else if (old_to_new && best->ret_class >= 0 && (uint32_t)best->ret_class < facts.nclasses) {
             int16_t nsid = old_to_new[best->ret_class];
+            if (nsid >= TKT_TIR_MAX_FLAT) {
+                p->ret_ty = TKT_TIR_ANY;
+                nsid = -1;
+            }
             p->ret_struct = nsid;
             if (p->ret_ty == TKT_TIR_TABLE && nsid >= 0 && (uint32_t)nsid < m->nstructs &&
                 m->structs[nsid].is_flat_class && !best->ret_is_arr)
