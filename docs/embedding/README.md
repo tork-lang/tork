@@ -73,9 +73,9 @@ int main(void) {
 
 ## Versioning
 
-This is Tork 0.2.0. `tork.h` defines `TORK_VERSION` (`"0.2.0"`) and
+This is Tork 0.3.0. `tork.h` defines `TORK_VERSION` (`"0.3.0"`) and
 `TORK_VERSION_MAJOR`, `TORK_VERSION_MINOR` and `TORK_VERSION_PATCH`; the
-global `_VERSION` is `"Tork 0.2.0"`, and `tork --version` prints it.
+global `_VERSION` is `"Tork 0.3.0"`, and `tork --version` prints it.
 
 There is no compatibility promise before 1.0: the language, the C API and
 the bytecode format may change between versions. Bytecode carries a format

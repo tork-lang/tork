@@ -81,7 +81,7 @@ print("apples: \(bag.items["apple"] ?? 0)")
 
 ## Status
 
-Tork 0.2.0 is the current release.
+Tork 0.3.0 is the current release.
 
 - **Platforms.** Built and tested in CI on **macOS** (arm64, x64), **Linux**
   (x64, arm64), and **Windows** (x64, MSVC). `libtork` also targets

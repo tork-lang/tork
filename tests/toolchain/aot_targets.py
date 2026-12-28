@@ -76,7 +76,7 @@ def main():
     klist = json.loads(rlist.stdout)
     assert len(klist["data"]["kits"]) >= 1
     rel_entry = [k["entry"] for k in klist["data"]["kits"] if k["target"] == host_id and k["entry"].startswith("release-")][0]
-    rel_libtork = os.path.join(env["TORK_HOME"], "kits", "0.2.0", host_id, rel_entry, "lib", "libtork.a")
+    rel_libtork = os.path.join(env["TORK_HOME"], "kits", "0.3.0", host_id, rel_entry, "lib", "libtork.a")
     nm_out = run(["nm", rel_libtork], env=env).stdout
     assert "tkc_compile" not in nm_out, "release kit must not contain tkc_compile"
     assert "tk_loadstring" not in nm_out, "release kit must not contain tk_loadstring"

@@ -1,6 +1,6 @@
 # libtork: the drop-in core. Builds alone or as part of the repository.
 cmake_minimum_required(VERSION 3.16)
-project(libtork VERSION 0.2.0 LANGUAGES C)
+project(libtork VERSION 0.3.0 LANGUAGES C)
 
 option(TORK_WERROR "Treat compiler warnings as errors" OFF)
 set(TORK_PROFILE_HEADER "" CACHE FILEPATH "Optional build-profile header (tork build --profile)")

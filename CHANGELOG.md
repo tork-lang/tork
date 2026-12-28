@@ -5,6 +5,75 @@ describes what changed for someone writing Tork code, embedding `libtork` or
 using the `tork` command. The documentation in `docs/` is the specification;
 entries link to it.
 
+## 0.3.0
+
+Ahead-of-time native compilation (`tork build --aot`), value-type `struct`s,
+allocation visibility, multi-target cross-compilation, hybrid hot reload, and
+upgraded coding-agent skills.
+
+### Ahead-of-time compiler (`tork build --aot` / `tork2c`)
+
+- **Pluggable AOT architecture** ([AOT compilation](docs/toolchain/aot.md)):
+  `--aot` serves as the umbrella ahead-of-time mode backed by the default
+  `tork2c` portable ISO C99 backend (`--backend c` / `--backend tork2c`,
+  `toolchain/aot/backends/tork2c/` + shared `toolchain/aot/` & `libtork_aot.a`).
+- **Whole-program C compiler support (`--cc ftlc`)**: select the platform C99
+  compiler (`--cc cc`, default) or `--cc ftlc` for whole-program native
+  executables, with automatic probing in `tork doctor`.
+- **Automatic specialization with zero AOT-only annotations**:
+  - Dual-ABI gradual typing (`pN_fast` unboxed C99 fast paths + `pN_boxed` VM
+    fallback) for `Double`, `Int`, `Bool`, `Vector`, and `struct` values.
+  - Flat closed `class` lowering with direct typed C field slots.
+  - Contiguous packed arrays (`[Double]`, `[Int]`, `[String]`, `[MyStruct]`,
+    and synthesized homogeneous record arrays) with specialized in-place
+    `.sort(by:)`.
+  - Compile-time `String(format:)` lowering, loop `StrBuf` string-builder
+    coalescing, specialized local `NumMap`/`StrMap` hash tables, guarded 53-bit
+    integer loop accumulators, direct `<math.h>` lowering, and automatic
+    interrupt-poll elision for finite numeric `for` loops.
+  - Direct C99 host bindings via `--extern-header <host.h>` (standard C
+    `snake_case` -> `Module.camelCase` auto-discovery plus optional `TORK_HOST`
+    / `TORK_HOST_GLOBAL` macros) and C/C++/Swift/Rust FFI header emission via
+    `--emit-header <file.h>`.
+- **Multi-target cross-compilation, kits, shard caching & hybrid host**
+  ([Deployment](docs/embedding/deployment.md)):
+  - 15 canonical target profiles (`tork targets`) spanning macOS universal,
+    iOS XCFramework, Android multi-ABI, Linux, Windows, WebAssembly (`emcc`),
+    and zero-POSIX `portable-c99` projects for consoles/engines.
+  - `tork doctor`, `tork kit build|list|clean`, and automatic header-hashed
+    shard caching under `.build/aot-cache` (`tork cache clean`).
+  - Standard pure-C99 hybrid host (`hosts/torkhost/include/tork_host.h`) with
+    transactional `.hybrid` VM hot reload alongside AOT core modules and a
+    dev-mode per-frame GC profiler (`tkh_FrameProfiler`).
+
+### Language, static analysis & allocation visibility
+
+- **Value-type `struct`s**: fixed-layout scalar/nested-`struct` value types
+  with copy-by-value semantics in both VM and AOT, automatic memberwise
+  initializers, stack allocation in AOT, and contiguous packed `[MyStruct]`
+  arrays.
+- **Four-layer allocation & copy visibility**:
+  - `tork lsp` emits `"struct"` semantic tokens, `SymbolKind.Struct`, byte-size
+    hover (flagging `> 64 B` structs and scalar-only classes), and inferred
+    `Alloc` status.
+  - Opt-in lint rule `AllocInLoop` (`W1032`) flags heap allocations inside
+    loops (excluding `struct`s).
+  - `tork build --aot --report=alloc` reports surviving loop heap allocations,
+    boxed `struct` escapes with exact escape sites, and large (`> 64 B`)
+    `struct` copies in loops.
+  - `@forbid(Alloc)` enforced statically by `tork check` and as a hard
+    post-specialization zero-GC gate in `tork build --aot`.
+- **TIR inspection**: `tork disasm --tir [--no-specialize] [--extern-header h]`
+  prints specialized TIR for any `.tork` module.
+
+### Coding-agent skill & examples
+
+- **Upgraded `skills/tork/`**: scannable "Write This, Not That" reference,
+  complete stdlib/batteries signature sheet, dedicated `language.md`,
+  `errors.md` (`E1001`–`E1182`, `W1001`–`W1032`), `traps.md`, and refreshed
+  `aot-and-performance.md`, backed by 10 runnable examples + a minimal
+  `cli_pkg` verified automatically in `make test` (`tests/toolchain/skill_examples.py`).
+
 ## 0.2.0
 
 First standalone release of Tork at [github.com/tork-lang/tork](https://github.com/tork-lang/tork)

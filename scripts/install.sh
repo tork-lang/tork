@@ -7,7 +7,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/tork-lang/tork/main/scripts/install.sh | sh
 #
 # Environment variables:
-#   TORK_VERSION      Release tag to install (default: latest, e.g. v0.2.0)
+#   TORK_VERSION      Release tag to install (default: latest, e.g. v0.3.0)
 #   TORK_INSTALL_DIR  Destination folder (default: $HOME/.local/bin)
 #   TORK_REPO         GitHub repository (default: tork-lang/tork)
 #   TORK_BASE_URL     Override release download base URL (optional)

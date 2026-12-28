@@ -17,9 +17,9 @@
 
 /* The release (docs/embedding/README.md). */
 #define TORK_VERSION_MAJOR 0
-#define TORK_VERSION_MINOR 2
+#define TORK_VERSION_MINOR 3
 #define TORK_VERSION_PATCH 0
-#define TORK_VERSION "0.2.0"
+#define TORK_VERSION "0.3.0"
 
 #ifdef __cplusplus
 extern "C" {

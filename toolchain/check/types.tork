@@ -243,9 +243,9 @@ let loadString: (String, String?) -> (Any, String?)
 let Array: <V>(repeating: V, count: Double) -> [V]
 /// The table of global variables.
 let _G: Any
-/// The release's name, `"Tork 0.2.0"`.
+/// The release's name, `"Tork 0.3.0"`.
 ///
-///     print(_VERSION)   // Tork 0.2.0
+///     print(_VERSION)   // Tork 0.3.0
 let _VERSION: String
 // Standard cooperative classes, described without a script module alias.
 /// Starts a task that runs a closure concurrently, written `Task { ... }`.

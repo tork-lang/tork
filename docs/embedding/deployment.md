@@ -431,7 +431,7 @@ includes it.
 ```
 $TORK_HOME/                          default ~/.tork (Windows: %LOCALAPPDATA%\tork)
   toolchains.json
-  kits/0.2.0/
+  kits/0.3.0/
     ios-arm64/release-6c1a…/         <configuration>-<hash of the kit inputs>
       kit.json  layout.bin  include/  lib/
     web-wasm32/release-91be…/
@@ -446,7 +446,7 @@ change in any of them builds a new kit; `tork kit clean` removes old ones.
 
 ```json
 {
-  "tork": "0.2.0",
+  "tork": "0.3.0",
   "bytecode": 7,
   "target": "ios-arm64",
   "configuration": "release",
@@ -2888,7 +2888,7 @@ VS Code ([tork-lang/tork-vscode](https://github.com/tork-lang/tork-vscode) decla
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "configurations": [
     { "type": "tork", "request": "launch", "name": "Tork: iPhone simulator",
       "product": "Notes", "target": "iossim-arm64", "device": "iPhone 16", "hot": true },

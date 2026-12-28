@@ -12,7 +12,7 @@ debugger.
 | `tork` | starts the REPL ([REPL](repl.md)) |
 | `tork --help` | command index and checker discovery entry points |
 | `tork repl --json` | the REPL for editors: JSON requests and answers, one per line ([For editors](repl.md#for-editors)) |
-| `tork --version` | prints the version (`tork 0.2.0`) |
+| `tork --version` | prints the version (`tork 0.3.0`) |
 | `tork run [--check-contracts] file.tork [args...]` | compiles the file in memory and runs it (`--check-contracts` enables runtime `@requires`/`@ensures` checks) |
 | `tork run --bytecode file.tkb [args...]` | runs a bytecode file or bundle; bytecode is trusted ([Sandbox](../embedding/sandbox.md)), so without `--bytecode` a file holding it is refused |
 | `tork run [product] [args...]` | in a package, runs an executable product ([Running](packages.md#running)) |

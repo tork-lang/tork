@@ -17,7 +17,7 @@ cost nothing. Where Swift has no equivalent
 
 | Library | Contents |
 |---|---|
-| base | `assert error getMetatable next pairs pcall print rawCount rawEqual rawGet rawSet select setMetatable type(of:) typeName(of:) xpcall`, plus `_G` and `_VERSION` (`"Tork 0.2.0"`) |
+| base | `assert error getMetatable next pairs pcall print rawCount rawEqual rawGet rawSet select setMetatable type(of:) typeName(of:) xpcall`, plus `_G` and `_VERSION` (`"Tork 0.3.0"`) |
 | type values | `Int`, `Double`, `String`, `Buffer` and `Vector`: initializers and static members ([Type values](#type-values)) |
 | string methods | methods of every string ([String methods](#string-methods), with Tork's own pattern matcher); there is no `string` global |
 | table methods | methods of every table: `append appendContents contains copy count dropFirst dropLast firstIndex insert isEmpty joined remove removeAll removeFirst removeLast sort sorted unpack` and [sequence/dictionary algorithms](collections.md), plus the global `Array(repeating:count:)` ([Table methods](../language/values.md#table-methods)); there is no `table` global |
@@ -620,10 +620,10 @@ The table of global variables.
 let _VERSION: String
 ```
 
-The release's name, `"Tork 0.2.0"`.
+The release's name, `"Tork 0.3.0"`.
 
 ```swift
-print(_VERSION)   // Tork 0.2.0
+print(_VERSION)   // Tork 0.3.0
 ```
 
 ### Task

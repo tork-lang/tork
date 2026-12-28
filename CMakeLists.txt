@@ -1,6 +1,6 @@
 # Tork: builds every layer. Each layer also builds alone from its own folder.
 cmake_minimum_required(VERSION 3.16)
-project(tork VERSION 0.2.0 LANGUAGES C)
+project(tork VERSION 0.3.0 LANGUAGES C)
 enable_testing()
 
 # Generated files live only under build/ (AGENTS.md): cmake -S . -B build/cmake
