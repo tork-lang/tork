@@ -3786,7 +3786,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                         }
                         break;
                     }
-                    if (allow_unbox_op && in->math_op != TKT_MATH_NONE && !in_try) {
+                    if (allow_unbox_op && in->math_op != TKT_MATH_NONE && !in_try && in->c <= 2) {
                         uint8_t ma, nargs_m = (in->b > 0) ? (uint8_t)(in->b - 1u) : 0u;
                         emitf(b, "    if (tki_likely((cl->env->flags & TKI_TF_SAFEENV)");
                         for (ma = 0; ma < nargs_m; ma++) {
@@ -3801,11 +3801,15 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                                 emitf(b, "d_r%u = ", (unsigned)in->a);
                             else
                                 emitf(b, "tki_setnum(base + %u, ", (unsigned)in->a);
+                        } else if (in->c == 0) {
+                            /* The next call takes every result up to L->top. */
+                            emitf(b, "L->top = base + %u; tki_setnum(base + %u, ", (unsigned)in->a + 1u, (unsigned)in->a);
                         } else {
                             emitf(b, "(void)");
                         }
                         emit_math_call_expr(b, pe, in);
-                        if (in->c == 2 && !(pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE))
+                        if (in->c == 0 ||
+                            (in->c == 2 && !(pe->reg_is_unboxed[in->a] && pe->reg_ty[in->a] == TKT_TIR_DOUBLE)))
                             emitf(b, ")");
                         emitf(b, ";\n    } else {\n");
                         if (in->b > 1)

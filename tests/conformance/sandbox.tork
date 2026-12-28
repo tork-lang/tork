@@ -24,6 +24,12 @@ check(fails({ setMetatable(Bit32, [:]) }), "attempt to modify a readonly table",
 check(fails({ _G.print = nil }), "sandbox.tork:24: attempt to modify a readonly table", "the shared globals")
 if CancellationError != nil { check(fails({ getMetatable(CancellationError).__call = nil }), "sandbox.tork:25: attempt to modify a readonly table", "a library table's metatable is frozen too") }
 
+// A builtin's result as another call's last argument, and as a tail call.
+func root(_ x: Double) -> Double { return Math.sqrt(x) }
+func rootText(_ x: Double) -> String { return String.format("%.3f", Math.sqrt(x)) }
+check(rootText(16), "4.000", "a Math result as the last argument")
+check(root(9) + Math.max(2, Math.sqrt(49)), 10, "a Math result returned and nested")
+
 // Environments belong to the host; table methods still work.
 check(getfenv == nil && setfenv == nil, true, "a script cannot reach environments")
 func sorted() -> String {

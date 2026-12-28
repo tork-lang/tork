@@ -56,6 +56,8 @@ upgraded coding-agent skills.
   - Fixed wrong results in typed functions: the value of a `Math` call such as
     `let side = Math.floor(root)` could be dropped when its register had held
     something else before.
+  - Fixed sandboxed AOT code that dropped the result of a `Math` call used as
+    another call's last argument, as in `String.format("%.3f", Math.sqrt(x))`.
   - An installed `tork` builds AOT programs with only a C compiler: it carries
     the runtime's sources and unpacks them to `$TORK_HOME/src` on first use.
   - Flags that only affect AOT builds, such as `--release`, are an error
