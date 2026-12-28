@@ -6,6 +6,8 @@ struct Particle {
     var y: Double = 0.0
     var vx: Double = 0.0
     var vy: Double = 0.0
+
+    mutating func bounce() { vy = -vy }
 }
 
 class SimConfig {
@@ -36,6 +38,13 @@ var total = 0.0
 for _ in 1...10 {
     total = stepAll(particles, #particles, dt: cfg.dt, drag: cfg.drag)
 }
+
+// A copy is independent; a path changes the element itself.
+var first = particles[1]
+first.bounce()
+assert(first.vy == -particles[1].vy && first != particles[1])
+particles[1].bounce()
+assert(first == particles[1])
 
 assert(total > 3100.0 && total < 3200.0)
 print(String(format: "checksum=%.2f", total))

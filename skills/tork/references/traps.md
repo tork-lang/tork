@@ -58,7 +58,7 @@ func step(_ bullets: [Bullet]) {
     for i in 1...#bullets { bullets[i].x += bullets[i].vx }   // not: for b in bullets { b.x += b.vx }
 }
 ```
-A method that changes `self` is declared `mutating func`.
+A method that changes `self` is declared `mutating func`. `for`, `if let` and `guard let` bind constant copies too. A closure in a method shares `self`; write `let me = self` first to keep the values of now.
 
 ### `public` is module-level only (`E1139`)
 Inside `class`, `struct`, or `enum`, members are public by default. Writing `public func foo()` inside a type body is a syntax error (`E1139`); only `private` is valid on members.

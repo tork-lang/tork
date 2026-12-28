@@ -43,7 +43,9 @@ struct Bullet {
 - **Allowed field types:** `Double`, `Int`, `Bool`, `Vector`, and nested `struct` (no cycles, no `String`/table/class/function fields).
 - **Disallowed on `struct`:** superclass inheritance (`E1130`), `deinit` (`E1125`), `subscript`, and `override` (`E1175`).
 - **Semantics:** Copied whenever it gets a new home (`var b = a`, argument, return, `var item = arr[i]`), the same in VM and AOT. Paths (`arr[i].pos.x += dt`) mutate in place without copying.
-- **AOT lowering:** Local `struct`s compile to C99 stack structs (0 B GC); typed `[Bullet]` arrays compile to contiguous `tka_PackedArr` buffers with direct `append`, `#arr`, `removeLast`, `removeAll`, and transparent `Any` boundary metamethods.
+- **AOT lowering:** Local `struct`s compile to C99 stack structs (0 B GC); typed `[Bullet]` arrays compile to contiguous `tka_PackedArr` buffers with direct `append`, `#arr`, `removeLast`, `removeAll`, `sort`, and transparent `Any` boundary metamethods. Other table methods work through a lookup.
+- **Not a table:** in AOT a `[MyStruct]` array has `type(xs) == "userdata"`; pass `xs.copy()` to `pairs`, `JSON.encode` and other functions that take a table.
+- **Defaults that run** (`var seed: Double = roll()`) make a struct a heap object where it is built; keep defaults constant in hot code.
 - **Size rule of thumb:** Keep hot-path structs `<= 64 B` (<= 8 `Double`s). Structs over 64 B are flagged in `tork lsp` hover and `tork build --aot --report=alloc` when copied or passed by value inside loops; prefer in-place updates inside `[MyStruct]` or a closed `class` for large objects. See [`../examples/structs_aot.tork`](../examples/structs_aot.tork).
 
 ---

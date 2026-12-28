@@ -22,7 +22,7 @@ Tork is a small, fast, embeddable language with Swift-inspired syntax, a pure-C9
 | `"hi " .. name` or `"hi \(name)"` | `"hi " + name` or `"hi " .. 1i` | Concat is `..` on strings (`E1016`); interpolate with `\(expr)` |
 | `a ^ b`, `a ~/ b` | `Math.pow(a, b)`, `a // b` | `^` is power; `~/` is floor division (`E1062` on lone `~`) |
 | `a != b`, `a && b`, `a || b`, `!ok` | `a ~= b`, `a and b`, `a or b`, `not ok` | Logical and inequality operators are C/Swift-style |
-| `type(of: x)`, `typeName(of: x)` | `typeof(x)` | `type(of:)` gives primitive tag; `typeName(of:)` gives class/struct name |
+| `type(of: x)`, `typeName(of: x)` | `typeof(x)` | `type(of:)` gives primitive tag; `typeName(of:)` gives a userdata's name (a class or struct instance is `"table"`: use `x is T`) |
 | `public func f()` at module top level | `public func m()` inside a `class`/`struct` | Type members are public by default; only `private` is valid on members (`E1139`) |
 | `import Math` / `import Foundation.{ JSON, Path }` | `Math.sqrt(9)` without `import` | Batteries are optional modules, not globals (`W1002`) |
 | `do { try f() } catch let e { ... }` | `pcall(f)` in typed/@nothrow code | Structured `throws`/`try`/`catch` is checked statically (`E1006`/`E1163`) |

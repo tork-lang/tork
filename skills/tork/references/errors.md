@@ -122,8 +122,8 @@ Configure lint severities (`off`, `warning`, `error`) in `.torkrc` by either cod
 | `E1179` | Forbidden effect (including `Alloc`) reached inside `@forbid(...)` | Remove allocating/effectful operations (use `struct`, preallocated buffers, avoid `..`/closures) |
 | `E1180` | `@requires(...)` precondition not proven at call site | Establish precondition with `guard`/`if` or matching caller `@requires` |
 | `E1181` | `@ensures(...)` postcondition not proven at `return` | Ensure every return path satisfies the postcondition |
-| `E1182` | Override or protocol conformance strengthens `@requires`, weakens `@ensures`, or adds forbidden effects | Keep subtype contracts no stricter on inputs and no weaker on outputs |
-| `E1183` | Changing a constant `struct`: a `let`, a parameter or a `for` variable, directly or with a `mutating` method | Copy it first: `var p = p` |
+| `E1182` | Override or protocol conformance strengthens `@requires`, weakens `@ensures`, or adds forbidden effects; or a `mutating` method implements a requirement that is not `mutating` | Mark the requirement `mutating`; keep subtype contracts no stricter on inputs and no weaker on outputs |
+| `E1183` | Changing a constant `struct`: a `let`, a parameter or a `for` variable, directly, inside a `let` property, or with a `mutating` method | Copy it first: `var p = p` |
 | `E1184` | A `struct` method that is not `mutating` changes `self` | Mark it `mutating func` |
 | `E1185` | `mutating` on something other than an instance method of a `struct` | Remove it (`class` methods may always change `self`) |
 

@@ -72,8 +72,15 @@ upgraded coding-agent skills.
     known, the same in the VM and AOT; a path (`bullets[i].x += 1`) changes the
     original.
   - `let` structs, parameters and `for` variables are constant (`E1183`), and
-    methods that change `self` are marked `mutating` (`E1184`, `E1185`).
-  - `==` compares properties, and a struct cannot be a table key.
+    methods that change `self` are marked `mutating` (`E1184`, `E1185`), also in
+    a `protocol`. In one, `self = value` replaces every property.
+  - `==` compares properties, and a struct cannot be a table key or gain
+    properties.
+  - A property's default may be any expression, in AOT too.
+- **Fixed: a failed `try? f()` whose result is dropped wrote past the stack.**
+  Version 0.2.0 has this bug too.
+- **Fixed: `tork check` crashed** on a type with an `init` and a static property
+  of its own type, such as `static let shared = Player("Ada")`.
 - **Four-layer allocation & copy visibility**:
   - `tork lsp` emits `"struct"` semantic tokens, `SymbolKind.Struct`, byte-size
     hover (flagging `> 64 B` structs and scalar-only classes), and inferred
