@@ -87,7 +87,8 @@ typedef struct tkc_Node {
 } tkc_Node;
 
 /* Unary operators. */
-enum { TKC_UNEG, TKC_UNOT, TKC_ULEN, TKC_UTRY, TKC_UTRYQ, TKC_UAWAIT, TKC_UFORCE };
+enum { TKC_UNEG, TKC_UNOT, TKC_ULEN, TKC_UTRY, TKC_UTRYQ, TKC_UAWAIT, TKC_UFORCE,
+       TKC_UCOPY /* resolver: the value moves to a new home, copied if a struct */ };
 
 /* Binary operators. 0 in SASSIGN means plain `=`. */
 enum {
@@ -337,6 +338,7 @@ enum { TKC_MPROP, TKC_MFUNC, TKC_MINIT, TKC_MDEINIT, TKC_MOP, TKC_MSUBSCRIPT, TK
 #define TKC_MF_OVERRIDE 4
 #define TKC_MF_PREFIX 8
 #define TKC_MF_CONSTDEF 16  /* property: its default is a literal, kept in the field template */
+#define TKC_MF_MUTATING 64  /* struct method: changes self (docs/language/types.md#struct) */
 #define TKC_MF_PRIVATE 32   /* private: only the type's own methods use it (docs/language/types.md#private-members) */
 
 typedef struct tkc_Member {
@@ -368,7 +370,6 @@ typedef struct tkc_SType {
        and, for an extension, the extended type as an expression. */
     tkc_Func *ctor;             /* the type metatable's __call */
     tkc_Func *fill;             /* __fill(self, all): field defaults */
-    tkc_Func *copy;             /* __copy(T, src): struct value-copy helper */
     tkc_Func *index;            /* __index looking in the type before the subscript getter */
     tkc_Node *target;
     struct tkc_SType *nextctor; /* module types whose constructor waits for the end of the module */
@@ -568,7 +569,7 @@ typedef struct tkc_Local {
     uint32_t id;                /* declaration order, for dumps */
     int16_t reg;                /* code generation: its register, or -1 */
     uint8_t sealend;            /* a module-level let literal, read-only once the module's top level ends */
-    uint8_t pad;
+    uint8_t nostruct;           /* never holds a struct: 1 so far (cleared by an assignment), 2 by its declaration */
 } tkc_Local;
 
 typedef struct tkc_MemberLink {

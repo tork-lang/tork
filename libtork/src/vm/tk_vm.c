@@ -376,7 +376,36 @@ static const tk_Value *eqtm(tk_State *L, tki_Table *m1, tki_Table *m2)
     return t2 && tki_rawequal(t1, t2) ? t1 : NULL;
 }
 
-int tki_equal(tk_State *L, const tk_Value *a, const tk_Value *b)
+static int equal(tk_State *L, const tk_Value *a, const tk_Value *b, int depth);
+
+/* Two structs of one type are equal when their properties are
+   (docs/language/types.md#struct). The values stay reachable through a and b's
+   tables, which a metamethod may only change, not move. */
+static int structequal(tk_State *L, const tk_Value *a, const tk_Value *b, int depth)
+{
+    const tki_Table *s, *t;
+    uint32_t i;
+    if (!tki_valisstruct(a) || !tki_valisstruct(b))
+        return 0;
+    s = tki_tabv(a);
+    t = tki_tabv(b);
+    if (s->meta != t->meta)
+        return 0;
+    if (depth >= TKI_MAXSTRUCTDEPTH)
+        tki_runerror(L, "structs are nested too deeply");
+    for (i = 0; i < tki_nodecap(s); i++) {
+        const tki_Node *n = &s->nodes[i];
+        tk_Value x = n->val, y;
+        if (tki_keytag(&n->key) != TKI_TSTRING)
+            continue;
+        y = *tki_tgetstr(t, (const tki_String *)(const void *)n->key.u.obj);
+        if (!equal(L, &x, &y, depth + 1))
+            return 0;
+    }
+    return 1;
+}
+
+static int equal(tk_State *L, const tk_Value *a, const tk_Value *b, int depth)
 {
     const tk_Value *tm;
     tk_Value x, y;
@@ -389,10 +418,15 @@ int tki_equal(tk_State *L, const tk_Value *a, const tk_Value *b)
     else
         return tki_rawequal(a, b);
     if (tm == NULL)
-        return 0;
+        return structequal(L, a, b, depth);
     x = *a;
     y = *b;
     return calltmbool(L, tm, &x, &y);
+}
+
+int tki_equal(tk_State *L, const tk_Value *a, const tk_Value *b)
+{
+    return equal(L, a, b, 0);
 }
 
 static int strcmpv(const tki_String *a, const tki_String *b)
@@ -953,6 +987,135 @@ static int run(tk_State *L, uint32_t entry)
             *RA = *RB;
             VM_NEXT();
 
+        VM_CASE(COPY) {
+            const tk_Value *rb = RB;
+            if (tki_unlikely(tki_valisstruct(rb))) {
+                tki_Table *t;
+                SAVEPC();
+                t = tki_copystruct(L, tki_tabv(rb));
+                tki_settab(RA, t);
+                VM_GCCHECK();
+                VM_NEXT();
+            }
+            *RA = *rb;
+            VM_NEXT();
+        }
+
+        VM_CASE(TGETC) {
+            const tk_Value *v;
+            tk_Value *rb = RB, *rc = RC;
+            if (tki_likely(rb->tag == TKI_TTABLE)) {
+                tki_Table *t = tki_tabv(rb);
+                
+                uint32_t ai;
+                if (rc->tag == TKI_TNUMBER && tki_arrayindex(rc->u.num, t->asize, &ai))
+                    v = &t->array[ai];
+                else
+                    v = tki_tget(t, rc);
+                if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+                    if (tki_unlikely(tki_valisstruct(v)))
+                        {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+                    *RA = *v;
+                    VM_NEXT();
+                }
+            }
+            VM_PROTECT(tki_gettable(L, rb, rc, tki_stackidx(L, RA)));
+            v = RA;
+            if (tki_unlikely(tki_valisstruct(v)))
+                {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+            VM_NEXT();
+        }
+
+        VM_CASE(TGETNC) {
+            const tk_Value *v;
+            tk_Value *rb = RB;
+            if (tki_likely(rb->tag == TKI_TTABLE)) {
+                tki_Table *t = tki_tabv(rb);
+                uint32_t n = (uint32_t)TK_C(i);
+                v = n < t->asize ? &t->array[n] : tki_tgetnum(t, (double)n + 1);
+                if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+                    if (tki_unlikely(tki_valisstruct(v)))
+                        {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+                    *RA = *v;
+                    VM_NEXT();
+                }
+            }
+            {
+                tk_Value key;
+                tki_setnum(&key, (double)TK_C(i) + 1);
+                VM_PROTECT(tki_gettable(L, rb, &key, tki_stackidx(L, RA)));
+            }
+            v = RA;
+            if (tki_unlikely(tki_valisstruct(v)))
+                {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+            VM_NEXT();
+        }
+
+        VM_CASE(TGETFC) {
+            const tk_Value *v;
+            uint32_t w = *pc++;
+            tk_Value *rb = RB;
+            const tk_Value *key = &k[TK_KEY(w)];
+            if (tki_likely(rb->tag == TKI_TTABLE)) {
+                tki_Table *t = tki_tabv(rb);
+                
+                TKI_CACHEDGET(t, key->u.obj, WORD1, v);
+                if (tki_likely(!tki_isnil(v)) || tki_fasttm(g, t->meta, TKI_TM_INDEX) == NULL) {
+                    if (tki_unlikely(tki_valisstruct(v)))
+                        {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+                    *RA = *v;
+                    VM_NEXT();
+                }
+            } else if (rb->tag == TKI_TUSERDATA) {
+                /* A host's field getter, then its get callback. */
+                int done;
+                if (tki_directfield(g, tki_udv(rb), key, w, WORD1, RA))
+                    VM_NEXT();
+                if (g->tags && g->tags->udaccess) {
+                    VM_PROTECT(done = tki_directaccess(L, rb, key, NULL, tki_stackidx(L, RA), WORD1));
+                    if (done)
+                        VM_NEXT();
+                }
+            } else if (rb->tag == TKI_TVECTOR && tki_veccomponent(rb, key, RA)) {
+                VM_NEXT();
+            }
+            VM_PROTECT(tki_gettable(L, rb, key, tki_stackidx(L, RA)));
+            v = RA;
+            if (tki_unlikely(tki_valisstruct(v)))
+                {
+                        SAVEPC();
+                        tki_settab(RA, tki_copystruct(L, tki_tabv(v)));
+                        VM_GCCHECK();
+                        VM_NEXT();
+                    }
+            VM_NEXT();
+        }
+
         VM_CASE(KNIL) {
             tk_Value *ra = RA;
             int n = TK_B(i);
@@ -1111,7 +1274,9 @@ static int run(tk_State *L, uint32_t entry)
             tki_settab(RA, t);
             /* C=2 fills unseen ancestors' defaults even when this class has
                its own deinit; both paths then register any finalizer. */
-            if (tki_unlikely(TK_C(i))) {
+            if (tki_unlikely(TK_C(i) == 3)) {
+                t->flags |= TKI_TF_STRUCT;
+            } else if (tki_unlikely(TK_C(i))) {
                 if (TK_C(i) == 2)
                     tki_classdefaults(L, t, mt);
                 if (TK_C(i) == 1 || tki_tgetstr(mt, g->deinitname)->tag == TKI_TFUNCTION)
@@ -1816,6 +1981,14 @@ static int run(tk_State *L, uint32_t entry)
                     } else {
                         ra[3] = *v;
                     }
+                    if (tki_unlikely(tki_valisstruct(v))) {
+                        tki_Table *t;
+                        SAVEPC();
+                        t = tki_copystruct(L, tki_tabv(v));
+                        ra = RA;
+                        tki_settab(ra + 3 + (d & 1), t);
+                        VM_GCCHECK();
+                    }
                     VM_INTERRUPT(pc + FOROFF(d));
                     pc += FOROFF(d);
                 }
@@ -1844,6 +2017,11 @@ static int run(tk_State *L, uint32_t entry)
             tk_Value *ra = RA;
             if (tki_likely(ra->tag == TKI_TTABLE)) {
                 if (tki_tablenext(ra)) {
+                    if (tki_unlikely(tki_valisstruct(ra + 4))) {
+                        SAVEPC();
+                        tki_settab(ra + 4, tki_copystruct(L, tki_tabv(ra + 4)));
+                        VM_GCCHECK();
+                    }
                     VM_INTERRUPT(pc + TK_SD(i));
                     pc += TK_SD(i);
                 }

@@ -103,7 +103,7 @@ static const char *const binspell[] = {
     "=", "+", "-", "*", "/", "~/", "%", "^", "..", "==", "!=", "<", "<=", ">",
     ">=", "&&", "||", "??"
 };
-static const char *const unspell[] = {"neg", "not", "len", "try", "try?", "await", "force"};
+static const char *const unspell[] = {"neg", "not", "len", "try", "try?", "await", "force", "copy"};
 static const char *const callspell[] = {"plain", "method", "ctor", "super", "case"};
 static const char *const btypes[] = {
     "Nil", "Bool", "Double", "Int", "Vector", "LightUserdata", "String", "Table",

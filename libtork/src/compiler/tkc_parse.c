@@ -1928,10 +1928,14 @@ static void member(P *p, int kind)
             mflags |= TKC_MF_PREFIX;
         else if (T.t == TKC_ASYNC)
             fflags |= TKC_FF_ASYNC;
+        else if (T.t == TKC_NAME && !strcmp(T.v.s->data, "mutating")) /* a word of this place only, not a keyword */
+            mflags |= TKC_MF_MUTATING;
         else
             break;
         next(p);
     }
+    if ((mflags & TKC_MF_MUTATING) && (kind == TKC_TENUM || (mflags & TKC_MF_STATIC) || T.t != TKC_FUNC))
+        tkc_errorcode(C, E1185, pos, "mutating is only for an instance method of a struct");
     if (mflags & TKC_MF_STATIC)
         fflags |= TKC_FF_STATIC;
     if ((mflags & TKC_MF_PREFIX) && T.t != TKC_FUNC)

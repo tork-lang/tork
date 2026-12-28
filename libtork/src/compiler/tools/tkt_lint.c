@@ -981,6 +981,42 @@ static int class_struct_eligible(Lint *L, const tkc_TypeInfo *ti)
     return 1;
 }
 
+/* PreferForIn: a change through xs[i] (xs[i].x = v, or a mutating method) spoils
+   the loop: a struct element is a constant copy in `for x in xs`. */
+static void forchange(Lint *L, const tkc_Node *path)
+{
+    while (L->nforin) {
+        if (path->kind == TKC_EFIELD) {
+            path = AS(tkc_EField, path)->obj;
+        } else if (path->kind == TKC_EUNARY || path->kind == TKC_EPAREN) {
+            path = AS(tkc_EUnary, path)->e;
+        } else if (path->kind == TKC_EINDEX) {
+            const tkc_EIndex *x = AS(tkc_EIndex, path);
+            if (x->obj->kind == TKC_ENAME && x->key->kind == TKC_ENAME) {
+                const tkc_EName *key = AS(tkc_EName, x->key);
+                foruse(L, key, key->h.res == TKC_RGLOBAL ? NULL : key->local);
+            }
+            path = x->obj;
+        } else {
+            return;
+        }
+    }
+}
+
+/* Whether the source declares a `mutating func` with this name. */
+static int ismutating(Lint *L, const tkc_Name *name)
+{
+    uint32_t i;
+    for (i = 0; i + 2 < L->S->n; i++) {
+        const tkt_Item *t = &L->S->items[i];
+        if (t[1].t == TKC_FUNC && t[0].t == TKC_NAME && t[0].end - t[0].pos == 8 &&
+            memcmp(L->S->src + t[0].pos, "mutating", 8) == 0 && t[2].end - t[2].pos == name->len &&
+            memcmp(L->S->src + t[2].pos, name->data, name->len) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static void call(Lint *L, const tkc_ECall *c)
 {
     uint32_t i;
@@ -997,6 +1033,8 @@ static void call(Lint *L, const tkc_ECall *c)
     }
     formatcheck(L, c);
     tableops(L, c);
+    if (L->nforin && c->fn->kind == TKC_EFIELD && ismutating(L, AS(tkc_EField, c->fn)->name))
+        forchange(L, AS(tkc_EField, c->fn)->obj);
     expr(L, c->fn);
     for (i = 0; i < c->n; i++) {
         L->argclosure = c->args[i]->kind == TKC_EFUNC;
@@ -1178,6 +1216,8 @@ static void target(Lint *L, const tkc_Node *t)
         expr(L, AS(tkc_EIndex, t)->obj);
         expr(L, AS(tkc_EIndex, t)->key);
     } else {
+        if (t->kind == TKC_EFIELD)
+            forchange(L, t);
         expr(L, t);
     }
 }

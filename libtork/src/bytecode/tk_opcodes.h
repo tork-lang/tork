@@ -62,6 +62,7 @@
 #define TK_OPCODES(X) \
     X(NOP, 1)       /* */ \
     X(MOV, 1)       /* A B      R(A) = R(B) */ \
+    X(COPY, 1)      /* A B      R(A) = R(B), or a copy of it when it is a struct instance (docs/language/types.md) */ \
     X(KNIL, 1)      /* A B      R(A)..R(A+B) = nil */ \
     X(KBOOL, 1)     /* A B C    R(A) = (B != 0); if C, skip the next word */ \
     X(KNUM, 1)      /* A D      R(A) = D as a double; D signed */ \
@@ -82,6 +83,9 @@
     X(TGETN, 1)     /* A B C    R(A) = R(B)[C + 1]: C is the array slot */ \
     X(TSETN, 1)     /* A B C    R(B)[C + 1] = R(A) */ \
     X(TGETF, 2)     /* A B      R(A) = R(B)[K(key)], cached */ \
+    X(TGETC, 1)     /* A B C    TGET, then COPY R(A) */ \
+    X(TGETNC, 1)    /* A B C    TGETN, then COPY R(A) */ \
+    X(TGETFC, 2)    /* A B      TGETF, then COPY R(A) */ \
     X(TSETF, 2)     /* A B      R(B)[K(key)] = R(A), cached */ \
     X(TFILL, 2)     /* A B C    R(A)[word1 + 1 + i] = R(A+1+i) for i < B; C = 0: up to the top; raw, read-only or not */ \
     X(TSEAL, 1)     /* A        make the table R(A) read-only (a let literal, docs/language/variables.md) */ \

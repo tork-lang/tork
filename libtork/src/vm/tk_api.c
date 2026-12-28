@@ -855,7 +855,8 @@ void tk_setmetatable(tk_State *L, int idx)
             tki_runerror(L, "attempt to modify a readonly table");
         tki_keepclasslayout(L, tki_tabv(v), tki_tabv(v));
         tki_tabv(v)->meta = mt;
-        tki_tabv(v)->flags &= (uint8_t)~TKI_TF_SAFEENV;
+        if (!(v->u.obj->gcbits & TKI_TYPEDOBJ))
+            tki_tabv(v)->flags &= (uint8_t)~TKI_TF_SAFEENV;
         tki_barrierobj(L->g, &tki_tabv(v)->h, (tki_Obj *)mt);
         break;
     case TKI_TUSERDATA:
@@ -967,6 +968,8 @@ int tk_getreadonly(tk_State *L, int idx)
 void tk_setsafeenv(tk_State *L, int idx, int enabled)
 {
     tki_Table *t = checktable(L, idx);
+    if (tki_isstruct(t))
+        return; /* the bit means a struct there, and no struct is an environment */
     if (enabled)
         t->flags |= TKI_TF_SAFEENV;
     else
@@ -1008,6 +1011,8 @@ int tk_setfenv(tk_State *L, int idx)
     tki_Table *env = tki_tabv(L->top - 1);
     int r = 1;
     tki_assert(L->top[-1].tag == TKI_TTABLE);
+    if (tki_isstruct(env))
+        tki_runerror(L, "a struct cannot be an environment");
     if (v->tag == TKI_TFUNCTION) {
         tki_clv(v)->env = env;
         tki_barrierobj(L->g, v->u.obj, &env->h);

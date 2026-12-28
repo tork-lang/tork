@@ -6,6 +6,7 @@
 #include "tk_table.h"
 #include "tk_mem.h"
 #include "tk_gc.h"
+#include "tk_vm.h"
 
 /* The shared nil and empty node are read on hot paths; a cache line of their
    own keeps that independent of unrelated data (docs/internals/tables.md). */
@@ -541,7 +542,9 @@ static void safeenvkey(tki_Global *g, tki_Table *t, const tk_Value *k)
 
 static tk_Value *newkey(tk_State *L, tki_Table *t, const tk_Value *k)
 {
-    if (tki_unlikely(t->flags & TKI_TF_SAFEENV))
+    if (tki_unlikely(tki_valisstruct(k)))
+        tki_runerror(L, "a struct cannot be a table key");
+    if (tki_unlikely(t->flags & TKI_TF_SAFEENV) && !(t->h.gcbits & TKI_TYPEDOBJ))
         safeenvkey(L->g, t, k);
     if (!tki_isdummy(t)) {
         tk_Value *v = hashinsert(L->g, t, k, hashvalue(k));
@@ -687,6 +690,49 @@ tki_Table *tki_clonetable(tk_State *L, const tki_Table *src)
     if (tki_unlikely(t->h.gcbits & (TKI_BLACK | TKI_OLD)))
         clonebarriers(L->g, t);
     return t;
+}
+
+/* A copy of a struct instance; the structs in its properties are copied too.
+   Nothing here runs a collection, so the new tables need no root. */
+static tki_Table *copystruct(tk_State *L, const tki_Table *src, int depth)
+{
+    tki_Table *t = tki_clonetable(L, src);
+    uint32_t i, cap = tki_nodecap(t);
+    if (depth >= TKI_MAXSTRUCTDEPTH)
+        tki_runerror(L, "structs are nested too deeply");
+    t->h.gcbits |= TKI_TYPEDOBJ;
+    t->flags |= TKI_TF_STRUCT;
+    t->meta = src->meta;
+    if (t->meta)
+        tki_barrierobj(L->g, &t->h, &t->meta->h);
+    for (i = 0; i < cap; i++) {
+        tk_Value *v = &t->nodes[i].val;
+        if (tki_valisstruct(v)) {
+            tki_settab(v, copystruct(L, tki_tabv(v), depth + 1));
+            tki_barriert(L->g, t, v);
+        }
+    }
+    return t;
+}
+
+tki_Table *tki_copystruct(tk_State *L, const tki_Table *src)
+{
+    return copystruct(L, src, 0);
+}
+
+/* Gives the elements of t, copied from another table, structs of their own
+   (docs/language/types.md#struct). t must be reachable by the collector or
+   no collection may run. */
+void tki_ownstructs(tk_State *L, tki_Table *t)
+{
+    uint32_t i, n = t->asize + tki_nodecap(t);
+    for (i = 0; i < n; i++) {
+        tk_Value *v = i < t->asize ? &t->array[i] : &t->nodes[i - t->asize].val;
+        if (tki_unlikely(tki_valisstruct(v))) {
+            tki_settab(v, tki_copystruct(L, tki_tabv(v)));
+            tki_barriert(L->g, t, v);
+        }
+    }
 }
 
 /* Empties t, keeping its parts' sizes (removeAll). */

@@ -667,6 +667,7 @@ struct tkt_Checker {
     PMap fns;                   /* tkc_Func -> Fn */
     PMap summaries;             /* tkc_Func -> file-owned Summary, never a Fn */
     PMap summarycalls;          /* resolved call expression -> SummaryEdge */
+    uint32_t nsolve;            /* effect solves finished: tells one that another ran inside it */
     Alias *aliases;
     ObjectView *objectviews;
     const void *lastobject;

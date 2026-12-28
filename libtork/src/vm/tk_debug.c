@@ -278,7 +278,7 @@ TKI_COLD static void disproto(tk_State *L, const tki_Proto *p, int depth)
             putf(L, " %d ", TK_A(i));
             putk(L, p, TK_KEY(w));
             break;
-        case TK_OP_TGETF: case TK_OP_TSETF: case TK_OP_SELF:
+        case TK_OP_TGETF: case TK_OP_TGETFC: case TK_OP_TSETF: case TK_OP_SELF:
             putf(L, " %d %d ", TK_A(i), TK_B(i));
             putk(L, p, TK_KEY(w));
             break;
@@ -311,7 +311,7 @@ TKI_COLD static void disproto(tk_State *L, const tki_Proto *p, int depth)
             putf(L, " %d %d ", TK_A(i), TK_B(i));
             putk(L, p, TK_C(i));
             break;
-        case TK_OP_MOV: case TK_OP_KNIL: case TK_OP_UGET: case TK_OP_USET: case TK_OP_RET:
+        case TK_OP_MOV: case TK_OP_COPY: case TK_OP_KNIL: case TK_OP_UGET: case TK_OP_USET: case TK_OP_RET:
         case TK_OP_VARARG: case TK_OP_NEG: case TK_OP_NOT: case TK_OP_LEN:
             putf(L, " %d %d", TK_A(i), TK_B(i));
             break;

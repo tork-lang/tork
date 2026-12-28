@@ -228,6 +228,13 @@ typedef struct tki_Node {
 #define TKI_TF_READONLY 0x01
 #define TKI_TF_SAFEENV 0x02
 #define TKI_TF_ABSENT 0xFC
+/* On an instance (TKI_TYPEDOBJ) the SAFEENV bit means a struct: an instance
+   is never an environment. */
+#define TKI_TF_STRUCT TKI_TF_SAFEENV
+/* Nested structs a copy or a comparison follows, within the C stack. */
+#define TKI_MAXSTRUCTDEPTH 200
+#define tki_valisstruct(v) ((v)->tag == TKI_TTABLE && tki_isstruct(tki_tabv(v)))
+#define tki_isstruct(t) (((t)->h.gcbits & TKI_TYPEDOBJ) && ((t)->flags & TKI_TF_STRUCT))
 
 typedef struct tki_Table {
     tki_Obj h;

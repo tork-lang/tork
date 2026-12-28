@@ -31,6 +31,8 @@ extern const tki_Node tki_dummynode;
 
 tki_Table *tki_newtable(tk_State *L, uint32_t narray, uint32_t nhash);
 tki_Table *tki_clonetable(tk_State *L, const tki_Table *src);
+tki_Table *tki_copystruct(tk_State *L, const tki_Table *src);
+void tki_ownstructs(tk_State *L, tki_Table *t);
 void tki_freetable(tki_Global *g, tki_Table *t); /* frees the parts, not the object */
 void tki_resize(tk_State *L, tki_Table *t, uint32_t nasize, uint32_t nhash);
 /* Empties t, keeping its parts' sizes. */
