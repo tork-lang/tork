@@ -544,8 +544,14 @@ static tk_Value *newkey(tk_State *L, tki_Table *t, const tk_Value *k)
 {
     if (tki_unlikely(tki_valisstruct(k)))
         tki_runerror(L, "a struct cannot be a table key");
-    if (tki_unlikely(t->flags & TKI_TF_SAFEENV) && !(t->h.gcbits & TKI_TYPEDOBJ))
+    if (tki_unlikely(t->flags & TKI_TF_SAFEENV)) { /* the same bit as TKI_TF_STRUCT */
+        if (t->h.gcbits & TKI_TYPEDOBJ) {
+            if (k->tag == TKI_TSTRING)
+                tki_runerror(L, "a struct cannot gain a property ('%s')", tki_strdata(tki_strv(k)));
+            tki_runerror(L, "a struct cannot gain a property");
+        }
         safeenvkey(L->g, t, k);
+    }
     if (!tki_isdummy(t)) {
         tk_Value *v = hashinsert(L->g, t, k, hashvalue(k));
         if (v != NULL)
@@ -572,7 +578,7 @@ tk_Value *tki_tsetnum(tk_State *L, tki_Table *t, double k)
         if (p != &tki_nilvalue)
             return (tk_Value *)p;
     }
-    if (k == (double)t->asize + 1 && t->asize < MAXASIZE) {
+    if (k == (double)t->asize + 1 && t->asize < MAXASIZE && !tki_isstruct(t)) {
         uint32_t s = t->asize;
         growarray(L, t);
         return &t->array[s];

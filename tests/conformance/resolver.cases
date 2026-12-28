@@ -500,6 +500,38 @@ class C { var x: Double = 0.0
 --- error
 2:5: mutating is only for an instance method of a struct
 
+=== changing a let property of a struct through a path
+struct P { var x: Double = 0.0 }
+struct Q { let p: P = P() }
+var q = Q()
+q.p.x = 1.0
+--- error
+4:1: cannot change 'p': it is a constant struct (copy it with var)
+
+=== a mutating method in an extension of a class
+class C { var x: Double = 0.0 }
+extension C { mutating func move() { self.x += 1.0 } }
+--- error
+2:15: mutating is only for an instance method of a struct
+
+=== a static mutating requirement
+protocol M { static mutating func move() }
+--- error
+1:14: mutating is only for an instance method of a struct
+
+=== self outside a mutating method
+struct P { var x: Double = 0.0
+    func reset() { self = P() } }
+--- error
+2:20: cannot change self: the method is not mutating
+
+=== replacing self in a mutating method
+struct P { var x: Double = 0.0
+    mutating func reset() { self = P() } }
+protocol M { mutating func reset() }
+--- ok
+ok
+
 === a copy of a constant struct can change
 struct P { var x: Double = 0.0
     init(_ x: Double) { self.x = x }

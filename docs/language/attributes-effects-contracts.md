@@ -316,10 +316,8 @@ print(model.apply(30))
 
 ## Value types (`struct`) and zero-GC budgets (`@forbid(Alloc)`)
 
-Declaring a `struct` defines a flat, fixed-layout value type whose stored
-properties are limited to scalar value types (`Double`, `Int`, `Bool`,
-`Vector`, or nested `struct` types), with no superclass, no `deinit`, and no
-`subscript`:
+A [`struct`](types.md#struct) is a value type with a fixed layout, which lets a
+loop work on many of them without allocating:
 
 ```swift
 struct Bullet {
@@ -339,8 +337,8 @@ func stepBullets(_ bullets: [Bullet], _ count: Double, _ dt: Double) {
 }
 ```
 
-- In VM mode (`tork run`), a `struct` value is an object that is copied
-  whenever it gets a new home ([Structs](types.md)).
+- In VM mode (`tork run`), a `struct` value is an object, so making or copying
+  one allocates.
 - In AOT mode (`tork build --aot`), `struct` locals lower to stack C99 structs
   (zero heap allocation), typed `[Bullet]` arrays lower to contiguous packed
   C99 buffers with in-place field mutation, and `public struct` layouts can be

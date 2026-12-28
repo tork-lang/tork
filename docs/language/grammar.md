@@ -49,7 +49,7 @@ deinitdecl   = "deinit" block ;
 enummember   = "case" enumcase { "," enumcase } | member ;
 enumcase     = name [ "(" [ label ":" ] type { "," [ label ":" ] type } ")" ]
                [ "=" literal ] ;
-protomember  = [ "static" ] [ "async" ] "func" name [ generics ] "(" [ params ] ")" [ "async" ] [ "throws" ] [ "->" type ]
+protomember  = [ "static" | "mutating" ] [ "async" ] "func" name [ generics ] "(" [ params ] ")" [ "async" ] [ "throws" ] [ "->" type ]
              | "static" [ "prefix" ] "func" operator "(" [ params ] ")" [ "->" type ]
              | "init" "(" [ params ] ")" [ "throws" ]
              | [ "static" ] ( "var" | "let" ) name ":" type ;

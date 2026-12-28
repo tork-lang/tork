@@ -70,6 +70,7 @@ static tkc_TypeInfo *expr_vtype(R *r, const tkc_Node *e);
 static tkc_TypeInfo *resolve_vtype_name(tkc_Name *tn);
 static int nostructtype(const tkc_Name *tn);
 static int nostruct(const tkc_Node *e);
+static int setsself(const R *r, const tkc_Local *l);
 static void checkchange(R *r, const tkc_Node *obj, uint32_t pos);
 static void checkmutating(R *r, const tkc_Node *obj, tkc_Name *name, uint32_t pos);
 
@@ -536,10 +537,13 @@ static tkc_Node *rname(R *r, tkc_EName *e, int assign)
         r->fn == r->main && !r->typequery)
         ERR(r, E1107, e->h.pos, "'%s' is used before its declaration", n->data);
     if (assign) {
-        if (l->flags & (TKC_LF_LET | TKC_LF_TYPE | TKC_LF_FUNC | TKC_LF_IMPORT))
+        if ((l->flags & (TKC_LF_LET | TKC_LF_TYPE | TKC_LF_FUNC | TKC_LF_IMPORT)) && !(r->C->ontype && setsself(r, l))) {
+            if ((l->flags & TKC_LF_SELF) && r->type && r->type->is_value && !r->inmutating)
+                ERR(r, E1184, e->h.pos, "cannot change self: the method is not mutating");
             ERR(r, E1108, e->h.pos, "cannot assign to '%s': it is a %s", n->data,
                 (l->flags & TKC_LF_TYPE) ? "type" : (l->flags & TKC_LF_FUNC) ? "func"
                 : (l->flags & TKC_LF_IMPORT) ? "module import" : "let constant");
+        }
         l->flags |= TKC_LF_ASSIGNED;
     }
     if (l->flags & TKC_LF_GLOBAL) {
@@ -1792,7 +1796,17 @@ static void checkchange(R *r, const tkc_Node *obj, uint32_t pos)
         while (obj->kind == TKC_EPAREN)
             obj = ((const tkc_EUnary *)(const void *)obj)->e;
         if (obj->kind == TKC_EFIELD) {
-            obj = ((const tkc_EField *)(const void *)obj)->obj;
+            /* A let property holds a constant struct. */
+            const tkc_EField *f = (const tkc_EField *)(const void *)obj;
+            tkc_TypeInfo *t = expr_vtype(r, f->obj);
+            const tkc_Member *m;
+            if (t == NULL && f->obj->kind == TKC_ENAME && (l = ((const tkc_EName *)(const void *)f->obj)->local) != NULL &&
+                (l->flags & TKC_LF_SELF))
+                t = r->type;
+            m = t ? findmember(t, f->name, 0) : NULL;
+            if (m && m->kind == TKC_MPROP && (m->flags & TKC_MF_LET) && !r->ininit)
+                ERR(r, E1183, pos, "cannot change '%s': it is a constant struct (copy it with var)", f->name->data);
+            obj = f->obj;
             continue;
         }
         if (obj->kind != TKC_ENAME || (l = ((const tkc_EName *)(const void *)obj)->local) == NULL)
@@ -2236,6 +2250,33 @@ static void seallit(tkc_Node *e, int self)
     }
 }
 
+/* self can be assigned: the method is a struct's and mutating. */
+static int setsself(const R *r, const tkc_Local *l)
+{
+    return l && (l->flags & TKC_LF_SELF) && r->inmutating && !r->ininit && r->type && r->type->is_value;
+}
+
+/* self = v in a mutating method stores v's properties into self
+   (docs/language/types.md#constants-and-mutating): the statement becomes
+   the block { let new = v; self.p = new.p, for each property p }. */
+static void rsetself(R *r, tkc_SAssign *s)
+{
+    uint32_t i, base = r->C->stktop, pos = s->h.pos;
+    tkc_Name *self = NM(r, SELF), *tmp = tkc_intern(r->C, "(new)", 5);
+    tkc_Node *v = s->vals[0], *b;
+    int ii = r->ininit;
+    tkc_push(r->C, mklet(r, tmp, v));
+    for (i = 0; i < r->type->nfields; i++) {
+        tkc_Name *p = r->type->fields[i]->name;
+        tkc_push(r->C, mkassign(r, field(r, mkname(r, self, pos), p, pos), field(r, mkname(r, tmp, pos), p, pos)));
+    }
+    b = mkblock(r, TKC_SBLOCK, base, pos);
+    memcpy(s, b, sizeof(tkc_EList));
+    r->ininit = 1; /* let properties too */
+    rblock(r, &s->h);
+    r->ininit = ii;
+}
+
 static TKC_NOINLINE void rassign(R *r, tkc_SAssign *s)
 {
     uint32_t i;
@@ -2424,8 +2465,15 @@ static void rstmt(R *r, tkc_Node *s)
     case TKC_SLOCAL:
         rlocal(r, (tkc_SLocal *)(void *)s);
         break;
-    case TKC_SASSIGN:
-        rassign(r, (tkc_SAssign *)(void *)s);
+    case TKC_SASSIGN: {
+        tkc_SAssign *a = (tkc_SAssign *)(void *)s;
+        if (s->op == TKC_BNONE && a->nt == 1 && a->nv == 1 && !r->C->ontype && a->targets[0]->kind == TKC_ENAME &&
+            ((tkc_EName *)(void *)a->targets[0])->name == NM(r, SELF) &&
+            setsself(r, ((tkc_EName *)(void *)a->targets[0])->name->bound))
+            rsetself(r, a);
+        else
+            rassign(r, a);
+    }
         break;
     case TKC_SBLOCK: /* synthesized: an annotated nonliteral default */
         rblock(r, s);

@@ -1241,6 +1241,59 @@ static Ty *fieldobj(K *k, const tkc_EField *f)
     return objty(k, f->obj);
 }
 
+/* The type of a name or a path of properties, NULL where it is not plain. */
+static Ty *pathtype(K *k, const tkc_Node *e, Mem **m)
+{
+    *m = NULL;
+    while (e->kind == TKC_EPAREN)
+        e = CAS(tkc_EUnary, e)->e;
+    if (e->kind == TKC_ENAME && CAS(tkc_EName, e)->local)
+        return tresolve(k, tnonnil(k, localty(k, CAS(tkc_EName, e)->local)));
+    if (e->kind == TKC_EFIELD) {
+        Ty *t = pathtype(k, CAS(tkc_EField, e)->obj, m);
+        *m = NULL;
+        if (t && (t->k == K_CLASS || t->k == K_TYPEOBJ))
+            *m = cmember(k, t->u.cls.c, natom(k, CAS(tkc_EField, e)->name), t->k == K_TYPEOBJ);
+        return *m ? tresolve(k, tnonnil(k, (*m)->t)) : NULL;
+    }
+    return NULL;
+}
+
+/* obj is about to change: an error if it is a constant struct, or part of
+   one (docs/language/types.md#constants-and-mutating). A mutating call may
+   reach it through a protocol. */
+static void checkconstant(K *k, const tkc_Node *obj, uint32_t pos, int call)
+{
+    for (;; call = 0) {
+        const tkc_Name *name = NULL;
+        Mem *m;
+        Ty *t = pathtype(k, obj, &m);
+        if (t == NULL || t->k != K_CLASS || !(t->u.cls.c->is_value || (call && t->u.cls.c->kind == C_PROTOCOL)))
+            return;
+        while (obj->kind == TKC_EPAREN)
+            obj = CAS(tkc_EUnary, obj)->e;
+        if (obj->kind == TKC_ENAME) {
+            const tkc_Local *l = CAS(tkc_EName, obj)->local;
+            if ((l->flags & (TKC_LF_LET | TKC_LF_PARAM)) && !(l->flags & TKC_LF_SELF))
+                name = l->name;
+        } else if (m && m->let && !(k->fn && k->fn->init)) {
+            name = CAS(tkc_EField, obj)->name;
+        }
+        if (name) {
+            kerror(k, E1183, pos, "cannot change '%s': it is a constant struct (copy it with var)", name->data);
+            return;
+        }
+        if (obj->kind != TKC_EFIELD)
+            return;
+        obj = CAS(tkc_EField, obj)->obj;
+    }
+}
+
+static int mutates(const Mem *m)
+{
+    return m && m->kind == M_METHOD && m->m && m->m->kind == TKC_MFUNC && (m->m->flags & TKC_MF_MUTATING);
+}
+
 static Ty *exfield(K *k, const tkc_EField *f, int write)
 {
     Ty *ot, *t;
@@ -3332,6 +3385,8 @@ static TList excall(K *k, const tkc_ECall *c, Ty *want)
                 ot = tnonnil(k, ot);
             ft = member(k, ot, natom(k, f->name), fpos(k, f), 0, &m, &fl);
             recmember(k, f, ft, m, fl);
+            if (mutates(m))
+                checkconstant(k, f->obj, fpos(k, f), 1);
             a.self = ot;
             a.selfobject = receiverobject;
             if (f->obj->kind == TKC_ENAME && f->obj->res == TKC_RGLOBAL && k->replglobals &&
@@ -5587,6 +5642,8 @@ static void assignto(K *k, const tkc_Node *t, Ty *v, uint32_t vpos, const void *
             if (m && m->kind == M_PROP && m->let &&
                 !(k->fn && k->fn->init && k->fn->cls && rot->k == K_CLASS && cdescends(k->fn->cls, rot->u.cls.c)))
                 kerror(k, E1032, f->h.pos, "'%s' is a let property of '%s'", name->s, TS(ot));
+            else if (m && m->kind == M_PROP)
+                checkconstant(k, f->obj, fpos(k, f), 0);
         }
         if (ot->k == K_TABLE && ot->u.tab->open && fl && !tsub(k, v, fl->t)) {
             fl->t = tunion2(k, fl->t, twiden(k, v));
@@ -7140,8 +7197,13 @@ static void conformance(K *k, Class *c)
             if (impl == NULL && !c->openparent)
                 kerror(k, E1037, c->pos, "'%s' does not implement '%s' of protocol '%s'", c->name->s, req->name->s,
                        p->name->s);
-            else if (impl && (req->kind == M_METHOD || req->kind == M_STATIC))
+            else if (impl && (req->kind == M_METHOD || req->kind == M_STATIC)) {
                 checkoverrideattrs(k, impl, req, p->name->s);
+                if (mutates(impl) && !mutates(req))
+                    kerrorrel(k, E1182, impl->pos, req->file, req->pos, TKT_RELATED_DECLARED,
+                              "'%s' cannot be 'mutating' because '%s.%s' is not", impl->name->s, p->name->s,
+                              req->name->s);
+            }
         }
     }
     if (c->parent) {

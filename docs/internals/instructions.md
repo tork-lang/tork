@@ -103,7 +103,7 @@ upvalue. Two-word instructions are marked ².
 | `CALL A B C` | call `R(A)` with `B - 1` arguments, keep `C - 1` results (`0` = variable) |
 | `RET A B` | return `B - 1` values from `R(A)` (`0` = up to the top) |
 | `BUILTIN A B C` ² | if the callee in `R(A)` is still builtin `word1.id` (any function when word 1 has `TK_BIANY`, [Builtin calls](#builtin-calls)), run it inline on `B - 1` arguments; otherwise fall through to the `CALL` that follows |
-| `VARARG A B` | copy `B - 1` varargs to `R(A)` (`0` = all) |
+| `VARARG A B` | copy `B - 1` varargs to `R(A)` (`0` = all); one that is a struct is copied |
 
 **Arithmetic** (the double fast path first; then, out of line, vectors, two
 integers ([Values](../language/values.md)), metamethods, and the error. The

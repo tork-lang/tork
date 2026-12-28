@@ -226,10 +226,11 @@ static void killkey(tki_Node *n)
 
 /* A nil value's key: dead, except in a frozen table, which keeps it, and
    its object, alive. A construction template (TOBJ) is frozen so the nil
-   fields of its copies keep their nodes. */
+   fields of its copies keep their nodes. A struct keeps its keys too: it
+   cannot gain them again. */
 static void nilkey(tki_Global *g, const tki_Table *t, tki_Node *n)
 {
-    if (!(t->flags & TKI_TF_READONLY))
+    if (!(t->flags & TKI_TF_READONLY) && !tki_isstruct(t))
         killkey(n);
     else if (keycollectable(&n->key) && tki_needsmark(g, n->key.u.obj))
         markobj(g, n->key.u.obj);

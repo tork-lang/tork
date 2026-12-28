@@ -2173,10 +2173,14 @@ static tkc_Node *typedecl(P *p, int flags)
                     mflags |= TKC_MF_PREFIX;
                 else if (T.t == TKC_ASYNC)
                     fflags |= TKC_FF_ASYNC;
+                else if (T.t == TKC_NAME && !strcmp(T.v.s->data, "mutating"))
+                    mflags |= TKC_MF_MUTATING;
                 else
                     break;
                 next(p);
             }
+            if ((mflags & TKC_MF_MUTATING) && ((mflags & TKC_MF_STATIC) || T.t != TKC_FUNC))
+                tkc_errorcode(C, E1185, pos, "mutating is only for an instance method of a struct");
             m = tkc_new(C, tkc_Member);
             memset(m, 0, sizeof *m);
             m->pos = pos;

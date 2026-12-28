@@ -411,7 +411,7 @@ static int equal(tk_State *L, const tk_Value *a, const tk_Value *b, int depth)
     tk_Value x, y;
     if (a->tag != b->tag)
         return 0;
-    if (a->tag == TKI_TTABLE && a->u.obj != b->u.obj)
+    if (a->tag == TKI_TTABLE && (a->u.obj != b->u.obj || tki_isstruct(tki_tabv(a))))
         tm = eqtm(L, tki_tabv(a)->meta, tki_tabv(b)->meta);
     else if (a->tag == TKI_TUSERDATA && a->u.obj != b->u.obj)
         tm = eqtm(L, tki_udv(a)->meta, tki_udv(b)->meta);
@@ -1652,8 +1652,13 @@ static int run(tk_State *L, uint32_t entry)
                 }
                 L->top = ra + n;
             }
-            for (j = 0; j < n && j < nvar; j++)
+            for (j = 0; j < n && j < nvar; j++) {
                 ra[j] = base[j - nvar];
+                if (tki_unlikely(tki_valisstruct(&ra[j]))) {
+                    SAVEPC();
+                    tki_settab(&ra[j], tki_copystruct(L, tki_tabv(&ra[j])));
+                }
+            }
             for (; j < n; j++)
                 tki_setnil(&ra[j]);
             VM_NEXT();
@@ -1807,7 +1812,7 @@ static int run(tk_State *L, uint32_t entry)
                 r = ra->u.num == rb->u.num;
             else if (ra->tag != rb->tag)
                 r = 0;
-            else if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && ra->u.obj != rb->u.obj)
+            else if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && (ra->u.obj != rb->u.obj || tki_valisstruct(ra)))
                 VM_PROTECT(r = tki_equal(L, ra, rb));
             else
                 r = tki_rawequal(ra, rb);
@@ -1821,7 +1826,7 @@ static int run(tk_State *L, uint32_t entry)
                 r = ra->u.num == rb->u.num;
             else if (ra->tag != rb->tag)
                 r = 0;
-            else if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && ra->u.obj != rb->u.obj)
+            else if ((ra->tag == TKI_TTABLE || ra->tag == TKI_TUSERDATA) && (ra->u.obj != rb->u.obj || tki_valisstruct(ra)))
                 VM_PROTECT(r = tki_equal(L, ra, rb));
             else
                 r = tki_rawequal(ra, rb);

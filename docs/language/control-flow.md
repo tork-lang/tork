@@ -64,6 +64,10 @@ break; continue
 
 The condition of `repeat { } while c` can see locals declared in the body.
 
+A loop variable that is a [`struct`](types.md#struct) is a constant copy of the
+element, and so is one bound by `if let` or `guard let`. To change the elements
+of an array, use their path: `for i in 1...#xs { xs[i].x += 1 }`.
+
 Ranges and `enumerated()` exist only in `for` headers and `case` patterns.
 They are never values, so they never allocate.
 

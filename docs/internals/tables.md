@@ -122,7 +122,8 @@ Prototypes are owned by one state, so caches need no synchronization.
   `COPY` tests the type tag and that bit, and copies the object with the
   structs in it. `==` without an `__eq` compares two such instances of one
   type property by property, and a new key that is one raises an error. Both
-  walks stop at 200 nested structs.
+  walks stop at 200 nested structs. A struct's own keys are fixed: a new one
+  raises an error, and the collector keeps those whose value is nil.
 - An unseen parent's literal defaults come from the template referenced by
   its canonical constructor's first `TOBJ`; a breakpoint at that instruction
   is decoded through the saved original opcode. Before exposing the type's

@@ -98,8 +98,8 @@ class Boss: Enemy {
 
 ## Private members
 
-A property, method, initializer or subscript of a class, enum or extension
-may be `private`: only the code of the file (module) that declares it may
+A property, method, initializer or subscript of a class, struct, enum or
+extension may be `private`: only the code of the file (module) that declares it may
 use it, as module-level `private` declarations are seen only by their
 module ([Modules](modules.md)).
 
@@ -195,9 +195,9 @@ let c = (make)(3)                        // ["circle", 3], an instance of Shape
 
 ## `struct`
 
-A `struct` declares a flat, fixed-layout value type whose stored properties are
-typed scalars (`Double`, `Int`, `Bool`, `Vector`) or other `struct` types, with
-no superclass inheritance, no `deinit`, and no `subscript`:
+A `struct` is a value: it is copied where a class instance would be shared. Its
+stored properties are `Double`, `Int`, `Bool`, `Vector` or other `struct`s, and
+its layout is fixed:
 
 ```swift
 struct Bullet {
@@ -213,47 +213,118 @@ b.x += b.vx
 print(a.x, b.x)   // 1	4
 ```
 
+### Copies and paths
+
 - **A struct is copied whenever it gets a new home**, in the VM and in AOT:
-  `var b = a`, an assignment, an argument, a returned property, a value stored
-  in a property or collection, and a value read out of one. Nested structs are
-  copied too, so changing `b` never changes `a`. A closure that captures a
-  variable shares the variable, as for any value.
+  `var b = a`, an assignment, an argument (`...` included), a returned property,
+  a value stored in a property, a collection or an enum case, and a value read
+  out of one. It does not matter whether the compiler knows the type. Nested
+  structs are copied too, so changing `b` never changes `a`.
 - **A path changes the original in place.** `a.pos.x = 1` and
   `bullets[i].x += 1` copy nothing; `var p = a.pos` makes a copy.
-- **`let` structs, parameters and `for` variables are constant.** Changing one
-  is `E1183` where the compiler knows the type; `var p = p` makes a copy to
-  change. In untyped code the change applies to the local copy.
+- **What holds a struct may still be shared.** Arrays, dictionaries and class
+  instances are references: after `let ys = xs`, `ys[1].x = 5` changes the
+  element both names see. A closure that captures a variable shares the
+  variable, as for any value. In a method that includes `self`: the closure
+  sees later changes to the struct the method was called on, so capture a copy
+  (`let me = self`) to keep the values of now.
+
+### What a struct can declare
+
+```swift
+struct Money {
+    var units: Double
+    var cents: Double = 0.0
+
+    init(_ total: Double) {
+        self.units = total ~/ 1
+        self.cents = (total % 1) * 100
+    }
+
+    static let zero = Money(0.0)
+    static func + (a: Money, b: Money) -> Money { Money(a.total() + b.total()) }
+    static func < (a: Money, b: Money) -> Bool { a.total() < b.total() }
+
+    func total() -> Double { units + cents / 100 }
+    func description() -> String { "$\(total())" }
+}
+
+print(Money(1.5) + Money(2.25), Money(1.0) < Money(2.0))   // $3.75	true
+```
+
+- Properties with defaults, a memberwise initializer or an `init`, methods,
+  `static` members, operators, `description` and `callAsFunction` work as in a
+  [`class`](#class), and so do `private` members, extensions and protocols. A
+  default that is not a literal is evaluated for each instance.
+- A struct has no parent, no `deinit` (`E1125`), no `subscript` and no property
+  of another type, such as `String` or an array (`E1175`). Use a class for those.
+- A struct cannot gain properties: storing one it does not declare, in code
+  where the type is not known, is a runtime error.
+- `x is Bullet` tells a struct from another type. To `type(x)` and
+  `x is Table` it is a table.
+
+### Constants and `mutating`
+
+- **`let` structs, parameters, and the variables of `for`, `if let` and
+  `guard let` are constant.** Changing one, or a struct inside it, is `E1183`
+  where the compiler knows the type; `var p = p` makes a copy to change. In
+  untyped code the change applies to the local copy.
+- A `let` array is not constant: `let xs = [Bullet()]` fixes which array `xs`
+  names, and `xs[1].x = 5` changes an element.
+- A struct in a `let` property is constant too: `ship.origin.x = 1` is an error
+  if `origin` is a `let`, from the compiler in the type's own methods and from
+  `tork check` elsewhere.
 - **Methods that change `self` are `mutating`**, and cannot be called on a
   constant struct. `init` may always change `self`. `mutating` is a word only
   before a method, not a keyword.
+- **`self = value` in a `mutating` method replaces every property**, `let`
+  properties included, with those of a value of the same type.
 
   ```swift
   struct Counter {
       var n: Int = 0i
       mutating func bump() { self.n += 1i }
+      mutating func reset() { self = Counter() }
   }
 
   var c = Counter()
   c.bump()
   print(c.n)   // 1
+  c.reset()
+  print(c.n)   // 0
   ```
 
-- **`==` compares properties**, unless the struct declares its own `==`. Two
-  structs of different types are never equal.
-- **A struct cannot be a table key**: storing under one is an error.
-- **Flat C99 layouts under `tork build --aot`.** `struct` locals lower directly
-  to C99 stack structs with zero GC heap allocation, and arrays typed `[Bullet]`
-  lower to contiguous packed C struct buffers (`tka_PackedArr`) rather than
-  tables of boxed objects.
-- `public struct` types are exported directly in C99/C11 host headers generated
-  by `tork build --aot --emit-header` with `_Static_assert` layout checks.
-- **Keep structs compact.** Because `struct` values copy on assignment and
-  call, keep hot-path structs at or below 64 bytes (or pass `[MyStruct]` arrays
-  and update elements in place). Hovering in `tork lsp` displays each `struct`'s
-  byte size and flags structs over 64 B, `tork build --aot --report=alloc`
-  reports boxed escapes, loop heap allocations, and large `struct` copies inside
-  loops, and the opt-in `AllocInLoop` (`W1032`) lint rule flags loop allocations
-  in editors ([Spotting allocations](../toolchain/aot.md#spotting-allocations-struct-vs-class-and-large-struct-copies)).
+- A protocol may require a `mutating func`. A struct or a class satisfies it
+  with a `mutating` or an ordinary method. The other way round is an error in
+  `tork check`: a `mutating` method does not satisfy a requirement that is not
+  `mutating`.
+
+### Equality
+
+- **`==` compares properties**, nested structs included, unless the struct
+  declares its own `==`. Two structs of different types are never equal.
+- The rules of each property's type apply, so a struct that holds NaN is not
+  equal to itself.
+- `contains`, `firstIndex` and `lastIndex` compare structs in the same way.
+- **A struct cannot be a table key**: storing under one is an error. Use one of
+  its properties, or a string made from them.
+
+### Layout and cost
+
+| Construct | VM | `tork build --aot` |
+|---|---|---|
+| `Bullet(x: 1.0)` | one instruction that clones the field template, then field stores | a C struct on the stack, no allocation |
+| `var b = a` | one allocation, and one for each nested struct | a C struct assignment |
+| `a.pos.x += 1` | field reads and a store, no copy | a store to a C struct field |
+| `[Bullet]` | an array of tables | one contiguous buffer ([Packed arrays](../toolchain/aot.md#value-types-struct-and-packed-arrays-mystruct)) |
+| `a == b` | a comparison of each property | the same |
+
+- **Keep structs compact**, at or below 64 bytes in hot code, or pass a
+  `[MyStruct]` array and update its elements in place.
+  [Spotting allocations](../toolchain/aot.md#spotting-allocations-struct-vs-class-and-large-struct-copies)
+  lists the tools that show a struct's size and its copies.
+- A `public struct` is also declared in the C header that
+  `tork build --aot --emit-header` writes.
 
 ## `extension` and `protocol`
 
@@ -271,11 +342,12 @@ extension Enemy: Damageable { }
 
 - `extension T { ... }` adds methods, statics, operators and subscripts to
   the type table of `T`; it cannot add stored properties, `init`, `deinit`
-  or cases. A type another module exports is read-only once that module has
+  or cases. In an extension of a `struct`, a method that changes `self` is
+  [`mutating`](#constants-and-mutating). A type another module exports is read-only once that module has
   loaded ([Modules](modules.md)), so an extension of it raises the read-only
   error.
   Cost: parity (stores into a table at load time).
-- A `protocol` body lists requirements without bodies: `func`, `static func`
+- A `protocol` body lists requirements without bodies: `func`, `mutating func`, `static func`
   (operators included, as in [Metamethods in type declarations](#metamethods-in-type-declarations)), `init`, and `var` or `let` properties
   with a type.
 - On a protocol function requirement, leading `async func` and trailing
@@ -354,15 +426,15 @@ if e is Enemy { }
 | Construct | Compiles to | Cost |
 |---|---|---|
 | `x is Nil/Bool/Double/Int/String/Table/Function/Vector/Buffer/Thread/Userdata` | one type-tag test instruction | faster than `type(x) == "string"` |
-| `x is SomeType` (class or enum) | walk the metatable chain comparing with the type table | parity with the hand-written loop |
+| `x is SomeType` (class, struct or enum) | walk the metatable chain comparing with the type table | parity with the hand-written loop |
 
 `x as T` is the type cast. It is erased and only informs the
 type checker.
 
 ## Metamethods in type declarations
 
-Every metamethod can be declared inside a `class` or
-`extension` body:
+Every metamethod can be declared inside a `class`, `struct`, `enum` or
+`extension` body (a `struct` has no `subscript`):
 
 ```swift
 class Vec2 {
