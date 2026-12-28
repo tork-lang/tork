@@ -5,7 +5,7 @@
 #include "tk_mem.h"
 
 /* Size classes: fine enough in every range that internal waste stays
-   low (docs/contributing.md). Tuning data, not a format. */
+   low (docs/internals/values.md). Tuning data, not a format. */
 const uint16_t tki_classsize[TKI_NCLASSES] = {
     16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
     144, 160, 176, 192, 208, 224, 240, 256,

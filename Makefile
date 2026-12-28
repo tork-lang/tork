@@ -50,7 +50,7 @@ test:
 	SAN="$(SAN)" python3 tests/libtork/dist.py
 	$(MAKE) examples
 
-# The examples (docs/contributing.md): each C host is built against libtork's public
+# The examples (docs/internals/repository.md): each C host is built against libtork's public
 # headers and run, and the CLI tool runs with `tork run`; together they must
 # print tests/examples.out.
 EXAMPLES := build/make/examples

@@ -21,7 +21,7 @@ set(TORK_MODULE_networking Networking)
 # The core-owned native bootstrap also embeds optional batteries.
 
 # Each battery: native/*.c compiled with libtork's public headers and its own
-# include/ only (docs/batteries/README.md, docs/contributing.md), plus src/*.tork then <name>.tork as
+# include/ only (docs/batteries/README.md, docs/internals/repository.md), plus src/*.tork then <name>.tork as
 # embedded bytecode.
 foreach(battery ${TORK_BATTERIES})
   file(GLOB sources CONFIGURE_DEPENDS ${battery}/native/*.c)

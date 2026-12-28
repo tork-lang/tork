@@ -4,7 +4,7 @@
 ** AST arena, the name table, a scratch stack for building lists, the line
 ** table and the first error (docs/internals/compiler.md, docs/embedding/c-api.md).
 **
-** The compiler sees only the public runtime API (docs/contributing.md), so it keeps
+** The compiler sees only the public runtime API (docs/internals/repository.md), so it keeps
 ** its own names instead of runtime strings.
 */
 #ifndef TKC_COMP_H

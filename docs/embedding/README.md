@@ -36,7 +36,7 @@ them is a battery.
   by `tork build --profile` to diversify the VM's bytecode encoding and decrypt
   protected bundles at load time.
 - **Budgets** ([Goals and budgets](../internals/README.md#goals-and-budgets)): runtime without compiler under 20K lines and
-  300 KB of machine code; bare state under 48 KB
+  300 KB of machine code; bare state about 48 KB
   live.
 
 ## Adding it to a project
@@ -108,7 +108,7 @@ switches. The Math battery's userdata-tag base remains `TORK_MATH_UTAG`, default
 - **Multi-target AOT packaging:** `tork targets`, `tork doctor`, `tork kit`,
   and `tork build --aot --target <id> --kind <kind>` build native executables,
   static/shared libraries, Apple XCFrameworks, WebAssembly modules, and
-  zero-POSIX portable C99 projects ([builds](../toolchain/build.md#ahead-of-time-c99-compilation---aot)).
+  zero-POSIX portable C99 projects ([builds](../toolchain/build.md#ahead-of-time-compilation---aot)).
 - The [deployment architecture reference](deployment.md) documents both the
   shipped C99 AOT multi-target pipeline and future design notes (app shells,
   Swift/Kotlin bindings, worker states, and remote debugging).

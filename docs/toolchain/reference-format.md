@@ -32,7 +32,7 @@ than language changes made solely to match a model's expectations.
    without claiming Tork follows either language.
 5. **Never drives the language.** If models keep writing a construct Tork
    does not have, the reference or a diagnostic gets clearer. Whether Tork
-   gains a feature is decided on Tork's own merits, under the language design rules (R3).
+   gains a feature is decided on Tork's own merits, under the language design rules.
 6. **Derived from `docs/`.** `docs/` stays normative. The reference is a
    compact view of it. When they disagree, `docs/` wins and the reference is
    fixed; its tests catch behavior drift, review catches prose drift.
@@ -99,7 +99,7 @@ Concurrency require imports; primitive APIs stay in stdlib.
 | `docs/reference/*.md` | hand-written sections, one file per section, in the order of [2.1](#21-sections) | yes (source documentation) |
 | `toolchain/check/types.tork`, `batteries/*/types.tork`, battery sources | the definitions the type checker already uses; source of every signature | yes (existing) |
 | `toolchain/reference/gen.c` (**Illustrative**: part of the `tork` command) | assembles the reference: sections + generated signatures | yes |
-| `build/reference/tork-reference.md` | the assembled reference | no (generated, R5) |
+| `build/reference/tork-reference.md` | the assembled reference | no (generated) |
 | `build/reference/tork-reference.json` | the same, split by section, for tools | no (generated) |
 
 ### 3.2 Generated signatures

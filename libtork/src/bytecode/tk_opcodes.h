@@ -2,7 +2,7 @@
 /*
 ** The instruction set and its encoding
 ** (docs/internals/instructions.md). Shared by
-** the runtime and the compiler, so it holds definitions only (docs/contributing.md).
+** the runtime and the compiler, so it holds definitions only (docs/internals/repository.md).
 **
 ** Every instruction is one or two 32-bit words; the opcode alone gives the
 ** length.

@@ -1,4 +1,4 @@
-# The C hosts of the examples (docs/contributing.md); `make test` also runs them.
+# The C hosts of the examples (docs/internals/repository.md); `make test` also runs them.
 foreach(example embed-c embed-game)
   file(GLOB src ${CMAKE_CURRENT_SOURCE_DIR}/${example}/*.c)
   add_executable(${example} ${src})

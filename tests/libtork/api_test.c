@@ -1680,7 +1680,7 @@ int main(void)
     }
     CHECK(tk_hasfinalizers(L) && finalized == 0);
     CHECK(tk_runfinalizers(L, 0) == 0 && finalized == 2 && !tk_hasfinalizers(L));
-    /* A full collection runs what it queued (docs/contributing.md). */
+    /* A full collection runs what it queued (docs/internals/gc.md). */
     runnamed(L, "=fin2", "makeHandle()");
     tk_gc(L, TK_GC_COLLECT, 0);
     CHECK(finalized == 3 && !tk_hasfinalizers(L));

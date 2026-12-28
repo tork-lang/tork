@@ -68,7 +68,7 @@ Website & Playground: [tork-lang.org](https://tork-lang.org). VS Code extension:
 | [Ahead-of-time C99 compiler](toolchain/aot.md) | `tork build --aot`, `struct` packed arrays, C host bindings, multi-target kits & hybrid hot reload |
 | [Batteries](batteries/README.md) | Math, Concurrency, Foundation, IO, System, Testing, Logging, Inspect |
 | [Runtime design](internals/README.md) | how the runtime and the compiler work |
-| [Contributing](contributing.md) | rules, building, testing, performance, repository layout |
+| [The repository](internals/repository.md) | core constraints, platforms, testing, source layout |
 
 ## File types
 

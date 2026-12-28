@@ -1656,7 +1656,7 @@ TKI_COLD int tk_gc(tk_State *L, int what, int arg)
         return 0;
     case TK_GC_COLLECT:
         /* Then the finalizers it queued, and what they left
-           (docs/contributing.md). */
+           (docs/internals/gc.md). */
         tki_fullgc(L);
         if (g->npend > g->pendhead && !g->finrunning) {
             (void)tki_runfinalizers(L, 0);

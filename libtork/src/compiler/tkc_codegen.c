@@ -225,7 +225,7 @@ static int iscallish(const tkc_Node *e);
 static void *grow(FS *fs, void *p, uint32_t *cap, uint32_t n, size_t elem)
 {
     /* Large elements (constants) start with a few: most functions hold a
-       handful, and the compiler's peak memory is gated (docs/contributing.md). */
+       handful, and the compiler's peak memory matters. */
     uint32_t nc = *cap ? *cap : (elem >= 32 ? 4u : 16u);
     if (*cap) {
         if (*cap > 0x7FFFFFFFu)

@@ -25,6 +25,11 @@ capabilities it supplies.
   **`tk_sandboxthread(T)`** gives a thread its own
   writable environment whose `__index` is the frozen globals, so each script
   can create globals without affecting others, while builtin caching stays on.
+- **Speed.** Frozen globals let the interpreter call builtins directly, so
+  code that calls `Buffer`, `Vector` or `Math` functions often runs faster in a
+  sandbox; other code runs at the same speed. `tork run` and executables from
+  `tork build --aot` do not freeze their globals. AOT modules loaded into a
+  sandboxed state have [two limits](../toolchain/aot.md#aot-modules-in-a-sandboxed-state).
 - **Environments.** Scripts have no access to environments: only the host
   reads and sets them (`tk_getfenv`, `tk_setfenv`). `Debug.info(level, "f")`
   reaches the functions of callers, so a host that calls a script from its

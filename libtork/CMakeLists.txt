@@ -6,7 +6,7 @@ option(TORK_WERROR "Treat compiler warnings as errors" OFF)
 set(TORK_PROFILE_HEADER "" CACHE FILEPATH "Optional build-profile header (tork build --profile)")
 
 if(NOT COMMAND tork_set_flags)
-  # Compiler flags required by docs/contributing.md. Shared with batteries and toolchain.
+  # Compiler flags required by docs/internals/repository.md. Shared with batteries and toolchain.
   function(tork_set_flags target)
     set_target_properties(${target} PROPERTIES
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -24,7 +24,7 @@ if(NOT COMMAND tork_set_flags)
   endfunction()
 endif()
 
-# Public headers: the only include path other layers may use (docs/contributing.md).
+# Public headers: the only include path other layers may use (docs/internals/repository.md).
 add_library(tork_public INTERFACE)
 target_include_directories(tork_public INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -76,10 +76,10 @@ set_property(GLOBAL PROPERTY TORK_STDLIB_CHUNKS "${TORK_STDLIB_CHUNKS}")
 add_custom_target(tork_std_chunks DEPENDS ${TORK_STDLIB_CHUNKS})
 list(APPEND TORK_LIB_SOURCES ${TORK_STDLIB_CHUNKS})
 
-# Each part gets only the include paths it is allowed (docs/contributing.md):
+# Each part gets only the include paths it is allowed (docs/internals/repository.md):
 #   vm       include/, src/bytecode and src/vm
 #   lib      include/, src/bytecode and src/vm
-#   compiler include/ and src/bytecode (docs/contributing.md)
+#   compiler include/ and src/bytecode (docs/internals/repository.md)
 set(TORK_PARTS)
 foreach(part VM LIB COMPILER)
   if(TORK_${part}_SOURCES)

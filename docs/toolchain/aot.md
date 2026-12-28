@@ -422,6 +422,22 @@ let package = Package(
 
 ---
 
+## AOT modules in a sandboxed state
+
+An executable from `tork build --aot` does not freeze its globals. A host that
+loads AOT modules into a state it has sandboxed ([Sandbox](../embedding/sandbox.md))
+meets two limits today:
+
+- **A `Math` call as the last argument of another call loses its result**, as in
+  `String(format: "%.9f", Math.sqrt(x))`: the outer call receives the function
+  instead, and usually fails with a type error. Put the result in a constant
+  first: `let root = Math.sqrt(x)`.
+- **`String(format:)` is slower** on a `tk_sandboxthread`: the compiled code
+  recognises it only in the state's own globals, and otherwise makes an ordinary
+  call.
+
+---
+
 ## Spotting allocations, `struct` vs `class`, and large struct copies
 
 Because `struct` (value type, stack/packed in AOT) and `class` (heap reference
