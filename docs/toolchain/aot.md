@@ -338,20 +338,20 @@ tork kit clean
 
 | Target ID | Platform | Default `--kind` | Supported `--kind` values |
 |---|---|---|---|
-| `macos-arm64` | macOS Apple Silicon | `exe` | `exe`, `lib`, `shared` |
-| `macos-x64` | macOS Intel | `exe` | `exe`, `lib`, `shared` |
-| `macos` | macOS Universal (`lipo`) | `exe` | `exe`, `lib`, `shared` |
+| `macos-arm64` | macOS Apple Silicon | `exe` | `exe`, `lib`, `shared`, `xcframework` |
+| `macos-x64` | macOS Intel | `exe` | `exe`, `lib`, `shared`, `xcframework` |
+| `macos` | macOS Universal (`lipo`) | `exe` | `exe`, `lib`, `shared`, `xcframework` |
 | `ios-arm64` | iOS Device | `lib` | `lib`, `xcframework` |
 | `iossim-arm64` | iOS Simulator | `lib` | `lib`, `xcframework` |
-| `ios` | iOS XCFramework (device + sim) | `xcframework` | `xcframework` |
-| `android-arm64` | Android arm64-v8a | `shared` | `lib`, `shared` |
-| `android-x64` | Android x86_64 | `shared` | `lib`, `shared` |
+| `ios` | iOS XCFramework (device + sim) | `xcframework` | `lib`, `xcframework` |
+| `android-arm64` | Android arm64-v8a | `shared` | `exe`, `lib`, `shared` |
+| `android-x64` | Android x86_64 | `shared` | `exe`, `lib`, `shared` |
 | `android` | Android multi-ABI | `shared` | `lib`, `shared` |
 | `linux-x64` | Linux x86_64 | `exe` | `exe`, `lib`, `shared` |
 | `linux-arm64` | Linux aarch64 | `exe` | `exe`, `lib`, `shared` |
 | `windows-x64` | Windows x86_64 | | not supported yet |
 | `windows-arm64` | Windows ARM64 | | not supported yet |
-| `web-wasm32` | WebAssembly (`emcc`) | `web` | `web`, `lib` |
+| `web-wasm32` | WebAssembly (`emcc`) | `web` | `exe`, `lib`, `web` |
 | `portable-c99` | Zero-POSIX C99 (consoles/engines) | `c-project` | `c-project` |
 
 On Windows, `tork` runs and builds bytecode; `tork build --aot` can still write
