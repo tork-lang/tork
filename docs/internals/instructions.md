@@ -59,6 +59,7 @@ upvalue. Two-word instructions are marked ².
 | Op | Meaning |
 |---|---|
 | `MOV A B` | `R(A) = R(B)` |
+| `COPY A B` | `R(A) = R(B)`, or a copy of it when it is a struct instance ([Metatables](tables.md#metatables)); emitted where a value gets a new home and may be a struct |
 | `KNIL A B` | `R(A)..R(A+B) = nil` |
 | `KBOOL A B C` | `R(A) = (B != 0)`; if `C`, skip the next instruction |
 | `KNUM A D` | `R(A) = D` as a double (small integers) |
@@ -90,6 +91,7 @@ upvalue. Two-word instructions are marked ².
 | `TGETN A B C` | `R(A) = R(B)[C + 1]` (constant index 1..256; `C` is the array slot) |
 | `TSETN A B C` | `R(B)[C + 1] = R(A)` |
 | `TGETF A B` ² | `R(A) = R(B)[K(word1.key)]` with the field cache in `word1.node` |
+| `TGETC A B C`, `TGETNC A B C`, `TGETFC A B` ² | `TGET`, `TGETN`, `TGETF`, then `COPY` of `R(A)`: a load that gives the value a new home (`var p = a.pos`) costs one instruction |
 | `TSETF A B` ² | `R(B)[K(word1.key)] = R(A)` with field cache |
 | `TFILL A B C` ² | `R(A)[word1 + 1 + i] = R(A + 1 + i)` for `i < B` (list literals; `word1` is the first array slot); `C = 0` means up to the top |
 
@@ -151,8 +153,8 @@ calls.
 | `NFORPREP A D` | numeric loop setup over `R(A)` (start), `R(A+1)` (limit), `R(A+2)` (step); the low bit of `D` selects an exclusive limit (`..<`); jumps past the loop when it runs zero times |
 | `NFORLOOP A D` | step, test, jump back; checks the interrupt flag |
 | `RFORPREP A D` / `RFORLOOP A D` / `RFORLOOPX A D` | the same for ranges (`a...b`, `a..<b`), whose step is always 1: no step register, no step sign test; `RFORLOOPX` is the exclusive bound. Every range loop uses them ([Instruction set](#instruction-set)'s rule on specialized instructions) |
-| `AFORPREP A D` / `AFORLOOP A D` | array-part iteration: `for x in xs` and `enumerated()` |
-| `GFORPREP A D` / `GFORLOOP A D` | general iteration over tables, `__iter`, or iterator functions |
+| `AFORPREP A D` / `AFORLOOP A D` | array-part iteration: `for x in xs` and `enumerated()`; an element that is a struct is copied |
+| `GFORPREP A D` / `GFORLOOP A D` | general iteration over tables, `__iter`, or iterator functions; a table's value that is a struct is copied |
 
 **Closures, errors, misc**
 

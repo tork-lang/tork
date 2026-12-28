@@ -213,9 +213,34 @@ b.x += b.vx
 print(a.x, b.x)   // 1	4
 ```
 
-- **Value semantics in both VM and AOT.** Assigning a `struct`, passing it as a
-  function argument, or storing it into a collection copies its fields (including
-  nested `struct` fields), so mutating `b` never mutates `a`.
+- **A struct is copied whenever it gets a new home**, in the VM and in AOT:
+  `var b = a`, an assignment, an argument, a returned property, a value stored
+  in a property or collection, and a value read out of one. Nested structs are
+  copied too, so changing `b` never changes `a`. A closure that captures a
+  variable shares the variable, as for any value.
+- **A path changes the original in place.** `a.pos.x = 1` and
+  `bullets[i].x += 1` copy nothing; `var p = a.pos` makes a copy.
+- **`let` structs, parameters and `for` variables are constant.** Changing one
+  is `E1183` where the compiler knows the type; `var p = p` makes a copy to
+  change. In untyped code the change applies to the local copy.
+- **Methods that change `self` are `mutating`**, and cannot be called on a
+  constant struct. `init` may always change `self`. `mutating` is a word only
+  before a method, not a keyword.
+
+  ```swift
+  struct Counter {
+      var n: Int = 0i
+      mutating func bump() { self.n += 1i }
+  }
+
+  var c = Counter()
+  c.bump()
+  print(c.n)   // 1
+  ```
+
+- **`==` compares properties**, unless the struct declares its own `==`. Two
+  structs of different types are never equal.
+- **A struct cannot be a table key**: storing under one is an error.
 - **Flat C99 layouts under `tork build --aot`.** `struct` locals lower directly
   to C99 stack structs with zero GC heap allocation, and arrays typed `[Bullet]`
   lower to contiguous packed C struct buffers (`tka_PackedArr`) rather than

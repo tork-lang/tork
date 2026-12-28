@@ -358,6 +358,14 @@ unset: a host sets them through the pointer a fresh `tk_callbacks(L)` call
 returns, which arms the allocator's reporting paths; the end of a
 collection cycle disarms them again when both are unset.
 
+## Structs
+
+The C API moves values without copying them: `tk_getfield`, `tk_pushvalue` or
+an argument gives a host the script's own [struct](../language/types.md)
+instance, not a copy. A host that stores one, or changes one it was given,
+copies its properties first, or the script sees the change. Setting a struct
+as a function's environment is an error.
+
 ## Direct userdata access
 
 Direct userdata access, reached from the interpreter's ordinary field and

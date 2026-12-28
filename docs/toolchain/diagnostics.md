@@ -198,6 +198,9 @@ dynamic behavior can be proved.
 | `E1180` | TypeError | `@requires precondition not proven at call site` |
 | `E1181` | TypeError | `@ensures postcondition not proven at return` |
 | `E1182` | TypeError | `Override or conformance violates base contract or effect constraint` |
+| `E1183` | SyntaxError | `cannot change '%s': it is a constant struct (copy it with var)` |
+| `E1184` | SyntaxError | `cannot change self: the method is not mutating` |
+| `E1185` | SyntaxError | `mutating is only for an instance method of a struct` |
 
 ## Lint warnings
 

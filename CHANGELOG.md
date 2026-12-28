@@ -48,10 +48,15 @@ upgraded coding-agent skills.
 
 ### Language, static analysis & allocation visibility
 
-- **Value-type `struct`s**: fixed-layout scalar/nested-`struct` value types
-  with copy-by-value semantics in both VM and AOT, automatic memberwise
-  initializers, stack allocation in AOT, and contiguous packed `[MyStruct]`
-  arrays.
+- **Value-type `struct`s** ([Types](docs/language/types.md)): fixed-layout
+  scalar/nested-`struct` value types with automatic memberwise initializers,
+  stack allocation in AOT, and contiguous packed `[MyStruct]` arrays.
+  - A struct is copied whenever it gets a new home, whether or not its type is
+    known, the same in the VM and AOT; a path (`bullets[i].x += 1`) changes the
+    original.
+  - `let` structs, parameters and `for` variables are constant (`E1183`), and
+    methods that change `self` are marked `mutating` (`E1184`, `E1185`).
+  - `==` compares properties, and a struct cannot be a table key.
 - **Four-layer allocation & copy visibility**:
   - `tork lsp` emits `"struct"` semantic tokens, `SymbolKind.Struct`, byte-size
     hover (flagging `> 64 B` structs and scalar-only classes), and inferred
@@ -70,7 +75,7 @@ upgraded coding-agent skills.
 
 - **Upgraded `skills/tork/`**: scannable "Write This, Not That" reference,
   complete stdlib/batteries signature sheet, dedicated `language.md`,
-  `errors.md` (`E1001`–`E1182`, `W1001`–`W1032`), `traps.md`, and refreshed
+  `errors.md` (`E1001`–`E1185`, `W1001`–`W1032`), `traps.md`, and refreshed
   `aot-and-performance.md`, backed by 10 runnable examples + a minimal
   `cli_pkg` verified automatically in `make test` (`tests/toolchain/skill_examples.py`).
 

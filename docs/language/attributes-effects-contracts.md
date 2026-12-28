@@ -339,9 +339,8 @@ func stepBullets(_ bullets: [Bullet], _ count: Double, _ dt: Double) {
 }
 ```
 
-- In VM mode (`tork run`), `struct` values copy their fields (including nested
-  `struct` fields) on assignment and argument passing, preserving value
-  semantics without modifying the VM.
+- In VM mode (`tork run`), a `struct` value is an object that is copied
+  whenever it gets a new home ([Structs](types.md)).
 - In AOT mode (`tork build --aot`), `struct` locals lower to stack C99 structs
   (zero heap allocation), typed `[Bullet]` arrays lower to contiguous packed
   C99 buffers with in-place field mutation, and `public struct` layouts can be

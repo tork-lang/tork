@@ -140,11 +140,12 @@ Rules for `struct`:
   just like `class`.
 
 Semantics and lowering:
-- **Value-copy semantics everywhere:** Assigning a `struct` (`var b = a`),
-  passing it to a function, returning it, or reading `var item = arr[i]` copies
-  all fields (including nested `struct`s) in **both** `tork run` (VM) and
-  `tork build --aot`. Mutating `bs[i].pos.x += ...` or `a.pos.x = ...` updates
-  the field in place.
+- **Value-copy semantics everywhere:** The rules are those of the language
+  ([Types](../language/types.md)), the same in `tork run` (VM) and
+  `tork build --aot`: a `struct` is copied whenever it gets a new home, and a
+  path (`bs[i].pos.x += ...`) changes the original in place. A copy whose type
+  is known is a C struct assignment; otherwise the value is tested at run time
+  and copied if it is a struct.
 - **Stack allocation in AOT:** Local `struct` values compile directly to C99
   `typedef struct` stack variables with zero heap allocation and C11
   `_Static_assert` layout verification.
@@ -152,7 +153,9 @@ Semantics and lowering:
   packed C99 buffers (`tka_PackedArr`, one contiguous allocation for all
   elements) with direct in-place indexed field access (`bs[i].pos.x += ...`),
   `append`, `#bs`, `removeLast`, and `removeAll`. Passing `[Bullet]` across an
-  `Any` boundary works transparently through the packed buffer's metamethods.
+  `Any` boundary works transparently through the packed buffer's metamethods:
+  untyped code gets a boxed element, and what it writes through a path
+  (`xs[i].x = 1`, `xs[i].move()`) is stored back in the buffer.
 
 ---
 

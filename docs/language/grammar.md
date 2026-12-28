@@ -44,7 +44,7 @@ enumdecl     = "enum"   name [ ":" type ] [ ":" typelist ] "{" { enummember sep 
 extdecl      = "extension" name [ ":" typelist ] "{" { member sep } "}" ;
 protodecl    = "protocol" name [ generics ] [ ":" typelist ] "{" { protomember sep } "}" ;
 member       = { attr } [ "private" ]
-               ( [ "static" ] binding | funcdecl | initdecl | deinitdecl | opdecl | subscriptdecl ) ;
+               ( [ "static" ] binding | [ "mutating" ] funcdecl | initdecl | deinitdecl | opdecl | subscriptdecl ) ;
 deinitdecl   = "deinit" block ;
 enummember   = "case" enumcase { "," enumcase } | member ;
 enumcase     = name [ "(" [ label ":" ] type { "," [ label ":" ] type } ")" ]
