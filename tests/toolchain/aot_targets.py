@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -461,9 +462,9 @@ def main():
 
     # 8c1. The binary alone builds programs, also twice at once: it unpacks the
     #      runtime's sources and builds a kit, which follows edits to them.
-    alone = os.path.join(work, "alone")
-    shutil.rmtree(alone, ignore_errors=True)
-    os.makedirs(alone)
+    #      It runs outside the repository, which tork would find and use.
+    alone_dir = tempfile.TemporaryDirectory()
+    alone = os.path.realpath(alone_dir.name)
     shutil.copy(tork, alone)
     with open(os.path.join(alone, "p.tork"), "w") as f:
         f.write("import Math\nprint(Math.floor(4.7))\n")

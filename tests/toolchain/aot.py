@@ -1712,6 +1712,8 @@ print(sumPts(4.0))
         clean_r.stderr
 
     # CLI tork lint: AllocInLoop is off by default, warns when enabled in .torkrc.
+    if os.path.exists(os.path.join(rep_dir, ".torkrc")):
+        os.remove(os.path.join(rep_dir, ".torkrc"))  # from an earlier run
     lint_off = run([tork, "lint", rep_src], cwd=rep_dir, env=env, check=False)
     assert "W1032" not in lint_off.stdout, lint_off.stdout
     with open(os.path.join(rep_dir, ".torkrc"), "w") as fh:

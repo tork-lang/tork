@@ -527,6 +527,9 @@ let _m = BigMat()
 let _n = NamedEntity()
 let _ = addNums(1.0, 2.0) + #makeList() + hotLoop(2i) + _m.m0 + #_n.name
 """
+# The settings apply to files on disk.
+with open(os.path.join(av_dir, "vis.tork"), "w") as f:
+    f.write(av_text)
 av_msgs = [
     ("initialize", {"rootUri": "file://" + av_dir, "capabilities": {}}),
     ("initialized", {}),
