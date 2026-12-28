@@ -1828,38 +1828,6 @@ static int packed_mt_removelast(tk_State *L)
     return 1;
 }
 
-/* The loop reads R(i) + add of an array of len elements, for i in from...*to. */
-void tka_loop_end(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, int64_t add, uint32_t len, uint32_t line)
-{
-    int64_t last = (int64_t)len - add;
-    if (from + add < 1 || from > last)
-        tka_packed_bounds_err(L, (double)(from + add), len, line);
-    if (*to <= last)
-        return;
-    *to = last;
-    e->idx = (double)(last + 1 + add);
-    e->len = len;
-    e->line = line ? line : UINT32_MAX;
-}
-
-/* The same for an array that counts from 0. */
-void tka_loop_end0(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, uint32_t len, uint32_t line)
-{
-    if (from < 0 || from >= (int64_t)len)
-        tka_packed_bounds_err(L, (double)from, len, line);
-    if (*to < (int64_t)len)
-        return;
-    *to = (int64_t)len - 1;
-    e->idx = (double)len;
-    e->len = len;
-    e->line = line ? line : UINT32_MAX;
-}
-
-void tka_loop_end_err(tk_State *L, const tka_LoopEnd *e)
-{
-    tka_packed_bounds_err(L, e->idx, e->len, e->line == UINT32_MAX ? 0 : e->line);
-}
-
 static int packed_mt_index(tk_State *L)
 {
     tka_PackedArr *pa = check_packed_arg(L, 1);

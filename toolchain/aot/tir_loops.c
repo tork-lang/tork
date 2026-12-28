@@ -269,16 +269,18 @@ static int effect_before(const tkt_TirProto *p, uint32_t first, uint32_t gidx)
     return 0;
 }
 
-/* Checks an array in front of the loop; 0 when there is no room for it. */
+/* Checks an array in front of the loop; 0 when there is no room for it, or
+   when the first access it stands for comes after an effect. Later accesses
+   at the same index are covered by that first one. */
 static int add_loop_bce(tkt_TirLoop *lp, uint8_t arr_r, int16_t arr_sid, uint8_t kind, uint8_t row_reg,
-                        uint32_t line)
+                        uint32_t line, int effect)
 {
     uint8_t i;
     for (i = 0; i < lp->nbce; i++) {
         if (lp->bce[i].arr_reg == arr_r && lp->bce[i].kind == kind && lp->bce[i].row_reg == row_reg)
             return 1;
     }
-    if (lp->nbce == 8)
+    if (effect || lp->nbce == 8)
         return 0;
     lp->bce[lp->nbce].arr_reg = arr_r;
     lp->bce[lp->nbce].arr_sid = arr_sid;
@@ -920,12 +922,12 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                         /* Try preheader Bounds-Check Elimination (BCE) on unconditionally-executed
                            header accesses in int64_t loops without early exits. */
                         if (lp.is_int_ind && lb == hdr_bb && !has_early_exit && in->nil_read == TKT_TIR_NIL_NONE &&
-                            p->insts[p->blocks[latch_bb].first_inst + p->blocks[latch_bb].ninsts - 1u].yield_id == 0 &&
-                            !effect_before(p, b->first_inst, gidx)) {
+                            p->insts[p->blocks[latch_bb].first_inst + p->blocks[latch_bb].ninsts - 1u].yield_id == 0) {
+                            int effect = effect_before(p, b->first_inst, gidx);
                             uint8_t row_reg = 0;
                             if (in->c == lp.idx_reg) {
                                 uint8_t bkind = tkt_packed_is_zero_based(arr_sid) ? 3u : 1u;
-                                if (add_loop_bce(&lp, arr_r, arr_sid, bkind, 0, in->line)) {
+                                if (add_loop_bce(&lp, arr_r, arr_sid, bkind, 0, in->line, effect)) {
                                     in->flags |= TKT_TIR_F_NO_BOUNDS;
                                     p->inst_bce[gidx].kind = bkind;
                                     p->inst_bce[gidx].idx_reg = lp.idx_reg;
@@ -933,7 +935,7 @@ static void analyze_proto_loops(const tkt_TirModule *m, tkt_TirProto *p)
                             } else if (!tkt_packed_is_zero_based(arr_sid) &&
                                        match_affine_row_idx_plus1(p, in_loop, b->first_inst, gidx,
                                                                   in->c, lp.idx_reg, &row_reg)) {
-                                if (add_loop_bce(&lp, arr_r, arr_sid, 2u, row_reg, in->line)) {
+                                if (add_loop_bce(&lp, arr_r, arr_sid, 2u, row_reg, in->line, effect)) {
                                     in->flags |= TKT_TIR_F_NO_BOUNDS;
                                     p->inst_bce[gidx].kind = 2u;
                                     p->inst_bce[gidx].idx_reg = lp.idx_reg;

@@ -227,7 +227,7 @@ static void emit_loop_decls(Buf *b, const tkt_TirProto *p)
         }
         if (lp->nbce > 0 && !seen_bc[lp->idx_reg]) {
             seen_bc[lp->idx_reg] = 1;
-            emitf(b, "    tka_LoopEnd _le_%u = {0, 0, 0};\n", (unsigned)lp->idx_reg);
+            emitf(b, "    int _le_%u = 0;\n", (unsigned)lp->idx_reg);
         }
         if (lp->str_acc_ok && !seen_sb[lp->str_acc_reg]) {
             seen_sb[lp->str_acc_reg] = 1;
@@ -934,6 +934,24 @@ static void emit_fmt_lit_fast(Buf *b, const tkt_TirModule *m, const tkt_TirProto
     emitf(b, "    } else {\n");
 }
 
+/* After a loop: the error of the check that made it stop early, if any. */
+static void emit_loop_end(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in, const tkt_TirLoop *lp)
+{
+    uint8_t k;
+    emitf(b, "    if (tki_unlikely(_le_%u)) {\n", (unsigned)in->a);
+    for (k = 0; k < lp->nbce; k++) {
+        const tkt_TirLoopBce *bc = &lp->bce[k];
+        emitf(b, "        if (_le_%u == %u) tka_packed_bounds_err(L, (double)(_ih_%u + 1)", (unsigned)in->a, (unsigned)k + 1u,
+              (unsigned)in->a);
+        if (bc->kind == 2u) {
+            emitf(b, " + 1.0 + ");
+            emit_read_scalar(b, p, bc->row_reg, TKT_TIR_DOUBLE);
+        }
+        emitf(b, ", _pl_%u, %uU);\n", (unsigned)bc->arr_reg, (unsigned)bc->line);
+    }
+    emitf(b, "    }\n");
+}
+
 static void emit_rforprep_loop(Buf *b, const tkt_TirProto *p, const tkt_TirInst *in,
                                const tkt_TirLoop *lp)
 {
@@ -973,27 +991,23 @@ static void emit_rforprep_loop(Buf *b, const tkt_TirProto *p, const tkt_TirInst 
         }
     }
     /* A loop that runs past the end of an array stops there, and its latch
-       raises the error: what the loop did until then stays done. */
+       raises the error (emit_loop_end): what the loop did until then stays
+       done. _le_ is the check that stopped it. Only the error is a call, one
+       that does not return, so values stay in registers across this. */
     if (lp->nbce > 0)
-        emitf(b, "    _le_%u.line = 0;\n", (unsigned)in->a);
+        emitf(b, "    _le_%u = 0;\n", (unsigned)in->a);
     for (k = 0; k < lp->nbce; k++) {
         const tkt_TirLoopBce *bc = &lp->bce[k];
-        if (bc->kind == 1u) {
-            emitf(b, "    if (tki_unlikely(_il_%u < 1 || (uint64_t)_ih_%u > (uint64_t)_pl_%u)) tka_loop_end(L, &_le_%u, _il_%u, &_ih_%u, 0, _pl_%u, %uU);\n",
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
-        } else if (bc->kind == 3u) {
-            emitf(b, "    if (tki_unlikely(_il_%u < 0 || (uint64_t)_ih_%u >= (uint64_t)_pl_%u)) tka_loop_end0(L, &_le_%u, _il_%u, &_ih_%u, _pl_%u, %uU);\n",
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
-        } else if (bc->kind == 2u) {
-            emitf(b, "    { double _rd = ");
+        unsigned a = in->a, ar = bc->arr_reg, line = bc->line;
+        emitf(b, "    { int64_t _add = %d;", bc->kind == 1u ? 0 : 1);
+        if (bc->kind == 2u) {
+            emitf(b, " double _rd = ");
             emit_read_scalar(b, p, bc->row_reg, TKT_TIR_DOUBLE);
-            emitf(b, "; int64_t _br = (int64_t)_rd; if (tki_unlikely(_rd < -4503599627370496.0 || _rd > 4503599627370496.0 || (double)_br != _rd)) tka_packed_bounds_err(L, _rd + (double)_il_%u + 1.0, _pl_%u, %uU); if (tki_unlikely(_br + _il_%u < 0 || (uint64_t)(_br + _ih_%u) >= (uint64_t)_pl_%u)) tka_loop_end(L, &_le_%u, _il_%u, &_ih_%u, _br + 1, _pl_%u, %uU); }\n",
-                  (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line,
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg,
-                  (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)bc->arr_reg, (unsigned)bc->line);
+            emitf(b, "; if (tki_unlikely(!(_rd >= -4503599627370496.0 && _rd <= 4503599627370496.0) || (double)(int64_t)_rd != _rd)) tka_packed_bounds_err(L, _rd + (double)_il_%u + 1.0, _pl_%u, %uU); _add += (int64_t)_rd;",
+                  a, ar, line);
         }
+        emitf(b, " if (tki_unlikely(_il_%u + _add < 1 || (uint64_t)(_ih_%u + _add) > (uint64_t)_pl_%u)) { int64_t _to = (int64_t)_pl_%u - _add; if (_il_%u + _add < 1 || _il_%u > _to) tka_packed_bounds_err(L, (double)(_il_%u + _add - %d), _pl_%u, %uU); if (_to < _ih_%u) { _ih_%u = _to; _le_%u = %u; } } }\n",
+              a, a, ar, ar, a, a, a, bc->kind == 3u, ar, line, a, a, a, (unsigned)k + 1u);
     }
     if (lp->int_acc_ok)
         emit_int_acc_fast_loop(b, p, in, lp);
@@ -2116,7 +2130,7 @@ static void emit_fast_proto(const tkt_TirModule *m, const tkt_TirProto *p,
                     emitf(b, "    if (tki_likely(++_il_%u <= _ih_%u)) { d_r%u = (double)_il_%u; goto bb_%d; }\n",
                           (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (unsigned)in->a, (int)in->imm);
                     if (lp->nbce > 0)
-                        emitf(b, "    if (tki_unlikely(_le_%u.line)) tka_loop_end_err(L, &_le_%u);\n", (unsigned)in->a, (unsigned)in->a);
+                        emit_loop_end(b, p, in, lp);
                 } else {
                     emitf(b, "    d_r%u += 1.0;\n", (unsigned)in->a);
                     emitf(b, "    if (tki_likely(d_r%u %s d_r%u)) goto bb_%d;\n",
@@ -4398,7 +4412,7 @@ static void emit_proto_funcs(const tkt_TirModule *m, const tkt_TirProto *p,
                     }
                     emitf(b, "        goto bb_%d;\n    }\n", (int)in->imm);
                     if (lp && lp->is_int_ind && lp->nbce > 0)
-                        emitf(b, "    if (tki_unlikely(_le_%u.line)) tka_loop_end_err(L, &_le_%u);\n", (unsigned)in->a, (unsigned)in->a);
+                        emit_loop_end(b, p, in, lp);
                     if (lp && lp->str_acc_ok) {
                         emitf(b, "    if (_sba_%u) { tka_strbuf_finish(L, &_sb_%u, base + %u); base = L->stack + L->ci->base; _sba_%u = 0; }\n",
                               (unsigned)lp->str_acc_reg, (unsigned)lp->str_acc_reg,

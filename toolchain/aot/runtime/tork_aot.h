@@ -1088,17 +1088,6 @@ static inline int tka_cint(double d)
     return d > -2147483649.0 && d < 2147483648.0 ? (int)d : d == d && fabs(d) < 9.2e18 ? (int)(uint32_t)(int64_t)d : 0;
 }
 
-/* Where a loop whose bounds checks moved in front of it has to stop. */
-typedef struct tka_LoopEnd {
-    double idx;     /* the first index that is out of bounds */
-    uint32_t len;
-    uint32_t line;  /* of the read; 0: the loop runs to its own end */
-} tka_LoopEnd;
-
-void tka_loop_end(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, int64_t add, uint32_t len, uint32_t line);
-void tka_loop_end0(tk_State *L, tka_LoopEnd *e, int64_t from, int64_t *to, uint32_t len, uint32_t line);
-TKA_NORETURN void tka_loop_end_err(tk_State *L, const tka_LoopEnd *e);
-
 /* Whether pa has an element at idx, counted from 1. */
 static inline int tka_packed_has(const tka_PackedArr *pa, double idx)
 {

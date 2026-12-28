@@ -406,6 +406,40 @@ int main(void) {
 
 
 RUNTIME_PARITY = {
+    "loop_checks": r"""
+struct P {
+    var x: Double = 0.0
+    var y: Double = 0.0
+}
+func rows(_ xs: [Double], _ ys: [Double], _ row: Double, _ n: Double) {
+    for i in 0..<n {
+        ys[i + 1] = xs[row + i + 1] * 2.0
+    }
+}
+func move(_ ps: [P], _ n: Double) {
+    for i in 1...n {
+        ps[i].x = ps[i].x + 1.0
+        ps[i].y = ps[i].y + ps[i].x
+    }
+}
+var xs: [Double] = []
+var ys: [Double] = []
+var ps: [P] = []
+for i in 1...6 {
+    xs.append(i * 1.0)
+    ys.append(0.0)
+    ps.append(P(x: i * 1.0, y: 0.0))
+}
+rows(xs, ys, 2.0, 4.0)
+print(ys[1], ys[4], ys[5])
+do { try rows(xs, ys, 4.0, 5.0) } catch { print("row", error) }
+print(ys[1], ys[2], ys[3])
+do { try rows(xs, ys, 9.0, 5.0) } catch { print("row", error) }
+move(ps, 6.0)
+print(ps[6].x, ps[6].y)
+do { try move(ps, 8.0) } catch { print("struct", error) }
+print(ps[1].x, ps[6].x, ps[6].y)
+""",
     "optional": r"""
 struct In { var k: Double = 3.0 }
 struct P {
@@ -2442,6 +2476,13 @@ print(ssum, del_cnt, rem_cnt, rem_sum, sm_miss, sm_nil_err, zero_val, nm_miss, n
             run([tork, "build", "--aot", "-O", level, path, "-o", exe], cwd=repo, env=env)
             got = run([exe], cwd=repo, env=env)
             assert got.stdout == vm.stdout, f"{name} -O {level}:\nVM:  {vm.stdout!r}\nAOT: {got.stdout!r}"
+
+    # A write does not bring back the checks an earlier read at the same index made.
+    checks_c = os.path.join(rt_dir, "loop_checks_c")
+    run([tork, "build", "--aot", "--emit-c", checks_c, os.path.join(rt_dir, "loop_checks.tork")], cwd=repo, env=env)
+    with open(os.path.join(checks_c, "mod_000.c")) as fh:
+        emitted = fh.read()
+    assert "_pd_0[(size_t)(_il_" in emitted and "_pd_0[tka_packed_idx" not in emitted, "a covered access is checked again"
 
     # A packed array rejects a value of another type and keeps its length.
     path = os.path.join(rt_dir, "rejected.tork")
