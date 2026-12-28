@@ -1521,6 +1521,14 @@ int main(void)
            "}\n"
            "assert(got == \"boundary:3: c failure 42\", got)");
     tk_getglobal(L, "apply");
+    /* A compile error names the whole file: editors open what it says. */
+    {
+        const char *file = "@/a/project/folder/whose/path/is/longer/than/sixty/three/characters/main.tork";
+        CHECK(tk_loadstring(L, file, "let = 3", 7, TK_GLOBALSINDEX) == TK_ERRSYNTAX);
+        CHECK(strncmp(tk_tostring(L, -1), file + 1, strlen(file + 1)) == 0);
+        CHECK(strncmp(tk_tostring(L, -1) + strlen(file + 1), ":1:5: ", 6) == 0);
+        tk_pop(L, 1);
+    }
     CHECK(tk_loadstring(L, "=inner", "error(\"from tork\")", strlen("error(\"from tork\")"), TK_GLOBALSINDEX) == TK_OK);
     CHECK(tk_pcall(L, 1, 0, TK_NOHANDLER) == TK_ERRRUN);
     CHECK(strcmp(tk_tostring(L, -1), "inner:1: from tork") == 0);

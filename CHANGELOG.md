@@ -89,6 +89,8 @@ upgraded coding-agent skills.
   Version 0.2.0 has this bug too.
 - **Fixed: `tork check` crashed** on a type with an `init` and a static property
   of its own type, such as `static let shared = Player("Ada")`.
+- **Fixed: a syntax error in a file with a long path lost the file's name.** The
+  path was cut after 63 characters; it is now whole, so editors can open it.
 - **Four-layer allocation & copy visibility**:
   - `tork lsp` emits `"struct"` semantic tokens, `SymbolKind.Struct`, byte-size
     hover (flagging `> 64 B` structs and scalar-only classes), and inferred

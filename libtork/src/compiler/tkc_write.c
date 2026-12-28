@@ -180,14 +180,20 @@ char *tkc_compile(const char *src, size_t len, const char *volatile chunkname, c
             *outsize = out.n + g.protos.n + nt;
         }
     } else {
-        char where[64], msg[400];
+        char shown[64], msg[340];
+        const char *where = shown;
+        size_t nwhere;
         int n;
-        displayname(where, sizeof where, chunkname);
-        if (status == TK_ERRMEM)
-            n = snprintf(msg, sizeof msg, "%s: not enough memory", where);
+        /* A file's whole path: editors and tools open what it names. */
+        if (chunkname[0] == '@')
+            where = chunkname + 1;
         else
-            n = snprintf(msg, sizeof msg, "%s:%u:%u: %s", where, (unsigned)C.errline, (unsigned)C.errcol,
-                         C.errmsg);
+            displayname(shown, sizeof shown, chunkname);
+        nwhere = strlen(where);
+        if (status == TK_ERRMEM)
+            n = snprintf(msg, sizeof msg, ": not enough memory");
+        else
+            n = snprintf(msg, sizeof msg, ":%u:%u: %s", (unsigned)C.errline, (unsigned)C.errcol, C.errmsg);
         if (n < 0)
             n = 0;
         if ((size_t)n >= sizeof msg)
@@ -207,11 +213,12 @@ char *tkc_compile(const char *src, size_t len, const char *volatile chunkname, c
             g.strings = NULL;
         }
         tkc_release(&C);
-        r = newout(alloc, ud, (size_t)n + 1);
+        r = newout(alloc, ud, nwhere + (size_t)n + 1);
         if (r) {
             r[0] = 0;
-            memcpy(r + 1, msg, (size_t)n);
-            *outsize = (size_t)n + 1;
+            memcpy(r + 1, where, nwhere);
+            memcpy(r + 1 + nwhere, msg, (size_t)n);
+            *outsize = nwhere + (size_t)n + 1;
         }
         if (r == NULL)
             *outsize = 0;
