@@ -2148,7 +2148,7 @@ static void multi(FS *fs, tkc_Node *e, int base, int nres)
             JL fail, done;
             uint32_t trypc;
             int n = nres < 0 ? 1 : nres;
-            reserve(fs, n);
+            reserve(fs, n ? n : 1); /* the handler leaves the error at base */
             fs->freereg = base;
             fs->hastry = 1;
             trypc = emitad(fs, TK_OP_TRY, base, 0);
@@ -2167,6 +2167,8 @@ static void multi(FS *fs, tkc_Node *e, int base, int nres)
             if (nres < 0) {
                 /* The consumer emits its fixed-count form on this path. */
                 fs->tryqfail = fail;
+            } else if (n == 0) {
+                patchhere(fs, fail);
             } else {
                 done = jump(fs);
                 patchhere(fs, fail);

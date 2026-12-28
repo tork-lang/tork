@@ -260,6 +260,22 @@ function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
       16     KNIL 0 0
       17     RET 0 2
 
+=== a try? statement drops the error
+func g(_ f: Any, _ x: Double) -> Double {
+    try? f()
+    return x
+}
+--- bytecode
+function <anonymous> (line 1, 0 params, vararg, 1 regs, 0 upvalues)
+     0 [1] CLOSURE 0 0
+     1     RET 0 1
+  function g (line 1, 2 params, 3 regs, 0 upvalues)
+       0 [2] TRY 2 3 ; to 4
+       1     MOV 2 0
+       2     CALL 2 1 1
+       3     ENDTRY
+       4 [3] RET 1 2
+
 === module locals captured before their declaration
 func a() { return b() }
 func b() { return 1 }

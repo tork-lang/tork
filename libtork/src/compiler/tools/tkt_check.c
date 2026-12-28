@@ -3254,6 +3254,10 @@ static TList excall(K *k, const tkc_ECall *c, Ty *want)
                 if (edge) edgeeffects(k, edge, types, objects, 2);
             }
         }
+        if (cl->ctor == NULL) { /* the default of one of cl's own properties: only its type is needed yet */
+            evalargs(k, &a);
+            return one(k, constructorinstance(k, cl, want));
+        }
         if (memberwiseof(cl))
             return memberwisecall(k, cl, c, want);
         return applyfn(k, constructorsig(k, cl, constructorinstance(k, cl, want)), &a, 1, c, want);
