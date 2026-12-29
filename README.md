@@ -8,7 +8,7 @@ A scripting language for games, apps, and tools, with Swift-inspired syntax and 
 
 [Website](https://tork-lang.org) · [Playground](https://tork-lang.org/playground.html) · [Install](#install) · [Embed](#embed-tork) · [Docs](docs/README.md) · [Examples](examples/)
 
-https://github.com/user-attachments/assets/94cd752c-3c8d-4c7b-aae5-6f6f6093fd3d
+https://github.com/user-attachments/assets/5e227720-a25c-49ba-8573-f20d49588aef
 
 </div>
 
